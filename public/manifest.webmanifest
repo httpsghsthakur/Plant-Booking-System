@@ -1,0 +1,10 @@
+{
+  "name": "Kishtwar Gold Nuts LLP",
+  "short_name": "KG Nuts",
+  "description": "Walnut Plant Pre-Booking & Nursery Management Platform",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F5EE",
+  "theme_color": "#214B35",
+  "icons": []
+}

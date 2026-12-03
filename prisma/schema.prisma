@@ -1,0 +1,1312 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS (Independent State Machines & Domain Classifications)
+// ============================================================================
+
+enum BookingStatus {
+  DRAFT
+  AWAITING_ADVANCE
+  ADVANCE_UNDER_REVIEW
+  CONFIRMED
+  EXPIRED
+  WAITLISTED
+  CANCELLATION_REQUESTED
+  CANCELLED
+  COMPLETED
+}
+
+enum PaymentStatus {
+  UNPAID
+  ADVANCE_PARTIALLY_PAID
+  ADVANCE_PAID
+  PARTIALLY_PAID
+  FULLY_PAID
+  OVERPAID
+}
+
+enum IndividualPaymentStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  VERIFIED
+  REJECTED
+  REVERSED
+}
+
+enum FulfilmentStatus {
+  NOT_STARTED
+  PREPARING
+  READY
+  PARTIALLY_DISPATCHED
+  DISPATCHED
+  DELIVERED
+  COLLECTED
+  COMPLETED
+}
+
+enum RefundStatus {
+  REQUESTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum ReservationStatus {
+  ACTIVE
+  UNDER_REVIEW
+  ALLOCATED
+  EXPIRED
+  RELEASED
+}
+
+enum SeasonStatus {
+  DRAFT
+  UPCOMING
+  OPEN
+  PAUSED
+  CLOSED
+  ARCHIVED
+}
+
+enum CustomerCategory {
+  INDIVIDUAL_FARMER
+  COMMERCIAL_ORCHARD
+  NURSERY
+  DEALER
+  INSTITUTION
+  GOVERNMENT
+  INTERNATIONAL_ENQUIRY
+  OTHER
+}
+
+enum BookingSource {
+  ONLINE_WEB
+  ADMIN_MANUAL
+  TELEPHONE
+  WHATSAPP
+  FARM_VISIT
+  OFFLINE
+  HISTORICAL_IMPORT
+}
+
+enum LedgerEntryType {
+  VERIFIED_RECEIPT
+  REFUND_COMPLETED
+  PAYMENT_REVERSAL
+  AUTHORIZED_ADJUSTMENT
+}
+
+enum PaymentMethod {
+  UPI
+  BANK_TRANSFER
+  NEFT_RTGS_IMPS
+  CASH_AT_NURSERY
+  HISTORICAL_RECORD
+}
+
+enum DeliveryPreference {
+  TRANSPORTER_DELIVERY
+  SELF_PICKUP
+}
+
+// ============================================================================
+// IDENTITY & ACCESS (RBAC + Auth + MFA)
+// ============================================================================
+
+model User {
+  id              String    @id @default(uuid())
+  email           String    @unique
+  passwordHash    String    @map("password_hash")
+  fullName        String    @map("full_name")
+  mobile          String?
+  emailVerifiedAt DateTime? @map("email_verified_at")
+  isStaff         Boolean   @default(false) @map("is_staff")
+  isActive        Boolean   @default(true) @map("is_active")
+  preferredLang   String    @default("en") @map("preferred_lang")
+  lastLoginAt     DateTime? @map("last_login_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  userRoles               UserRole[]
+  sessions                Session[]
+  emailVerificationTokens EmailVerificationToken[]
+  passwordResetTokens     PasswordResetToken[]
+  mfaCredential           MfaCredential?
+  customerAccountLinks    CustomerAccountLink[]
+
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  code        String   @unique
+  name        String
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  userRoles       UserRole[]
+  rolePermissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid())
+  code        String   @unique
+  description String?
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model UserRole {
+  userId     String   @map("user_id")
+  roleId     String   @map("role_id")
+  assignedAt DateTime @default(now()) @map("assigned_at")
+  assignedBy String?  @map("assigned_by")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@map("user_roles")
+}
+
+model RolePermission {
+  roleId       String @map("role_id")
+  permissionId String @map("permission_id")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model Session {
+  id           String    @id @default(uuid())
+  userId       String    @map("user_id")
+  tokenHash    String    @unique @map("token_hash")
+  mfaVerified  Boolean   @default(false) @map("mfa_verified")
+  ipAddress    String?   @map("ip_address")
+  userAgent    String?   @map("user_agent")
+  expiresAt    DateTime  @map("expires_at")
+  revokedAt    DateTime? @map("revoked_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model EmailVerificationToken {
+  id        String    @id @default(uuid())
+  userId    String    @map("user_id")
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("email_verification_tokens")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid())
+  userId    String    @map("user_id")
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("password_reset_tokens")
+}
+
+model MfaCredential {
+  id        String    @id @default(uuid())
+  userId    String    @unique @map("user_id")
+  secretEnc String    @map("secret_enc")
+  enabled   Boolean   @default(false)
+  enabledAt DateTime? @map("enabled_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("mfa_credentials")
+}
+
+// ============================================================================
+// CUSTOMER MANAGEMENT (CRM)
+// ============================================================================
+
+model Customer {
+  id                 String           @id @default(uuid())
+  publicReference    String           @unique @map("public_reference")
+  fullName           String           @map("full_name")
+  email              String?
+  mobile             String
+  whatsapp           String?
+  category           CustomerCategory @default(INDIVIDUAL_FARMER)
+  registrationSource String           @default("ONLINE") @map("registration_source")
+  referralSource     String?          @map("referral_source")
+  isArchived         Boolean          @default(false) @map("is_archived")
+  mergedIntoId       String?          @map("merged_into_id")
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+
+  addresses       CustomerAddress[]
+  tagAssignments  CustomerTagAssignment[]
+  notes           CustomerNote[]
+  consents        CustomerConsent[]
+  accountLinks    CustomerAccountLink[]
+  bookings        Booking[]
+  payments        Payment[]
+  supportRequests SupportRequest[]
+
+  @@index([mobile])
+  @@index([email])
+  @@map("customers")
+}
+
+model CustomerAccountLink {
+  id         String   @id @default(uuid())
+  customerId String   @map("customer_id")
+  userId     String   @map("user_id")
+  verifiedAt DateTime @default(now()) @map("verified_at")
+  linkedBy   String?  @map("linked_by")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([customerId, userId])
+  @@map("customer_account_links")
+}
+
+model CustomerAddress {
+  id          String   @id @default(uuid())
+  customerId  String   @map("customer_id")
+  label       String   @default("Primary")
+  country     String   @default("India")
+  state       String
+  district    String
+  tehsil      String
+  villageCity String   @map("village_city")
+  pincode     String
+  addressLine String   @map("address_line")
+  orchardName String?  @map("orchard_name")
+  isDefault   Boolean  @default(false) @map("is_default")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+  @@index([state, district])
+  @@map("customer_addresses")
+}
+
+model CustomerTag {
+  id   String @id @default(uuid())
+  name String @unique
+
+  assignments CustomerTagAssignment[]
+
+  @@map("customer_tags")
+}
+
+model CustomerTagAssignment {
+  customerId String @map("customer_id")
+  tagId      String @map("tag_id")
+
+  customer Customer    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  tag      CustomerTag @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([customerId, tagId])
+  @@map("customer_tag_assignments")
+}
+
+model CustomerNote {
+  id         String   @id @default(uuid())
+  customerId String   @map("customer_id")
+  authorId   String   @map("author_id")
+  content    String
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@map("customer_notes")
+}
+
+model CustomerConsent {
+  id          String   @id @default(uuid())
+  customerId  String   @map("customer_id")
+  consentType String   @map("consent_type")
+  granted     Boolean
+  recordedAt  DateTime @default(now()) @map("recorded_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@map("customer_consents")
+}
+
+// ============================================================================
+// CATALOGUE, NURSERY LOCATIONS & SEASONS
+// ============================================================================
+
+model NurseryLocation {
+  id        String   @id @default(uuid())
+  code      String   @unique
+  name      String
+  nameHi    String?  @map("name_hi")
+  state     String
+  district  String
+  address   String
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  productionBatches ProductionBatch[]
+  inventoryBalances InventoryBalance[]
+  dispatches        Dispatch[]
+
+  @@map("nursery_locations")
+}
+
+model PlantVariety {
+  id                    String   @id @default(uuid())
+  slug                  String   @unique
+  name                  String
+  nameHi                String   @map("name_hi")
+  varietyCode           String   @unique @map("variety_code")
+  botanicalName         String   @map("botanical_name")
+  category              String
+  description           String
+  descriptionHi         String   @map("description_hi")
+  plantAge              String   @map("plant_age")
+  rootstockInfo         String   @map("rootstock_info")
+  climaticConditions    String   @map("climatic_conditions")
+  plantingGuide         String   @map("planting_guide")
+  plantingGuideHi       String   @map("planting_guide_hi")
+  expectedFruitingInfo  String?  @map("expected_fruiting_info")
+  minBookingQty         Int      @default(1) @map("min_booking_qty")
+  maxBookingQty         Int      @default(5000) @map("max_booking_qty")
+  isActive              Boolean  @default(true) @map("is_active")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  images            PlantImage[]
+  seasonVarieties   SeasonVariety[]
+  seasonPrices      SeasonPrice[]
+  productionBatches ProductionBatch[]
+  inventoryBalances InventoryBalance[]
+  bookingItems      BookingItem[]
+
+  @@map("plant_varieties")
+}
+
+model PlantImage {
+  id             String  @id @default(uuid())
+  plantVarietyId String  @map("plant_variety_id")
+  url            String
+  altText        String? @map("alt_text")
+  sortOrder      Int     @default(0) @map("sort_order")
+
+  plantVariety PlantVariety @relation(fields: [plantVarietyId], references: [id], onDelete: Cascade)
+
+  @@map("plant_images")
+}
+
+model Season {
+  id                    String       @id @default(uuid())
+  code                  String       @unique
+  name                  String
+  nameHi                String       @map("name_hi")
+  status                SeasonStatus @default(DRAFT)
+  bookingOpensAt        DateTime     @map("booking_opens_at")
+  bookingClosesAt       DateTime     @map("booking_closes_at")
+  expectedDispatchStart DateTime     @map("expected_dispatch_start")
+  expectedDispatchEnd   DateTime     @map("expected_dispatch_end")
+  createdAt             DateTime     @default(now()) @map("created_at")
+  updatedAt             DateTime     @updatedAt @map("updated_at")
+
+  seasonVarieties   SeasonVariety[]
+  seasonPrices      SeasonPrice[]
+  productionBatches ProductionBatch[]
+  inventoryBalances InventoryBalance[]
+  bookings          Booking[]
+
+  @@map("seasons")
+}
+
+model SeasonVariety {
+  id             String  @id @default(uuid())
+  seasonId       String  @map("season_id")
+  plantVarietyId String  @map("plant_variety_id")
+  isBookable     Boolean @default(true) @map("is_bookable")
+
+  season       Season       @relation(fields: [seasonId], references: [id], onDelete: Cascade)
+  plantVariety PlantVariety @relation(fields: [plantVarietyId], references: [id], onDelete: Cascade)
+
+  @@unique([seasonId, plantVarietyId])
+  @@map("season_varieties")
+}
+
+model SeasonPrice {
+  id             String   @id @default(uuid())
+  seasonId       String   @map("season_id")
+  plantVarietyId String   @map("plant_variety_id")
+  unitPricePaise BigInt   @map("unit_price_paise")
+  currency       String   @default("INR")
+  effectiveFrom  DateTime @default(now()) @map("effective_from")
+  configuredBy   String   @map("configured_by")
+  isActive       Boolean  @default(true) @map("is_active")
+
+  season       Season       @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  plantVariety PlantVariety @relation(fields: [plantVarietyId], references: [id], onDelete: Restrict)
+  bookingItems BookingItem[]
+
+  @@unique([seasonId, plantVarietyId, isActive])
+  @@map("season_prices")
+}
+
+model PolicyVersion {
+  id          String   @id @default(uuid())
+  versionCode String   @unique @map("version_code")
+  title       String
+  titleHi     String   @map("title_hi")
+  contentEn   String   @map("content_en")
+  contentHi   String   @map("content_hi")
+  isCurrent   Boolean  @default(false) @map("is_current")
+  publishedAt DateTime @default(now()) @map("published_at")
+
+  bookings          Booking[]
+  policyAcceptances BookingPolicyAcceptance[]
+
+  @@map("policy_versions")
+}
+
+// ============================================================================
+// INVENTORY MANAGEMENT (Atomic Locking & Batch Tracking)
+// ============================================================================
+
+model ProductionBatch {
+  id                String   @id @default(uuid())
+  batchCode         String   @unique @map("batch_code")
+  nurseryLocationId String   @map("nursery_location_id")
+  seasonId          String   @map("season_id")
+  plantVarietyId    String   @map("plant_variety_id")
+  projectedQty      Int      @default(0) @map("projected_qty")
+  physicalQty       Int      @default(0) @map("physical_qty")
+  qualityApprovedQty Int     @default(0) @map("quality_approved_qty")
+  damagedQty        Int      @default(0) @map("damaged_qty")
+  rejectedQty       Int      @default(0) @map("rejected_qty")
+  mortalityQty      Int      @default(0) @map("mortality_qty")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  nurseryLocation NurseryLocation @relation(fields: [nurseryLocationId], references: [id], onDelete: Restrict)
+  season          Season          @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  plantVariety    PlantVariety    @relation(fields: [plantVarietyId], references: [id], onDelete: Restrict)
+
+  @@map("production_batches")
+}
+
+model InventoryBalance {
+  id                String   @id @default(uuid())
+  nurseryLocationId String   @map("nursery_location_id")
+  seasonId          String   @map("season_id")
+  plantVarietyId    String   @map("plant_variety_id")
+  projectedQty      Int      @default(0) @map("projected_qty")
+  physicalQty       Int      @default(0) @map("physical_qty")
+  qualityApprovedQty Int     @default(0) @map("quality_approved_qty")
+  damagedQty        Int      @default(0) @map("damaged_qty")
+  rejectedQty       Int      @default(0) @map("rejected_qty")
+  mortalityQty      Int      @default(0) @map("mortality_qty")
+  safetyBufferQty   Int      @default(0) @map("safety_buffer_qty")
+  bookableFutureQty Int      @default(0) @map("bookable_future_qty")
+  reservedQty       Int      @default(0) @map("reserved_qty")
+  allocatedQty      Int      @default(0) @map("allocated_qty")
+  dispatchedQty     Int      @default(0) @map("dispatched_qty")
+  version           Int      @default(1)
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  nurseryLocation NurseryLocation        @relation(fields: [nurseryLocationId], references: [id], onDelete: Restrict)
+  season          Season                 @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  plantVariety    PlantVariety           @relation(fields: [plantVarietyId], references: [id], onDelete: Restrict)
+  movements       InventoryMovement[]
+  reservations    InventoryReservation[]
+  allocations     InventoryAllocation[]
+  adjustments     InventoryAdjustment[]
+
+  @@unique([nurseryLocationId, seasonId, plantVarietyId])
+  @@map("inventory_balances")
+}
+
+model InventoryMovement {
+  id                 String   @id @default(uuid())
+  inventoryBalanceId String   @map("inventory_balance_id")
+  movementType       String   @map("movement_type")
+  quantityDelta      Int      @map("quantity_delta")
+  referenceType      String?  @map("reference_type")
+  referenceId        String?  @map("reference_id")
+  reason             String
+  recordedBy         String   @map("recorded_by")
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  inventoryBalance InventoryBalance @relation(fields: [inventoryBalanceId], references: [id], onDelete: Restrict)
+
+  @@index([inventoryBalanceId])
+  @@map("inventory_movements")
+}
+
+model InventoryReservation {
+  id                 String            @id @default(uuid())
+  bookingItemId      String            @map("booking_item_id")
+  inventoryBalanceId String            @map("inventory_balance_id")
+  quantity           Int
+  status             ReservationStatus @default(ACTIVE)
+  expiresAt          DateTime          @map("expires_at")
+  reviewDeadline     DateTime?         @map("review_deadline")
+  allocatedAt        DateTime?         @map("allocated_at")
+  releasedAt         DateTime?         @map("released_at")
+  createdAt          DateTime          @default(now()) @map("created_at")
+  updatedAt          DateTime          @updatedAt @map("updated_at")
+
+  bookingItem      BookingItem      @relation(fields: [bookingItemId], references: [id], onDelete: Restrict)
+  inventoryBalance InventoryBalance @relation(fields: [inventoryBalanceId], references: [id], onDelete: Restrict)
+
+  @@index([status, expiresAt])
+  @@map("inventory_reservations")
+}
+
+model InventoryAllocation {
+  id                 String   @id @default(uuid())
+  bookingItemId      String   @map("booking_item_id")
+  inventoryBalanceId String   @map("inventory_balance_id")
+  quantity           Int
+  dispatchedQty      Int      @default(0) @map("dispatched_qty")
+  isReady            Boolean  @default(false) @map("is_ready")
+  allocatedAt        DateTime @default(now()) @map("allocated_at")
+
+  bookingItem      BookingItem      @relation(fields: [bookingItemId], references: [id], onDelete: Restrict)
+  inventoryBalance InventoryBalance @relation(fields: [inventoryBalanceId], references: [id], onDelete: Restrict)
+
+  @@map("inventory_allocations")
+}
+
+model InventoryAdjustment {
+  id                 String   @id @default(uuid())
+  inventoryBalanceId String   @map("inventory_balance_id")
+  adjustmentType     String   @map("adjustment_type")
+  quantity           Int
+  reason             String
+  approvedBy         String   @map("approved_by")
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  inventoryBalance InventoryBalance @relation(fields: [inventoryBalanceId], references: [id], onDelete: Restrict)
+
+  @@map("inventory_adjustments")
+}
+
+// ============================================================================
+// BOOKINGS & STATE TRANSITIONS
+// ============================================================================
+
+model Booking {
+  id                      String             @id @default(uuid())
+  publicReference         String             @unique @map("public_reference")
+  externalReference       String?            @unique @map("external_reference")
+  customerId              String             @map("customer_id")
+  seasonId                String             @map("season_id")
+  bookingSource           BookingSource      @default(ONLINE_WEB) @map("booking_source")
+  bookingStatus           BookingStatus      @default(AWAITING_ADVANCE) @map("booking_status")
+  paymentStatus           PaymentStatus      @default(UNPAID) @map("payment_status")
+  fulfilmentStatus        FulfilmentStatus   @default(NOT_STARTED) @map("fulfilment_status")
+  currency                String             @default("INR")
+  subtotalPaise           BigInt             @map("subtotal_paise")
+  taxPaise                BigInt             @default(0) @map("tax_paise")
+  additionalChargesPaise  BigInt             @default(0) @map("additional_charges_paise")
+  adjustmentPaise         BigInt             @default(0) @map("adjustment_paise")
+  totalPaise              BigInt             @map("total_paise")
+  requiredAdvancePaise    BigInt             @map("required_advance_paise")
+  policyVersionId         String             @map("policy_version_id")
+  deliveryPreference      DeliveryPreference @default(TRANSPORTER_DELIVERY) @map("delivery_preference")
+  deliveryAddressSnapshot Json               @map("delivery_address_snapshot")
+  remarks                 String?
+  isHistorical            Boolean            @default(false) @map("is_historical")
+  isArchived              Boolean            @default(false) @map("is_archived")
+  operationalHoldReason   String?            @map("operational_hold_reason")
+  reservationExpiresAt    DateTime           @map("reservation_expires_at")
+  confirmedAt             DateTime?          @map("confirmed_at")
+  cancelledAt             DateTime?          @map("cancelled_at")
+  completedAt             DateTime?          @map("completed_at")
+  assignedStaffId         String?            @map("assigned_staff_id")
+  createdBy               String             @map("created_by")
+  createdAt               DateTime           @default(now()) @map("created_at")
+  updatedAt               DateTime           @updatedAt @map("updated_at")
+  version                 Int                @default(1)
+
+  customer             Customer                  @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  season               Season                    @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  policyVersion        PolicyVersion             @relation(fields: [policyVersionId], references: [id], onDelete: Restrict)
+  items                BookingItem[]
+  amendments           BookingAmendment[]
+  statusEvents         BookingStatusEvent[]
+  notes                BookingNote[]
+  policyAcceptances    BookingPolicyAcceptance[]
+  paymentAllocations   PaymentAllocation[]
+  ledgerEntries        FinancialLedgerEntry[]
+  refundRequests       RefundRequest[]
+  financialAdjustments FinancialAdjustment[]
+  dispatches           Dispatch[]
+  deliveryBatchLinks   DeliveryBatchBooking[]
+  documents            Document[]
+  supportRequests      SupportRequest[]
+
+  @@index([customerId])
+  @@index([seasonId])
+  @@index([bookingStatus, paymentStatus, fulfilmentStatus])
+  @@index([createdAt])
+  @@map("bookings")
+}
+
+model BookingItem {
+  id                   String   @id @default(uuid())
+  bookingId            String   @map("booking_id")
+  plantVarietyId       String   @map("plant_variety_id")
+  seasonPriceId        String?  @map("season_price_id")
+  varietyNameSnapshot  String   @map("variety_name_snapshot")
+  quantity             Int
+  unitPricePaise       BigInt   @map("unit_price_paise")
+  lineTotalPaise       BigInt   @map("line_total_paise")
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  booking      Booking                @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  plantVariety PlantVariety           @relation(fields: [plantVarietyId], references: [id], onDelete: Restrict)
+  seasonPrice  SeasonPrice?           @relation(fields: [seasonPriceId], references: [id], onDelete: Restrict)
+  reservations InventoryReservation[]
+  allocations  InventoryAllocation[]
+
+  @@index([bookingId])
+  @@map("booking_items")
+}
+
+model BookingAmendment {
+  id             String   @id @default(uuid())
+  bookingId      String   @map("booking_id")
+  amendmentType  String   @map("amendment_type")
+  previousData   Json     @map("previous_data")
+  newData        Json     @map("new_data")
+  reason         String
+  amendedBy      String   @map("amended_by")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@map("booking_amendments")
+}
+
+model BookingStatusEvent {
+  id               String   @id @default(uuid())
+  bookingId        String   @map("booking_id")
+  machine          String
+  previousStatus   String   @map("previous_status")
+  newStatus        String   @map("new_status")
+  actorId          String   @map("actor_id")
+  reason           String?
+  relatedEntityId  String?  @map("related_entity_id")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@index([bookingId, createdAt])
+  @@map("booking_status_events")
+}
+
+model BookingNote {
+  id        String   @id @default(uuid())
+  bookingId String   @map("booking_id")
+  authorId  String   @map("author_id")
+  content   String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@map("booking_notes")
+}
+
+model BookingPolicyAcceptance {
+  id              String   @id @default(uuid())
+  bookingId       String   @map("booking_id")
+  policyVersionId String   @map("policy_version_id")
+  acceptedBy      String   @map("accepted_by")
+  ipAddress       String?  @map("ip_address")
+  acceptedAt      DateTime @default(now()) @map("accepted_at")
+
+  booking       Booking       @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  policyVersion PolicyVersion @relation(fields: [policyVersionId], references: [id], onDelete: Restrict)
+
+  @@map("booking_policy_acceptances")
+}
+
+model BookingRelationship {
+  id               String   @id @default(uuid())
+  parentBookingId  String   @map("parent_booking_id")
+  childBookingId   String   @map("child_booking_id")
+  relationshipType String   @map("relationship_type")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  @@map("booking_relationships")
+}
+
+// ============================================================================
+// PAYMENTS, VERIFICATION, LEDGER & REFUNDS
+// ============================================================================
+
+model Payment {
+  id                             String                  @id @default(uuid())
+  publicReference                String                  @unique @map("public_reference")
+  customerId                     String                  @map("customer_id")
+  paymentMethod                  PaymentMethod           @map("payment_method")
+  claimedAmountPaise             BigInt                  @map("claimed_amount_paise")
+  verifiedAmountPaise            BigInt?                 @map("verified_amount_paise")
+  currency                       String                  @default("INR")
+  transactionReference           String                  @map("transaction_reference")
+  normalizedTransactionReference String                  @map("normalized_transaction_reference")
+  paymentDate                    DateTime                @map("payment_date")
+  status                         IndividualPaymentStatus @default(SUBMITTED)
+  submittedBy                    String                  @map("submitted_by")
+  verifiedBy                     String?                 @map("verified_by")
+  verifiedAt                     DateTime?               @map("verified_at")
+  verificationNotes              String?                 @map("verification_notes")
+  isDuplicateFlagged             Boolean                 @default(false) @map("is_duplicate_flagged")
+  createdAt                      DateTime                @default(now()) @map("created_at")
+  updatedAt                      DateTime                @updatedAt @map("updated_at")
+
+  customer              Customer               @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  proofs                PaymentProof[]
+  verifications         PaymentVerification[]
+  allocations           PaymentAllocation[]
+  ledgerEntries         FinancialLedgerEntry[]
+  reconciliationRecords ReconciliationRecord[]
+
+  @@index([normalizedTransactionReference])
+  @@index([status])
+  @@map("payments")
+}
+
+model PaymentProof {
+  id               String   @id @default(uuid())
+  paymentId        String   @map("payment_id")
+  storageObjectKey String   @unique @map("storage_object_key")
+  originalFilename String   @map("original_filename")
+  contentType      String   @map("content_type")
+  fileSize         Int      @map("file_size")
+  sha256Hash       String   @map("sha256_hash")
+  uploadStatus     String   @default("PENDING") @map("upload_status")
+  scanStatus       String   @default("PENDING_VALIDATION") @map("scan_status")
+  ocrExtractedJson Json?    @map("ocr_extracted_json")
+  uploadedBy       String   @map("uploaded_by")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([sha256Hash])
+  @@map("payment_proofs")
+}
+
+model PaymentVerification {
+  id                  String   @id @default(uuid())
+  paymentId           String   @map("payment_id")
+  decision            String
+  verifiedAmountPaise BigInt?  @map("verified_amount_paise")
+  notes               String?
+  decidedBy           String   @map("decided_by")
+  decidedAt           DateTime @default(now()) @map("decided_at")
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@map("payment_verifications")
+}
+
+model PaymentAllocation {
+  id             String   @id @default(uuid())
+  paymentId      String   @map("payment_id")
+  bookingId      String   @map("booking_id")
+  allocatedPaise BigInt   @map("allocated_paise")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@unique([paymentId, bookingId])
+  @@map("payment_allocations")
+}
+
+model FinancialLedgerEntry {
+  id                 String          @id @default(uuid())
+  bookingId          String          @map("booking_id")
+  paymentId          String?         @map("payment_id")
+  refundId           String?         @map("refund_id")
+  entryType          LedgerEntryType @map("entry_type")
+  amountPaise        BigInt          @map("amount_paise")
+  currency           String          @default("INR")
+  sourceReference    String          @map("source_reference")
+  reversalOfEntryId  String?         @map("reversal_of_entry_id")
+  recordedBy         String          @map("recorded_by")
+  recordedAt         DateTime        @default(now()) @map("recorded_at")
+
+  booking Booking  @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([bookingId])
+  @@index([recordedAt])
+  @@map("financial_ledger_entries")
+}
+
+model BankStatementImport {
+  id         String   @id @default(uuid())
+  filename   String
+  fileHash   String   @unique @map("file_hash")
+  importedBy String   @map("imported_by")
+  importedAt DateTime @default(now()) @map("imported_at")
+
+  transactions BankStatementTransaction[]
+
+  @@map("bank_statement_imports")
+}
+
+model BankStatementTransaction {
+  id                   String   @id @default(uuid())
+  importId             String   @map("import_id")
+  transactionDate      DateTime @map("transaction_date")
+  reference            String
+  normalizedReference  String   @map("normalized_reference")
+  amountPaise          BigInt   @map("amount_paise")
+  narration            String?
+  isMatched            Boolean  @default(false) @map("is_matched")
+
+  import                BankStatementImport    @relation(fields: [importId], references: [id], onDelete: Restrict)
+  reconciliationRecords ReconciliationRecord[]
+
+  @@index([normalizedReference])
+  @@map("bank_statement_transactions")
+}
+
+model ReconciliationRecord {
+  id                         String   @id @default(uuid())
+  paymentId                  String   @map("payment_id")
+  bankStatementTransactionId String   @map("bank_statement_transaction_id")
+  matchedBy                  String   @map("matched_by")
+  matchedAt                  DateTime @default(now()) @map("matched_at")
+
+  payment                  Payment                  @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  bankStatementTransaction BankStatementTransaction @relation(fields: [bankStatementTransactionId], references: [id], onDelete: Restrict)
+
+  @@unique([paymentId, bankStatementTransactionId])
+  @@map("reconciliation_records")
+}
+
+model RefundRequest {
+  id                    String       @id @default(uuid())
+  publicReference       String       @unique @map("public_reference")
+  bookingId             String       @map("booking_id")
+  requestedBy           String       @map("requested_by")
+  reason                String
+  status                RefundStatus @default(REQUESTED)
+  requestedAmountPaise  BigInt       @map("requested_amount_paise")
+  approvedAmountPaise   BigInt?      @map("approved_amount_paise")
+  decisionReason        String?      @map("decision_reason")
+  decidedBy             String?      @map("decided_by")
+  decidedAt             DateTime?    @map("decided_at")
+  createdAt             DateTime     @default(now()) @map("created_at")
+  updatedAt             DateTime     @updatedAt @map("updated_at")
+
+  booking      Booking             @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  transactions RefundTransaction[]
+
+  @@map("refund_requests")
+}
+
+model RefundTransaction {
+  id                   String    @id @default(uuid())
+  refundRequestId      String    @map("refund_request_id")
+  amountPaise          BigInt    @map("amount_paise")
+  transactionReference String    @map("transaction_reference")
+  proofObjectKey       String?   @map("proof_object_key")
+  paidAt               DateTime  @map("paid_at")
+  verifiedBy           String?   @map("verified_by")
+  verifiedAt           DateTime? @map("verified_at")
+  createdAt            DateTime  @default(now()) @map("created_at")
+
+  refundRequest RefundRequest @relation(fields: [refundRequestId], references: [id], onDelete: Restrict)
+
+  @@map("refund_transactions")
+}
+
+model FinancialAdjustment {
+  id          String   @id @default(uuid())
+  bookingId   String   @map("booking_id")
+  amountPaise BigInt   @map("amount_paise")
+  reason      String
+  approvedBy  String   @map("approved_by")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@map("financial_adjustments")
+}
+
+// ============================================================================
+// FULFILMENT & DISPATCH
+// ============================================================================
+
+model Transporter {
+  id           String  @id @default(uuid())
+  name         String
+  contactPhone String? @map("contact_phone")
+  isActive     Boolean @default(true) @map("is_active")
+
+  dispatches      Dispatch[]
+  deliveryBatches DeliveryBatch[]
+
+  @@map("transporters")
+}
+
+model Dispatch {
+  id                  String             @id @default(uuid())
+  publicReference     String             @unique @map("public_reference")
+  bookingId           String             @map("booking_id")
+  nurseryLocationId   String             @map("nursery_location_id")
+  deliveryMethod      DeliveryPreference @map("delivery_method")
+  transporterId       String?            @map("transporter_id")
+  vehicleNumber       String?            @map("vehicle_number")
+  driverContact       String?            @map("driver_contact")
+  trackingReference   String?            @map("tracking_reference")
+  transportChargePaise BigInt            @default(0) @map("transport_charge_paise")
+  dispatchDate        DateTime           @default(now()) @map("dispatch_date")
+  expectedDeliveryAt  DateTime?          @map("expected_delivery_at")
+  remarks             String?
+  dispatchedBy        String             @map("dispatched_by")
+  createdAt           DateTime           @default(now()) @map("created_at")
+
+  booking              Booking               @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  nurseryLocation      NurseryLocation       @relation(fields: [nurseryLocationId], references: [id], onDelete: Restrict)
+  transporter          Transporter?          @relation(fields: [transporterId], references: [id], onDelete: Restrict)
+  items                DispatchItem[]
+  deliveryConfirmation DeliveryConfirmation?
+
+  @@map("dispatches")
+}
+
+model DispatchItem {
+  id            String @id @default(uuid())
+  dispatchId    String @map("dispatch_id")
+  bookingItemId String @map("booking_item_id")
+  quantity      Int
+
+  dispatch Dispatch @relation(fields: [dispatchId], references: [id], onDelete: Restrict)
+
+  @@map("dispatch_items")
+}
+
+model DeliveryBatch {
+  id              String   @id @default(uuid())
+  publicReference String   @unique @map("public_reference")
+  name            String
+  transporterId   String?  @map("transporter_id")
+  vehicleNumber   String?  @map("vehicle_number")
+  plannedDate     DateTime @map("planned_date")
+  status          String   @default("PLANNED")
+  createdBy       String   @map("created_by")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  transporter Transporter?           @relation(fields: [transporterId], references: [id], onDelete: Restrict)
+  bookings    DeliveryBatchBooking[]
+
+  @@map("delivery_batches")
+}
+
+model DeliveryBatchBooking {
+  deliveryBatchId String @map("delivery_batch_id")
+  bookingId       String @map("booking_id")
+
+  deliveryBatch DeliveryBatch @relation(fields: [deliveryBatchId], references: [id], onDelete: Cascade)
+  booking       Booking       @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@id([deliveryBatchId, bookingId])
+  @@map("delivery_batch_bookings")
+}
+
+model DeliveryConfirmation {
+  id          String   @id @default(uuid())
+  dispatchId  String   @unique @map("dispatch_id")
+  deliveredAt DateTime @default(now()) @map("delivered_at")
+  receivedBy  String?  @map("received_by")
+  proofKey    String?  @map("proof_key")
+  remarks     String?
+  recordedBy  String   @map("recorded_by")
+
+  dispatch Dispatch @relation(fields: [dispatchId], references: [id], onDelete: Restrict)
+
+  @@map("delivery_confirmations")
+}
+
+// ============================================================================
+// DOCUMENTS, NOTIFICATIONS & SUPPORT
+// ============================================================================
+
+model Document {
+  id                String   @id @default(uuid())
+  documentNumber    String   @unique @map("document_number")
+  verificationToken String   @unique @map("verification_token")
+  bookingId         String?  @map("booking_id")
+  documentType      String   @map("document_type")
+  currentVersion    Int      @default(1) @map("current_version")
+  issuedBy          String   @map("issued_by")
+  issuedAt          DateTime @default(now()) @map("issued_at")
+
+  booking  Booking?          @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  versions DocumentVersion[]
+
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id               String   @id @default(uuid())
+  documentId       String   @map("document_id")
+  versionNumber    Int      @map("version_number")
+  storageObjectKey String   @map("storage_object_key")
+  snapshotData     Json     @map("snapshot_data")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  document Document @relation(fields: [documentId], references: [id], onDelete: Restrict)
+
+  @@unique([documentId, versionNumber])
+  @@map("document_versions")
+}
+
+model NotificationTemplate {
+  id        String  @id @default(uuid())
+  eventKey  String  @map("event_key")
+  channel   String
+  language  String
+  subject   String?
+  body      String
+  isActive  Boolean @default(true) @map("is_active")
+
+  @@unique([eventKey, channel, language])
+  @@map("notification_templates")
+}
+
+model Notification {
+  id           String    @id @default(uuid())
+  recipientId  String    @map("recipient_id")
+  eventKey     String    @map("event_key")
+  channel      String
+  language     String    @default("en")
+  title        String
+  body         String
+  status       String    @default("PENDING")
+  isRead       Boolean   @default(false) @map("is_read")
+  dedupeKey    String?   @unique @map("dedupe_key")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  readAt       DateTime? @map("read_at")
+
+  attempts NotificationDeliveryAttempt[]
+
+  @@index([recipientId, isRead])
+  @@map("notifications")
+}
+
+model NotificationDeliveryAttempt {
+  id               String   @id @default(uuid())
+  notificationId   String   @map("notification_id")
+  provider         String
+  status           String
+  providerResponse Json?    @map("provider_response")
+  attemptedAt      DateTime @default(now()) @map("attempted_at")
+
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@map("notification_delivery_attempts")
+}
+
+model SupportRequest {
+  id         String   @id @default(uuid())
+  customerId String   @map("customer_id")
+  bookingId  String?  @map("booking_id")
+  subject    String
+  message    String
+  status     String   @default("OPEN")
+  response   String?
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  booking  Booking? @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@map("support_requests")
+}
+
+// ============================================================================
+// IMPORTS, AUDIT, SETTINGS & SYSTEM OPERATIONS
+// ============================================================================
+
+model ImportJob {
+  id            String    @id @default(uuid())
+  importType    String    @map("import_type")
+  filename      String
+  fileHash      String    @unique @map("file_hash")
+  status        String    @default("UPLOADED")
+  columnMapping Json?     @map("column_mapping")
+  totalRows     Int       @default(0) @map("total_rows")
+  validRows     Int       @default(0) @map("valid_rows")
+  errorRows     Int       @default(0) @map("error_rows")
+  processedRows Int       @default(0) @map("processed_rows")
+  createdBy     String    @map("created_by")
+  confirmedBy   String?   @map("confirmed_by")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  completedAt   DateTime? @map("completed_at")
+
+  rows   ImportRow[]
+  errors ImportError[]
+
+  @@map("import_jobs")
+}
+
+model ImportRow {
+  id          String  @id @default(uuid())
+  importJobId String  @map("import_job_id")
+  rowNumber   Int     @map("row_number")
+  rawData     Json    @map("raw_data")
+  status      String  @default("PENDING")
+
+  importJob ImportJob @relation(fields: [importJobId], references: [id], onDelete: Cascade)
+
+  @@map("import_rows")
+}
+
+model ImportError {
+  id          String @id @default(uuid())
+  importJobId String @map("import_job_id")
+  rowNumber   Int    @map("row_number")
+  field       String?
+  message     String
+
+  importJob ImportJob @relation(fields: [importJobId], references: [id], onDelete: Cascade)
+
+  @@map("import_errors")
+}
+
+model AuditLog {
+  id             String   @id @default(uuid())
+  actorId        String   @map("actor_id")
+  actorRole      String   @map("actor_role")
+  action         String
+  entityType     String   @map("entity_type")
+  entityId       String   @map("entity_id")
+  previousValues Json?    @map("previous_values")
+  newValues      Json?    @map("new_values")
+  reason         String?
+  requestId      String?  @map("request_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model SystemSetting {
+  key       String   @id
+  value     Json
+  updatedBy String?  @map("updated_by")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("system_settings")
+}
+
+model CompanyProfile {
+  id           String   @id @default(uuid())
+  legalName    String   @map("legal_name")
+  brandName    String   @map("brand_name")
+  tagline      String?
+  taglineHi    String?  @map("tagline_hi")
+  email        String
+  phone        String
+  whatsapp     String?
+  address      String
+  addressHi    String?  @map("address_hi")
+  gstin        String?
+  llpin        String?
+  isConfigured Boolean  @default(false) @map("is_configured")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@map("company_profiles")
+}
+
+model PaymentAccount {
+  id            String   @id @default(uuid())
+  label         String
+  upiId         String?  @map("upi_id")
+  upiQrUrl      String?  @map("upi_qr_url")
+  bankName      String?  @map("bank_name")
+  accountName   String?  @map("account_name")
+  accountNumber String?  @map("account_number")
+  ifscCode      String?  @map("ifsc_code")
+  isActive      Boolean  @default(true) @map("is_active")
+  updatedBy     String?  @map("updated_by")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@map("payment_accounts")
+}
+
+model IdempotencyKey {
+  key          String   @id
+  route        String
+  requestHash  String   @map("request_hash")
+  responseCode Int      @map("response_code")
+  responseBody Json     @map("response_body")
+  createdAt    DateTime @default(now()) @map("created_at")
+  expiresAt    DateTime @map("expires_at")
+
+  @@map("idempotency_keys")
+}
+
+model OutboxEvent {
+  id          String    @id @default(uuid())
+  eventType   String    @map("event_type")
+  payload     Json
+  publishedAt DateTime? @map("published_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@index([publishedAt])
+  @@map("outbox_events")
+}
+
+model BackgroundJobRecord {
+  id          String    @id @default(uuid())
+  queueName   String    @map("queue_name")
+  jobName     String    @map("job_name")
+  status      String
+  attempts    Int       @default(0)
+  error       String?
+  startedAt   DateTime? @map("started_at")
+  completedAt DateTime? @map("completed_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@map("background_job_records")
+}

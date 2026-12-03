@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+:root {
+  --kgn-forest: #214B35;
+  --kgn-leaf: #73966C;
+  --kgn-gold: #C5A46B;
+  --kgn-cream: #F7F5EE;
+  --kgn-dark: #17231C;
+}
+
+body {
+  font-family: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+  background-color: var(--kgn-cream);
+  color: var(--kgn-dark);
+}

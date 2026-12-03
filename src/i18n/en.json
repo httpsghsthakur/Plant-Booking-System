@@ -1,0 +1,40 @@
+{
+  "brand": "Kishtwar Gold Nuts LLP",
+  "tagline": "High-Altitude Grafted Walnut Plants from Kishtwar",
+  "nav": {
+    "home": "Home",
+    "plants": "Walnut Plants",
+    "bookNow": "Book Plants",
+    "account": "My Bookings",
+    "policies": "Policies",
+    "contact": "Contact",
+    "admin": "Admin Portal",
+    "login": "Login",
+    "register": "Register",
+    "logout": "Logout"
+  },
+  "hero": {
+    "title": "Pre-Book Certified Grafted Walnut Plants for Your Orchard",
+    "subtitle": "Direct from Kishtwar Gold Nuts LLP nurseries. Transparent fixed seasonal pricing, 10% advance confirmation, and tracked delivery.",
+    "cta": "Browse Walnut Varieties",
+    "ctaSecondary": "Start Pre-Booking"
+  },
+  "rules": {
+    "advanceTitle": "10% Verified Advance Confirms Booking",
+    "advanceDesc": "Pay a minimum 10% advance via official UPI or Bank Transfer and upload your screenshot. Our finance team verifies receipt to confirm your plants.",
+    "reservationTitle": "24-Hour Inventory Reservation",
+    "reservationDesc": "Creating a booking holds your plants for 24 hours while you complete the advance payment.",
+    "fullPayTitle": "100% Payment Before Dispatch",
+    "fullPayDesc": "Pay the remaining 90% in one or multiple instalments before dispatch or self-pickup. Dispatch unlocks only after full payment verification."
+  },
+  "booking": {
+    "totalAmount": "Total booking amount",
+    "advancePaid": "Verified payments",
+    "remainingPayment": "Remaining payment",
+    "payRemaining": "Pay Remaining Balance",
+    "bookedBanner": "Your plants are successfully booked.",
+    "completeBeforeDispatch": "Please complete the remaining payment before dispatch.",
+    "fullPaymentVerified": "Full payment verified.",
+    "clearedForDispatch": "Your booking is financially cleared for dispatch. You will receive dispatch details when your plants are ready."
+  }
+}
