@@ -650,8 +650,10 @@ pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap) -
 
     let rows = sqlx::query(
         r#"
-        SELECT ib.id, ib.physical_qty, ib.quality_approved_qty, ib.reserved_qty,
-               ib.allocated_qty, ib.dispatched_qty, ib.safety_buffer_qty,
+        SELECT ib.id, ib.projected_qty, ib.physical_qty, ib.quality_approved_qty,
+               ib.damaged_qty, ib.rejected_qty, ib.mortality_qty,
+               ib.safety_buffer_qty, ib.bookable_future_qty,
+               ib.reserved_qty, ib.allocated_qty, ib.dispatched_qty,
                pv.name AS variety_name, pv.variety_code, s.name AS season_name, nl.name AS nursery_name
         FROM inventory_balances ib
         JOIN plant_varieties pv ON pv.id = ib.plant_variety_id
@@ -668,12 +670,17 @@ pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap) -
         .map(|r| {
             json!({
                 "id": r.try_get::<Uuid, _>("id").ok(),
+                "projectedQty": r.try_get::<i32, _>("projected_qty").unwrap_or(0),
                 "physicalQty": r.try_get::<i32, _>("physical_qty").unwrap_or(0),
                 "qualityApprovedQty": r.try_get::<i32, _>("quality_approved_qty").unwrap_or(0),
+                "damagedQty": r.try_get::<i32, _>("damaged_qty").unwrap_or(0),
+                "rejectedQty": r.try_get::<i32, _>("rejected_qty").unwrap_or(0),
+                "mortalityQty": r.try_get::<i32, _>("mortality_qty").unwrap_or(0),
+                "safetyBufferQty": r.try_get::<i32, _>("safety_buffer_qty").unwrap_or(0),
+                "bookableFutureQty": r.try_get::<i32, _>("bookable_future_qty").unwrap_or(0),
                 "reservedQty": r.try_get::<i32, _>("reserved_qty").unwrap_or(0),
                 "allocatedQty": r.try_get::<i32, _>("allocated_qty").unwrap_or(0),
                 "dispatchedQty": r.try_get::<i32, _>("dispatched_qty").unwrap_or(0),
-                "safetyBufferQty": r.try_get::<i32, _>("safety_buffer_qty").unwrap_or(0),
                 "plantVariety": {
                     "name": r.try_get::<String, _>("variety_name").ok(),
                     "varietyCode": r.try_get::<String, _>("variety_code").ok(),
@@ -1009,6 +1016,7 @@ pub struct InventoryAdjustReq {
     pub inventory_balance_id: Uuid,
     pub adjustment_type: String,
     pub quantity: i32,
+    pub reason: Option<String>,
 }
 
 pub async fn adjust_inventory(
@@ -1022,31 +1030,185 @@ pub async fn adjust_inventory(
         return Err(AppError::bad_request("INVALID_QUANTITY", "Quantity must be positive."));
     }
 
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx::query(
+        "SELECT quality_approved_qty, bookable_future_qty, reserved_qty, allocated_qty FROM inventory_balances WHERE id = $1 FOR UPDATE",
+    )
+    .bind(req.inventory_balance_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("INVENTORY_NOT_FOUND", "Inventory balance not found."))?;
+
+    let quality_approved: i32 = row.try_get("quality_approved_qty")?;
+    let bookable_future: i32 = row.try_get("bookable_future_qty")?;
+    let reserved: i32 = row.try_get("reserved_qty")?;
+    let allocated: i32 = row.try_get("allocated_qty")?;
+
+    if req.adjustment_type != "ADD_PHYSICAL" && (quality_approved - req.quantity + bookable_future) < (reserved + allocated) {
+        return Err(AppError::conflict(
+            "OVERBOOKING_PREVENTED",
+            format!(
+                "Cannot reduce quality-approved stock below already reserved + allocated plants ({}).",
+                reserved + allocated
+            ),
+        ));
+    }
+
     match req.adjustment_type.as_str() {
         "ADD_PHYSICAL" => {
             sqlx::query("UPDATE inventory_balances SET physical_qty = physical_qty + $1, quality_approved_qty = quality_approved_qty + $1, version = version + 1, updated_at = NOW() WHERE id = $2")
                 .bind(req.quantity)
                 .bind(req.inventory_balance_id)
-                .execute(&state.pool)
+                .execute(&mut *tx)
                 .await?;
         }
         "MORTALITY" => {
             sqlx::query("UPDATE inventory_balances SET mortality_qty = mortality_qty + $1, quality_approved_qty = GREATEST(0, quality_approved_qty - $1), version = version + 1, updated_at = NOW() WHERE id = $2")
                 .bind(req.quantity)
                 .bind(req.inventory_balance_id)
-                .execute(&state.pool)
+                .execute(&mut *tx)
+                .await?;
+        }
+        "QUALITY_REJECT" => {
+            sqlx::query("UPDATE inventory_balances SET rejected_qty = rejected_qty + $1, quality_approved_qty = GREATEST(0, quality_approved_qty - $1), version = version + 1, updated_at = NOW() WHERE id = $2")
+                .bind(req.quantity)
+                .bind(req.inventory_balance_id)
+                .execute(&mut *tx)
                 .await?;
         }
         _ => {
             sqlx::query("UPDATE inventory_balances SET damaged_qty = damaged_qty + $1, quality_approved_qty = GREATEST(0, quality_approved_qty - $1), version = version + 1, updated_at = NOW() WHERE id = $2")
                 .bind(req.quantity)
                 .bind(req.inventory_balance_id)
-                .execute(&state.pool)
+                .execute(&mut *tx)
                 .await?;
         }
     }
 
+    let note = req.reason.clone().unwrap_or_else(|| req.adjustment_type.clone());
+    let _ = sqlx::query(
+        "INSERT INTO audit_logs (id, actor_user_id, actor_type, action, entity_type, entity_id, metadata_json, created_at) VALUES ($1, $2, 'ADMIN', 'INVENTORY_ADJUSTED', 'INVENTORY_BALANCE', $3, $4, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(auth.user_id)
+    .bind(req.inventory_balance_id.to_string())
+    .bind(json!({ "adjustmentType": req.adjustment_type, "quantity": req.quantity, "reason": note }))
+    .execute(&mut *tx)
+    .await;
+
+    tx.commit().await?;
     Ok(Json(json!({ "ok": true, "data": { "adjusted": true } })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryEditReq {
+    pub physical_qty: i32,
+    pub quality_approved_qty: i32,
+    pub damaged_qty: Option<i32>,
+    pub rejected_qty: Option<i32>,
+    pub mortality_qty: Option<i32>,
+    pub safety_buffer_qty: Option<i32>,
+    pub bookable_future_qty: Option<i32>,
+    pub reason: Option<String>,
+}
+
+pub async fn update_inventory_balance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<InventoryEditReq>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("inventory:manage")?;
+
+    let damaged = req.damaged_qty.unwrap_or(0);
+    let rejected = req.rejected_qty.unwrap_or(0);
+    let mortality = req.mortality_qty.unwrap_or(0);
+    let safety_buffer = req.safety_buffer_qty.unwrap_or(0);
+    let bookable_future = req.bookable_future_qty.unwrap_or(0);
+
+    if req.physical_qty < 0
+        || req.quality_approved_qty < 0
+        || damaged < 0
+        || rejected < 0
+        || mortality < 0
+        || safety_buffer < 0
+        || bookable_future < 0
+    {
+        return Err(AppError::bad_request("INVALID_QUANTITY", "Inventory quantities cannot be negative."));
+    }
+
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx::query(
+        "SELECT reserved_qty, allocated_qty FROM inventory_balances WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("INVENTORY_NOT_FOUND", "Inventory balance not found."))?;
+
+    let reserved: i32 = row.try_get("reserved_qty")?;
+    let allocated: i32 = row.try_get("allocated_qty")?;
+    let committed = reserved + allocated;
+
+    if (req.quality_approved_qty + bookable_future) < committed {
+        return Err(AppError::conflict(
+            "OVERBOOKING_PREVENTED",
+            format!(
+                "Quality Approved + Bookable Future ({}) cannot be less than already Reserved + Allocated ({committed}).",
+                req.quality_approved_qty + bookable_future
+            ),
+        ));
+    }
+
+    sqlx::query(
+        r#"
+        UPDATE inventory_balances
+        SET physical_qty = $1,
+            quality_approved_qty = $2,
+            damaged_qty = $3,
+            rejected_qty = $4,
+            mortality_qty = $5,
+            safety_buffer_qty = $6,
+            bookable_future_qty = $7,
+            version = version + 1,
+            updated_at = NOW()
+        WHERE id = $8
+        "#,
+    )
+    .bind(req.physical_qty)
+    .bind(req.quality_approved_qty)
+    .bind(damaged)
+    .bind(rejected)
+    .bind(mortality)
+    .bind(safety_buffer)
+    .bind(bookable_future)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+
+    let _ = sqlx::query(
+        "INSERT INTO audit_logs (id, actor_user_id, actor_type, action, entity_type, entity_id, metadata_json, created_at) VALUES ($1, $2, 'ADMIN', 'INVENTORY_EDITED', 'INVENTORY_BALANCE', $3, $4, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(auth.user_id)
+    .bind(id.to_string())
+    .bind(json!({
+        "physicalQty": req.physical_qty,
+        "qualityApprovedQty": req.quality_approved_qty,
+        "damagedQty": damaged,
+        "rejectedQty": rejected,
+        "mortalityQty": mortality,
+        "safetyBufferQty": safety_buffer,
+        "bookableFutureQty": bookable_future,
+        "reason": req.reason.unwrap_or_else(|| "Direct inventory balance edit".to_string())
+    }))
+    .execute(&mut *tx)
+    .await;
+
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "data": { "updated": true } })))
 }
 
 pub async fn mark_plants_ready(

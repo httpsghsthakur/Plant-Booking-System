@@ -163,6 +163,7 @@ async fn main() {
         .route("/admin/seasons/:id/dispatch-status", post(routes::admin::transition_season_dispatch))
         .route("/admin/seasons/:id/request-final-payment", post(routes::admin::request_final_payment))
         .route("/admin/inventory", get(routes::admin::list_inventory))
+        .route("/admin/inventory/:id", axum::routing::patch(routes::admin::update_inventory_balance))
         .route("/admin/inventory/adjustments", post(routes::admin::adjust_inventory))
         .route("/admin/customers", get(routes::admin::list_customers).post(routes::admin_extended::create_customer))
         .route("/admin/refunds", get(routes::admin::list_refunds))

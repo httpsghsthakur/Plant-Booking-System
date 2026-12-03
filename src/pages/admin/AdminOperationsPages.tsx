@@ -1,16 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { Boxes, CheckCircle2, FileSpreadsheet, PackagePlus, ShieldAlert, Truck, Users } from 'lucide-react';
+import { Boxes, CheckCircle2, FileSpreadsheet, PackagePlus, Pencil, ShieldAlert, Truck, Users } from 'lucide-react';
 import { apiFetch, formatInrFromPaise } from '../../lib/api';
 import { Modal, StatusBadge } from '../../components/Modal';
 
 interface InventoryBalanceRow {
   id: string;
+  projectedQty?: number;
   physicalQty: number;
   qualityApprovedQty: number;
+  damagedQty: number;
+  rejectedQty: number;
+  mortalityQty: number;
   reservedQty: number;
   allocatedQty: number;
   dispatchedQty: number;
   safetyBufferQty: number;
+  bookableFutureQty: number;
   plantVariety: { name: string; varietyCode: string };
   season: { name: string };
   nurseryLocation: { name: string };
@@ -23,6 +28,17 @@ export function AdminInventoryPage() {
   const [adjType, setAdjType] = useState<'ADD_PHYSICAL' | 'MORTALITY' | 'DAMAGE' | 'QUALITY_REJECT'>('ADD_PHYSICAL');
   const [qty, setQty] = useState('100');
   const [reason, setReason] = useState('');
+  const [editTarget, setEditTarget] = useState<InventoryBalanceRow | null>(null);
+  const [editForm, setEditForm] = useState({
+    physicalQty: '0',
+    qualityApprovedQty: '0',
+    safetyBufferQty: '0',
+    bookableFutureQty: '0',
+    damagedQty: '0',
+    mortalityQty: '0',
+    rejectedQty: '0',
+    reason: '',
+  });
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -44,6 +60,64 @@ export function AdminInventoryPage() {
     setQty('100');
     setReason(type === 'ADD_PHYSICAL' ? 'New nursery stock count added' : '');
     setErr('');
+  };
+
+  const openEdit = (b: InventoryBalanceRow) => {
+    setEditTarget(b);
+    setEditForm({
+      physicalQty: String(b.physicalQty ?? 0),
+      qualityApprovedQty: String(b.qualityApprovedQty ?? 0),
+      safetyBufferQty: String(b.safetyBufferQty ?? 0),
+      bookableFutureQty: String(b.bookableFutureQty ?? 0),
+      damagedQty: String(b.damagedQty ?? 0),
+      mortalityQty: String(b.mortalityQty ?? 0),
+      rejectedQty: String(b.rejectedQty ?? 0),
+      reason: 'Manual inventory balance update',
+    });
+    setErr('');
+  };
+
+  const submitEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    const nums = {
+      physicalQty: Number(editForm.physicalQty),
+      qualityApprovedQty: Number(editForm.qualityApprovedQty),
+      safetyBufferQty: Number(editForm.safetyBufferQty),
+      bookableFutureQty: Number(editForm.bookableFutureQty),
+      damagedQty: Number(editForm.damagedQty),
+      mortalityQty: Number(editForm.mortalityQty),
+      rejectedQty: Number(editForm.rejectedQty),
+    };
+    if (Object.values(nums).some((v) => !Number.isInteger(v) || v < 0)) {
+      setErr('All inventory quantities must be non-negative whole numbers.');
+      return;
+    }
+    const committed = editTarget.reservedQty + editTarget.allocatedQty;
+    if (nums.qualityApprovedQty + nums.bookableFutureQty < committed) {
+      setErr(
+        `Quality Approved + Bookable Future (${nums.qualityApprovedQty + nums.bookableFutureQty}) cannot be below Reserved + Allocated (${committed}).`,
+      );
+      return;
+    }
+    setSubmitting(true);
+    setErr('');
+    try {
+      await apiFetch(`/admin/inventory/${editTarget.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          ...nums,
+          reason: editForm.reason.trim() || 'Direct inventory balance edit',
+        }),
+      });
+      setMsg(`Saved updated inventory for ${editTarget.plantVariety.name}.`);
+      setEditTarget(null);
+      load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Inventory update failed');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const submitAdjust = async (e: React.FormEvent) => {
@@ -119,7 +193,11 @@ export function AdminInventoryPage() {
               </tr>
             ) : (
               balances.map((b) => {
-                const avail = Math.max(0, b.qualityApprovedQty - b.safetyBufferQty - b.reservedQty - b.allocatedQty);
+                const avail = Math.max(
+                  0,
+                  b.qualityApprovedQty + (b.bookableFutureQty ?? 0) - b.safetyBufferQty - b.reservedQty - b.allocatedQty,
+                );
+                const lossTotal = (b.damagedQty ?? 0) + (b.mortalityQty ?? 0) + (b.rejectedQty ?? 0);
                 return (
                   <tr key={b.id} className="hover:bg-[#F6F4EC]/50">
                     <td className="p-3.5">
@@ -130,13 +208,30 @@ export function AdminInventoryPage() {
                       <p className="font-medium">{b.nurseryLocation.name}</p>
                       <p className="text-[11px] text-[#17231C]/60">{b.season.name}</p>
                     </td>
-                    <td className="p-3.5 tabular-nums font-medium">{b.physicalQty.toLocaleString()}</td>
-                    <td className="p-3.5 tabular-nums">{b.qualityApprovedQty.toLocaleString()}</td>
+                    <td className="p-3.5 tabular-nums font-medium">
+                      <p>{b.physicalQty.toLocaleString()}</p>
+                      {lossTotal > 0 && (
+                        <p className="text-[10px] text-red-700">Loss/Dmg: {lossTotal.toLocaleString()}</p>
+                      )}
+                    </td>
+                    <td className="p-3.5 tabular-nums">
+                      <p>{b.qualityApprovedQty.toLocaleString()}</p>
+                      {b.safetyBufferQty > 0 && (
+                        <p className="text-[10px] text-[#17231C]/55">Buffer: {b.safetyBufferQty.toLocaleString()}</p>
+                      )}
+                    </td>
                     <td className="p-3.5 tabular-nums text-amber-800 font-semibold">{b.reservedQty.toLocaleString()}</td>
                     <td className="p-3.5 tabular-nums text-[#14452B] font-semibold">{b.allocatedQty.toLocaleString()}</td>
                     <td className="p-3.5 tabular-nums font-extrabold text-[#14452B]">{avail.toLocaleString()}</td>
                     <td className="p-3.5 text-right">
-                      <div className="inline-flex gap-1.5">
+                      <div className="inline-flex flex-wrap justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEdit(b)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#14452B]/30 text-[#14452B] font-semibold hover:bg-[#E7F2EA]"
+                        >
+                          <Pencil className="w-3.5 h-3.5" /> Edit
+                        </button>
                         <button
                           type="button"
                           onClick={() => openAdjust(b, 'ADD_PHYSICAL')}
@@ -253,6 +348,168 @@ export function AdminInventoryPage() {
                 className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold hover:bg-[#0F3822] disabled:opacity-60"
               >
                 {submitting ? 'Saving...' : 'Save Adjustment'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Direct Edit Inventory Balance Modal */}
+      <Modal
+        open={Boolean(editTarget)}
+        onClose={() => setEditTarget(null)}
+        title={editTarget ? `Edit Inventory — ${editTarget.plantVariety.name}` : 'Edit Inventory'}
+        subtitle={editTarget ? `${editTarget.nurseryLocation.name} • ${editTarget.season.name}` : undefined}
+      >
+        {editTarget && (
+          <form onSubmit={submitEdit} className="space-y-4 text-xs">
+            {err && <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800">{err}</div>}
+
+            <div className="grid grid-cols-3 gap-2 bg-[#F6F4EC] p-3 rounded-xl text-center">
+              <div>
+                <p className="text-[#17231C]/60">Reserved (24h)</p>
+                <p className="font-bold text-sm tabular-nums text-amber-800">{editTarget.reservedQty.toLocaleString()}</p>
+              </div>
+              <div>
+                <p className="text-[#17231C]/60">Allocated</p>
+                <p className="font-bold text-sm tabular-nums text-[#14452B]">{editTarget.allocatedQty.toLocaleString()}</p>
+              </div>
+              <div>
+                <p className="text-[#17231C]/60">New Available</p>
+                <p className="font-extrabold text-sm tabular-nums text-[#14452B]">
+                  {Math.max(
+                    0,
+                    Number(editForm.qualityApprovedQty || 0) +
+                      Number(editForm.bookableFutureQty || 0) -
+                      Number(editForm.safetyBufferQty || 0) -
+                      editTarget.reservedQty -
+                      editTarget.allocatedQty,
+                  ).toLocaleString()}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                  Physical Stock
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={editForm.physicalQty}
+                  onChange={(e) => setEditForm((f) => ({ ...f, physicalQty: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                  Quality Approved
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={editForm.qualityApprovedQty}
+                  onChange={(e) => setEditForm((f) => ({ ...f, qualityApprovedQty: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                  Safety Buffer
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={editForm.safetyBufferQty}
+                  onChange={(e) => setEditForm((f) => ({ ...f, safetyBufferQty: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                  Bookable Future
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={editForm.bookableFutureQty}
+                  onChange={(e) => setEditForm((f) => ({ ...f, bookableFutureQty: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                  Damaged Plants
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={editForm.damagedQty}
+                  onChange={(e) => setEditForm((f) => ({ ...f, damagedQty: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                  Mortality Loss
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={editForm.mortalityQty}
+                  onChange={(e) => setEditForm((f) => ({ ...f, mortalityQty: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm font-bold tabular-nums"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                  Quality Rejected
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={editForm.rejectedQty}
+                  onChange={(e) => setEditForm((f) => ({ ...f, rejectedQty: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm font-bold tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                Reason / Audit Note
+              </label>
+              <input
+                type="text"
+                required
+                value={editForm.reason}
+                onChange={(e) => setEditForm((f) => ({ ...f, reason: e.target.value }))}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-stone-200">
+              <button
+                type="button"
+                onClick={() => setEditTarget(null)}
+                className="px-4 py-2 rounded-xl border border-stone-300 font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold hover:bg-[#0F3822] disabled:opacity-60"
+              >
+                {submitting ? 'Saving...' : 'Save Inventory'}
               </button>
             </div>
           </form>
