@@ -198,3 +198,43 @@ pub async fn get_current_policy(State(state): State<AppState>) -> Result<Json<Va
 
     Ok(Json(json!({ "ok": true, "data": data })))
 }
+
+pub async fn list_seasons(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let rows = sqlx::query(
+        r#"
+        SELECT id, code, name, name_hi, financial_year, status::text, dispatch_status::text,
+               booking_opens_at, booking_closes_at, final_payment_opens_at, final_payment_deadline,
+               expected_dispatch_start, expected_dispatch_end, public_announcement_en, public_announcement_hi
+        FROM seasons
+        WHERE status IN ('OPEN', 'UPCOMING') AND is_archived = false
+        ORDER BY booking_opens_at ASC
+        "#,
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.try_get::<uuid::Uuid, _>("id").ok(),
+                "code": r.try_get::<String, _>("code").ok(),
+                "name": r.try_get::<String, _>("name").ok(),
+                "nameHi": r.try_get::<String, _>("name_hi").ok(),
+                "financialYear": r.try_get::<String, _>("financial_year").ok(),
+                "status": r.try_get::<String, _>("status").ok(),
+                "dispatchStatus": r.try_get::<String, _>("dispatch_status").ok(),
+                "bookingOpensAt": r.try_get::<chrono::DateTime<chrono::Utc>, _>("booking_opens_at").ok(),
+                "bookingClosesAt": r.try_get::<chrono::DateTime<chrono::Utc>, _>("booking_closes_at").ok(),
+                "finalPaymentOpensAt": r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("final_payment_opens_at").ok().flatten(),
+                "finalPaymentDeadline": r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("final_payment_deadline").ok().flatten(),
+                "expectedDispatchStart": r.try_get::<chrono::DateTime<chrono::Utc>, _>("expected_dispatch_start").ok(),
+                "expectedDispatchEnd": r.try_get::<chrono::DateTime<chrono::Utc>, _>("expected_dispatch_end").ok(),
+                "publicAnnouncementEn": r.try_get::<Option<String>, _>("public_announcement_en").ok().flatten(),
+                "publicAnnouncementHi": r.try_get::<Option<String>, _>("public_announcement_hi").ok().flatten(),
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "ok": true, "data": list })))
+}

@@ -15,7 +15,7 @@ use axum::{
     http::{HeaderValue, Method, Request},
     middleware::{self, Next},
     response::Response,
-    routing::{get, post},
+    routing::{get, post, put},
     Router,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -132,6 +132,7 @@ async fn main() {
         .route("/auth/session", get(routes::auth::session))
         .route("/plants", get(routes::catalogue::list_plants))
         .route("/plants/:slug", get(routes::catalogue::get_plant_by_slug))
+        .route("/seasons", get(routes::catalogue::list_seasons))
         .route("/company", get(routes::catalogue::get_company))
         .route("/policies/current", get(routes::catalogue::get_current_policy))
         .route("/bookings", get(routes::bookings::list_my_bookings).post(routes::bookings::create_booking))
@@ -146,13 +147,22 @@ async fn main() {
         .route("/admin/bookings", get(routes::admin::list_bookings))
         .route("/admin/payments", get(routes::admin::list_payments))
         .route("/admin/payments/:id/verify", post(routes::admin::verify_payment))
-        .route("/admin/seasons", get(routes::admin::list_seasons))
+        .route("/admin/payments/:id/reject", post(routes::admin::reject_payment))
+        .route("/admin/payments/:id/reverse", post(routes::admin::reverse_payment))
+        .route("/admin/seasons", get(routes::admin::list_seasons).post(routes::admin::create_season))
         .route("/admin/seasons/:id/booking-window", post(routes::admin::transition_season_window))
         .route("/admin/seasons/:id/dispatch-status", post(routes::admin::transition_season_dispatch))
+        .route("/admin/seasons/:id/request-final-payment", post(routes::admin::request_final_payment))
         .route("/admin/inventory", get(routes::admin::list_inventory))
+        .route("/admin/inventory/adjustments", post(routes::admin::adjust_inventory))
         .route("/admin/customers", get(routes::admin::list_customers))
         .route("/admin/refunds", get(routes::admin::list_refunds))
+        .route("/admin/refunds/:id/decide", post(routes::admin::decide_refund))
         .route("/admin/analytics/varieties", get(routes::admin::analytics_varieties))
+        .route("/admin/audit-logs", get(routes::admin::list_audit_logs))
+        .route("/admin/settings/company", put(routes::admin::update_company_settings))
+        .route("/admin/reports/export", get(routes::admin::export_reports_csv))
+        .route("/admin/dispatch/:bookingId/ready", post(routes::admin::mark_plants_ready))
         .route("/admin/dispatch", post(routes::admin::create_dispatch))
         .layer(middleware::from_fn_with_state(state.clone(), csrf_origin_guard));
 
