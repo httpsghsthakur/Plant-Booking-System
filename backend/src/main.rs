@@ -19,6 +19,7 @@ use axum::{
 use sqlx::postgres::PgPoolOptions;
 use tower_http::cors::CorsLayer;
 use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::auth::LoginThrottle;
@@ -131,9 +132,16 @@ async fn main() {
         .route("/admin/dispatch", post(routes::admin::create_dispatch))
         .layer(middleware::from_fn_with_state(state.clone(), csrf_origin_guard));
 
-    let app = Router::new()
+    let mut app = Router::new()
         .nest("/api/v1", api_v1)
-        .with_state(state)
+        .with_state(state);
+
+    if std::path::Path::new("dist/client/index.html").exists() {
+        let spa = ServeDir::new("dist/client").fallback(ServeFile::new("dist/client/index.html"));
+        app = app.fallback_service(spa);
+    }
+
+    let app = app
         .layer(RequestBodyLimitLayer::new(15 * 1024 * 1024))
         .layer(cors)
         .layer(SetResponseHeaderLayer::if_not_present(
