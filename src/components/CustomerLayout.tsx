@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { LogOut, ShieldCheck, Sprout, User } from 'lucide-react';
+import { CreditCard, FileText, Home, Leaf, LogOut, ShieldCheck, Sprout, User } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { LanguageSwitcher } from './LanguageSwitcher';
 
@@ -10,19 +10,29 @@ export function CustomerLayout() {
   const { user, logout } = useAuth();
   const location = useLocation();
 
-  const navLinks = [
-    { to: '/', label: t('nav.home') },
-    { to: '/plants', label: t('nav.plants') },
-    { to: '/booking/checkout', label: t('nav.bookNow') },
-    { to: '/policies', label: t('nav.policies') },
-    { to: '/contact', label: t('nav.contact') },
-  ];
+  const navLinks = user
+    ? [
+        { to: '/account', label: t('nav.account') },
+        { to: '/plants', label: t('nav.plants') },
+        { to: '/booking/checkout', label: t('nav.bookNow') },
+        { to: '/policies', label: t('nav.policies') },
+        { to: '/contact', label: t('nav.contact') },
+      ]
+    : [
+        { to: '/', label: t('nav.home') },
+        { to: '/plants', label: t('nav.plants') },
+        { to: '/booking/checkout', label: t('nav.bookNow') },
+        { to: '/policies', label: t('nav.policies') },
+        { to: '/contact', label: t('nav.contact') },
+      ];
+
+  const brandHref = user ? (user.isStaff ? '/admin' : '/account') : '/';
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F6F4EC] text-[#17231C]">
+    <div className="min-h-screen flex flex-col bg-[#F6F4EC] text-[#17231C] pb-16 md:pb-0">
       <header className="sticky top-0 z-30 bg-[#0F3822] text-white shadow-sm border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <Link to="/" className="flex items-center gap-3 group">
+          <Link to={brandHref} className="flex items-center gap-3 group">
             <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#D7B77B] to-[#B6914F] text-[#0F3822] flex items-center justify-center shadow-inner">
               <Sprout className="w-5 h-5" />
             </span>
@@ -134,6 +144,30 @@ export function CustomerLayout() {
           </div>
         </div>
       </footer>
+
+      {/* Fixed Mobile Bottom Navigation (no footer overlap due to pb-16 on wrapper) */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0F3822] text-white border-t border-white/15 grid grid-cols-5 text-[10px] py-2 z-40">
+        <Link to={brandHref} className="flex flex-col items-center gap-0.5 text-white/85">
+          <Home className="w-4 h-4" />
+          <span>{user ? 'Dashboard' : 'Home'}</span>
+        </Link>
+        <Link to="/plants" className="flex flex-col items-center gap-0.5 text-white/85">
+          <Sprout className="w-4 h-4" />
+          <span>Plants</span>
+        </Link>
+        <Link to="/booking/checkout" className="flex flex-col items-center gap-0.5 text-white/85">
+          <Leaf className="w-4 h-4" />
+          <span>Book</span>
+        </Link>
+        <Link to={user ? '/account' : '/login'} className="flex flex-col items-center gap-0.5 text-[#D7B77B] font-semibold">
+          <FileText className="w-4 h-4" />
+          <span>{user ? 'Bookings' : 'Login'}</span>
+        </Link>
+        <Link to="/policies" className="flex flex-col items-center gap-0.5 text-white/85">
+          <CreditCard className="w-4 h-4" />
+          <span>Policies</span>
+        </Link>
+      </nav>
     </div>
   );
 }

@@ -331,30 +331,6 @@ export function AccountDashboardPage() {
           </div>
         </div>
       </div>
-
-      {/* Fixed Mobile Bottom Navigation */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0F3822] text-white border-t border-white/10 grid grid-cols-5 text-[10px] py-2 z-40">
-        <Link to="/" className="flex flex-col items-center gap-0.5 text-white/80">
-          <Home className="w-4 h-4" />
-          <span>Home</span>
-        </Link>
-        <Link to="/booking/checkout" className="flex flex-col items-center gap-0.5 text-white/80">
-          <Leaf className="w-4 h-4" />
-          <span>Book Plants</span>
-        </Link>
-        <Link to="/account" className="flex flex-col items-center gap-0.5 text-[#C5A46B] font-semibold">
-          <FileText className="w-4 h-4" />
-          <span>My Bookings</span>
-        </Link>
-        <Link to="/policies" className="flex flex-col items-center gap-0.5 text-white/80">
-          <CreditCard className="w-4 h-4" />
-          <span>Policies</span>
-        </Link>
-        <Link to="/contact" className="flex flex-col items-center gap-0.5 text-white/80">
-          <User className="w-4 h-4" />
-          <span>Support</span>
-        </Link>
-      </nav>
     </div>
   );
 }

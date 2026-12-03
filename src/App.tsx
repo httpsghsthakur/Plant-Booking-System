@@ -24,6 +24,17 @@ import {
   AdminSettingsPage,
 } from './pages/admin/AdminOperationsPages';
 
+function LandingRoute() {
+  const { user, loading } = useAuth();
+  if (loading) {
+    return <div className="max-w-4xl mx-auto p-8 text-sm">Loading...</div>;
+  }
+  if (user) {
+    return <Navigate to={user.isStaff ? '/admin' : '/account'} replace />;
+  }
+  return <HomePage />;
+}
+
 function RequireCustomerAuth({ children }: { children: React.ReactElement }) {
   const { user, loading } = useAuth();
   const location = useLocation();
@@ -42,7 +53,7 @@ export function App() {
       <BrowserRouter>
         <Routes>
           <Route element={<CustomerLayout />}>
-            <Route path="/" element={<HomePage />} />
+            <Route path="/" element={<LandingRoute />} />
             <Route path="/plants" element={<CataloguePage />} />
             <Route path="/plants/:slug" element={<PlantDetailPage />} />
             <Route
