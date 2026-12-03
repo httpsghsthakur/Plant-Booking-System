@@ -29,8 +29,70 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
     )
     .fetch_one(&state.pool)
     .await?;
+    let pending_bookings: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM bookings WHERE is_archived = false AND booking_status IN ('AWAITING_ADVANCE', 'ADVANCE_UNDER_REVIEW')",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let fully_paid_bookings: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM bookings WHERE is_archived = false AND payment_status IN ('FULLY_PAID', 'OVERPAID')",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let total_customers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM customers WHERE is_archived = false")
+        .fetch_one(&state.pool)
+        .await?;
+    let plants_booked: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(bi.quantity), 0)::bigint FROM booking_items bi JOIN bookings b ON b.id = bi.booking_id WHERE b.is_archived = false AND b.booking_status NOT IN ('CANCELLED', 'EXPIRED')",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let plants_available: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(GREATEST(0, quality_approved_qty + bookable_future_qty - safety_buffer_qty - reserved_qty - allocated_qty)), 0)::bigint FROM inventory_balances",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let plants_dispatched: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(dispatched_qty), 0)::bigint FROM inventory_balances",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let total_booking_value_paise: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(total_paise), 0)::bigint FROM bookings WHERE is_archived = false AND booking_status NOT IN ('CANCELLED', 'EXPIRED')",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let verified_receipts_paise: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount_paise), 0)::bigint FROM financial_ledger_entries WHERE entry_type = 'VERIFIED_RECEIPT'",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let refunds_completed_paise: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount_paise), 0)::bigint FROM financial_ledger_entries WHERE entry_type = 'REFUND_COMPLETED'",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let reversals_paise: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount_paise), 0)::bigint FROM financial_ledger_entries WHERE entry_type = 'PAYMENT_REVERSAL'",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+
+    let net_verified_paise = (verified_receipts_paise - refunds_completed_paise - reversals_paise).max(0);
+    let outstanding_paise = (total_booking_value_paise - net_verified_paise).max(0);
+
     let pending_payments: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM payments WHERE status IN ('SUBMITTED', 'UNDER_REVIEW')",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let pending_cancellations: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM refund_requests WHERE status IN ('REQUESTED', 'UNDER_REVIEW')",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let duplicate_payments: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM payments WHERE is_duplicate_flagged = true AND status != 'REJECTED'",
     )
     .fetch_one(&state.pool)
     .await?;
@@ -41,21 +103,21 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
             "kpis": {
                 "totalBookings": total_bookings,
                 "confirmedBookings": confirmed_bookings,
-                "pendingBookings": 0,
-                "fullyPaidBookings": 0,
-                "totalCustomers": 0,
-                "plantsBooked": 0,
-                "plantsAvailable": 0,
-                "plantsDispatched": 0,
-                "totalBookingValuePaise": "0",
-                "netVerifiedPaymentsPaise": "0",
-                "outstandingBalancePaise": "0",
-                "refundsCompletedPaise": "0"
+                "pendingBookings": pending_bookings,
+                "fullyPaidBookings": fully_paid_bookings,
+                "totalCustomers": total_customers,
+                "plantsBooked": plants_booked,
+                "plantsAvailable": plants_available,
+                "plantsDispatched": plants_dispatched,
+                "totalBookingValuePaise": total_booking_value_paise.to_string(),
+                "netVerifiedPaymentsPaise": net_verified_paise.to_string(),
+                "outstandingBalancePaise": outstanding_paise.to_string(),
+                "refundsCompletedPaise": refunds_completed_paise.to_string()
             },
             "alerts": {
                 "paymentsAwaitingVerification": pending_payments,
-                "pendingCancellations": 0,
-                "duplicateTransactionReferences": 0
+                "pendingCancellations": pending_cancellations,
+                "duplicateTransactionReferences": duplicate_payments
             },
             "recentActivity": []
         }

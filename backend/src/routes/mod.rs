@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod admin_extended;
 pub mod auth;
 pub mod bookings;
 pub mod catalogue;

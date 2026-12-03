@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, X } from 'lucide-react';
+import { Eye, Plus, X } from 'lucide-react';
 import { apiFetch, formatInrFromPaise } from '../../lib/api';
+import { Modal } from '../../components/Modal';
 
 interface AdminBookingRow {
   id: string;
@@ -19,6 +20,20 @@ interface AdminBookingRow {
 export function AdminBookingsPage() {
   const [items, setItems] = useState<AdminBookingRow[]>([]);
   const [selected, setSelected] = useState<AdminBookingRow | null>(null);
+  const [showManual, setShowManual] = useState(false);
+  const [customers, setCustomers] = useState<Array<{ id: string; fullName: string; mobile: string }>>([]);
+  const [seasons, setSeasons] = useState<Array<{ id: string; name: string }>>([]);
+  const [varieties, setVarieties] = useState<Array<{ id: string; name: string }>>([]);
+  const [manualForm, setManualForm] = useState({
+    customerId: '',
+    seasonId: '',
+    plantVarietyId: '',
+    quantity: 50,
+    bookingSource: 'TELEPHONE',
+    deliveryPreference: 'TRANSPORTER_DELIVERY',
+    remarks: '',
+  });
+  const [manualErr, setManualErr] = useState('');
   const [q, setQ] = useState('');
   const [loading, setLoading] = useState(true);
 
@@ -33,17 +48,60 @@ export function AdminBookingsPage() {
     load();
   }, [q]);
 
+  const openManualModal = async () => {
+    setManualErr('');
+    setShowManual(true);
+    const [cList, sList, vList] = await Promise.all([
+      apiFetch<Array<{ id: string; fullName: string; mobile: string }>>('/admin/customers'),
+      apiFetch<Array<{ id: string; name: string }>>('/admin/seasons'),
+      apiFetch<Array<{ id: string; name: string }>>('/admin/varieties'),
+    ]);
+    setCustomers(cList);
+    setSeasons(sList);
+    setVarieties(vList);
+    setManualForm((prev) => ({
+      ...prev,
+      customerId: cList[0]?.id ?? '',
+      seasonId: sList[0]?.id ?? '',
+      plantVarietyId: vList[0]?.id ?? '',
+    }));
+  };
+
+  const submitManual = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setManualErr('');
+    try {
+      await apiFetch('/admin/bookings', {
+        method: 'POST',
+        body: JSON.stringify(manualForm),
+      });
+      setShowManual(false);
+      load();
+    } catch (err) {
+      setManualErr(err instanceof Error ? err.message : 'Failed to create manual booking');
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-2xl font-bold text-[#17231C]">Bookings Management</h1>
-        <input
-          type="search"
-          placeholder="Search ref, customer, mobile..."
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          className="px-3.5 py-2 rounded-xl bg-white border border-stone-200 text-sm w-72"
-        />
+        <div className="flex flex-wrap items-center gap-2.5">
+          <input
+            type="search"
+            placeholder="Search ref, customer, mobile..."
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            className="px-3.5 py-2 rounded-xl bg-white border border-stone-200 text-sm w-64"
+          />
+          <button
+            type="button"
+            onClick={openManualModal}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold hover:bg-[#0F3822]"
+          >
+            <Plus className="w-4 h-4" /> Create Manual Booking
+          </button>
+        </div>
       </div>
 
       <div className="bg-white rounded-xl border border-stone-200 overflow-x-auto shadow-xs">
@@ -118,6 +176,66 @@ export function AdminBookingsPage() {
           </div>
         </div>
       )}
+
+      <Modal open={showManual} onClose={() => setShowManual(false)} title="Create Manual / Phone / Farm-Visit Booking">
+        <form onSubmit={submitManual} className="space-y-3.5 text-xs">
+          {manualErr && <div className="p-2.5 rounded-lg bg-red-50 text-red-800">{manualErr}</div>}
+          <div>
+            <label className="block font-semibold mb-1">Customer</label>
+            <select required value={manualForm.customerId} onChange={(e) => setManualForm({ ...manualForm, customerId: e.target.value })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200">
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>{c.fullName} ({c.mobile})</option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Season</label>
+              <select required value={manualForm.seasonId} onChange={(e) => setManualForm({ ...manualForm, seasonId: e.target.value })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200">
+                {seasons.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Plant Variety</label>
+              <select required value={manualForm.plantVarietyId} onChange={(e) => setManualForm({ ...manualForm, plantVarietyId: e.target.value })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200">
+                {varieties.map((v) => (
+                  <option key={v.id} value={v.id}>{v.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Quantity</label>
+              <input required type="number" min={1} value={manualForm.quantity} onChange={(e) => setManualForm({ ...manualForm, quantity: Number(e.target.value) })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Source</label>
+              <select value={manualForm.bookingSource} onChange={(e) => setManualForm({ ...manualForm, bookingSource: e.target.value })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200">
+                <option value="TELEPHONE">Telephone</option>
+                <option value="WHATSAPP">WhatsApp</option>
+                <option value="FARM_VISIT">Farm Visit</option>
+                <option value="ADMIN_MANUAL">Admin Manual</option>
+                <option value="OFFLINE">Offline</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Delivery</label>
+              <select value={manualForm.deliveryPreference} onChange={(e) => setManualForm({ ...manualForm, deliveryPreference: e.target.value })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200">
+                <option value="TRANSPORTER_DELIVERY">Transporter</option>
+                <option value="SELF_PICKUP">Self-Pickup</option>
+              </select>
+            </div>
+          </div>
+          <textarea placeholder="Remarks (optional)" value={manualForm.remarks} onChange={(e) => setManualForm({ ...manualForm, remarks: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" rows={2} />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setShowManual(false)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">Cancel</button>
+            <button type="submit" className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">Reserve &amp; Create Booking</button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

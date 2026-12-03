@@ -14,6 +14,8 @@ import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { AdminBookingsPage } from './pages/admin/AdminBookingsPage';
 import { AdminPaymentsPage } from './pages/admin/AdminPaymentsPage';
 import { AdminSeasonsPage } from './pages/admin/AdminSeasonsPage';
+import { AdminVarietiesPage } from './pages/admin/AdminVarietiesPage';
+import { AdminLanguagesPage, AdminNotificationsPage, AdminTeamPage } from './pages/admin/AdminControlPages';
 import {
   AdminAuditLogsPage,
   AdminCustomersPage,
@@ -108,12 +110,16 @@ export function App() {
           <Route path="/admin" element={<AdminLayout />}>
             <Route index element={<AdminDashboardPage />} />
             <Route path="bookings" element={<AdminBookingsPage />} />
+            <Route path="varieties" element={<AdminVarietiesPage />} />
             <Route path="seasons" element={<AdminSeasonsPage />} />
             <Route path="payments/verification" element={<AdminPaymentsPage />} />
             <Route path="inventory" element={<AdminInventoryPage />} />
             <Route path="dispatch" element={<AdminDispatchPage />} />
             <Route path="refunds" element={<AdminRefundsPage />} />
             <Route path="customers" element={<AdminCustomersPage />} />
+            <Route path="notifications" element={<AdminNotificationsPage />} />
+            <Route path="languages" element={<AdminLanguagesPage />} />
+            <Route path="team" element={<AdminTeamPage />} />
             <Route path="imports" element={<AdminImportsPage />} />
             <Route path="analytics" element={<AdminDashboardPage />} />
             <Route path="audit-logs" element={<AdminAuditLogsPage />} />

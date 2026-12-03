@@ -405,6 +405,19 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             UNIQUE (source_hash, target_lang)
         );"#,
+        r#"CREATE TABLE IF NOT EXISTS notifications (
+            id UUID PRIMARY KEY,
+            recipient_id TEXT NOT NULL,
+            event_key TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            language TEXT NOT NULL DEFAULT 'en',
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'DELIVERED',
+            is_read BOOLEAN NOT NULL DEFAULT false,
+            dedupe_key TEXT UNIQUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );"#,
         r#"INSERT INTO policy_versions (id, version_code, title, title_hi, content_en, content_hi, is_current, published_at)
         VALUES (
             '00000000-0000-0000-0000-000000000001',
@@ -430,7 +443,7 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         "plant_varieties", "policy_versions", "seasons", "season_prices", "inventory_balances",
         "bookings", "booking_items", "booking_status_events", "inventory_reservations",
         "payments", "payment_proofs", "payment_allocations", "financial_ledger_entries",
-        "refund_requests", "dispatches", "company_profiles", "payment_accounts", "audit_logs", "translation_cache",
+        "refund_requests", "dispatches", "company_profiles", "payment_accounts", "audit_logs", "translation_cache", "notifications",
     ];
     for tbl in rls_tables {
         let stmt = format!("ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY;");

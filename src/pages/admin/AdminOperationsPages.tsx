@@ -629,47 +629,89 @@ export function AdminAuditLogsPage() {
 
 export function AdminSettingsPage() {
   const [form, setForm] = useState({ legalName: 'Kishtwar Gold Nuts LLP', brandName: 'Kishtwar Gold Nuts', email: '', phone: '', address: '', gstin: '' });
-  const [saved, setSaved] = useState(false);
+  const [payForm, setPayForm] = useState({ label: 'Primary Official Nursery Account', upiId: '', bankName: '', accountName: 'Kishtwar Gold Nuts LLP', accountNumber: '', ifscCode: '' });
+  const [saved, setSaved] = useState('');
 
-  const save = async (e: React.FormEvent) => {
+  const saveCompany = async (e: React.FormEvent) => {
     e.preventDefault();
     await apiFetch('/admin/settings/company', { method: 'PUT', body: JSON.stringify(form) });
-    setSaved(true);
+    setSaved('Company profile saved.');
+  };
+
+  const savePaymentAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await apiFetch('/admin/settings/payment-account', { method: 'PUT', body: JSON.stringify(payForm) });
+    setSaved('Official UPI & Bank Account details updated.');
   };
 
   return (
-    <div className="space-y-5 max-w-xl">
-      <h1 className="text-2xl font-bold text-[#17231C]">Company &amp; Statutory Settings</h1>
-      <form onSubmit={save} className="bg-white rounded-2xl border border-stone-200 p-6 space-y-3.5 text-sm shadow-xs">
-        {saved && <p className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold text-xs">Settings saved successfully.</p>}
-        <div>
-          <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Legal Entity Name</label>
-          <input required value={form.legalName} onChange={(e) => setForm({ ...form, legalName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
-        </div>
-        <div>
-          <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Brand Name</label>
-          <input required value={form.brandName} onChange={(e) => setForm({ ...form, brandName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
-        </div>
-        <div>
-          <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Official Email</label>
-          <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
-        </div>
-        <div>
-          <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Official Phone</label>
-          <input required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
-        </div>
-        <div>
-          <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Nursery Address</label>
-          <input required value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
-        </div>
-        <div>
-          <label className="block text-xs font-bold text-[#17231C]/70 mb-1">GSTIN (Optional)</label>
-          <input value={form.gstin} onChange={(e) => setForm({ ...form, gstin: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
-        </div>
-        <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white font-bold text-xs hover:bg-[#0F3822]">
-          Save Settings
-        </button>
-      </form>
+    <div className="space-y-6 max-w-3xl">
+      <h1 className="text-2xl font-bold text-[#17231C]">Company, UPI &amp; Bank Account Settings</h1>
+      {saved && <p className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold text-xs">{saved}</p>}
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <form onSubmit={saveCompany} className="bg-white rounded-2xl border border-stone-200 p-6 space-y-3.5 text-sm shadow-xs">
+          <h2 className="font-bold text-[#14452B]">Company Details</h2>
+          <div>
+            <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Legal Entity Name</label>
+            <input required value={form.legalName} onChange={(e) => setForm({ ...form, legalName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Brand Name</label>
+            <input required value={form.brandName} onChange={(e) => setForm({ ...form, brandName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Official Email</label>
+            <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Official Phone</label>
+            <input required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Nursery Address</label>
+            <input required value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-[#17231C]/70 mb-1">GSTIN (Optional)</label>
+            <input value={form.gstin} onChange={(e) => setForm({ ...form, gstin: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white font-bold text-xs hover:bg-[#0F3822]">
+            Save Company Profile
+          </button>
+        </form>
+
+        <form onSubmit={savePaymentAccount} className="bg-white rounded-2xl border border-stone-200 p-6 space-y-3.5 text-sm shadow-xs">
+          <h2 className="font-bold text-[#14452B]">Official UPI &amp; Bank Account</h2>
+          <div>
+            <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Account Label</label>
+            <input required value={payForm.label} onChange={(e) => setPayForm({ ...payForm, label: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Official UPI ID</label>
+            <input placeholder="e.g. kgnuts@sbi" value={payForm.upiId} onChange={(e) => setPayForm({ ...payForm, upiId: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Bank Name</label>
+            <input value={payForm.bankName} onChange={(e) => setPayForm({ ...payForm, bankName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Account Holder Name</label>
+            <input value={payForm.accountName} onChange={(e) => setPayForm({ ...payForm, accountName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Account Number</label>
+            <input value={payForm.accountNumber} onChange={(e) => setPayForm({ ...payForm, accountNumber: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-[#17231C]/70 mb-1">IFSC Code</label>
+            <input value={payForm.ifscCode} onChange={(e) => setPayForm({ ...payForm, ifscCode: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white font-bold text-xs hover:bg-[#0F3822]">
+            Save Payment Account
+          </button>
+        </form>
+      </div>
     </div>
   );
 }
