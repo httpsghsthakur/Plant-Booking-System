@@ -384,7 +384,8 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
         r#"
         SELECT p.id, p.public_reference, p.payment_method::text, p.claimed_amount_paise,
                p.verified_amount_paise, p.transaction_reference, p.payment_date, p.status::text,
-               p.is_duplicate_flagged, c.full_name, c.mobile
+               p.is_duplicate_flagged, p.verification_notes, p.created_at, p.verified_at,
+               c.full_name, c.mobile, c.email
         FROM payments p
         JOIN customers c ON c.id = p.customer_id
         ORDER BY p.created_at DESC
@@ -394,28 +395,81 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
     .fetch_all(&state.pool)
     .await?;
 
-    let list: Vec<Value> = rows
-        .into_iter()
-        .map(|r| {
-            json!({
-                "id": r.try_get::<Uuid, _>("id").ok(),
-                "publicReference": r.try_get::<String, _>("public_reference").ok(),
-                "paymentMethod": r.try_get::<String, _>("payment_method").ok(),
-                "claimedAmountPaise": r.try_get::<i64, _>("claimed_amount_paise").unwrap_or(0).to_string(),
-                "verifiedAmountPaise": r.try_get::<Option<i64>, _>("verified_amount_paise").ok().flatten().map(|v| v.to_string()),
-                "transactionReference": r.try_get::<String, _>("transaction_reference").ok(),
-                "paymentDate": r.try_get::<chrono::DateTime<chrono::Utc>, _>("payment_date").ok(),
-                "status": r.try_get::<String, _>("status").ok(),
-                "isDuplicateFlagged": r.try_get::<bool, _>("is_duplicate_flagged").unwrap_or(false),
-                "customer": {
-                    "fullName": r.try_get::<String, _>("full_name").ok(),
-                    "mobile": r.try_get::<String, _>("mobile").ok(),
-                },
-                "proofs": [],
-                "allocations": []
+    let mut list: Vec<Value> = Vec::with_capacity(rows.len());
+    for r in rows {
+        let pid: Uuid = r.try_get("id")?;
+
+        let proof_rows = sqlx::query(
+            "SELECT id, original_filename, content_type, file_size, sha256_hash, scan_status, created_at FROM payment_proofs WHERE payment_id = $1 ORDER BY created_at DESC",
+        )
+        .bind(pid)
+        .fetch_all(&state.pool)
+        .await?;
+
+        let proofs: Vec<Value> = proof_rows
+            .into_iter()
+            .map(|pr| {
+                json!({
+                    "id": pr.try_get::<Uuid, _>("id").ok(),
+                    "originalFilename": pr.try_get::<String, _>("original_filename").ok(),
+                    "contentType": pr.try_get::<String, _>("content_type").ok(),
+                    "fileSize": pr.try_get::<i32, _>("file_size").ok(),
+                    "sha256Hash": pr.try_get::<String, _>("sha256_hash").ok(),
+                    "scanStatus": pr.try_get::<String, _>("scan_status").ok(),
+                    "createdAt": pr.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
+                })
             })
-        })
-        .collect();
+            .collect();
+
+        let alloc_rows = sqlx::query(
+            r#"
+            SELECT b.id AS booking_id, b.public_reference, b.total_paise, b.required_advance_paise, b.booking_status::text
+            FROM payment_allocations pa
+            JOIN bookings b ON b.id = pa.booking_id
+            WHERE pa.payment_id = $1
+            "#,
+        )
+        .bind(pid)
+        .fetch_all(&state.pool)
+        .await?;
+
+        let allocations: Vec<Value> = alloc_rows
+            .into_iter()
+            .map(|al| {
+                json!({
+                    "booking": {
+                        "id": al.try_get::<Uuid, _>("booking_id").ok(),
+                        "publicReference": al.try_get::<String, _>("public_reference").ok(),
+                        "totalPaise": al.try_get::<i64, _>("total_paise").unwrap_or(0).to_string(),
+                        "requiredAdvancePaise": al.try_get::<i64, _>("required_advance_paise").unwrap_or(0).to_string(),
+                        "bookingStatus": al.try_get::<String, _>("booking_status").ok(),
+                    }
+                })
+            })
+            .collect();
+
+        list.push(json!({
+            "id": pid,
+            "publicReference": r.try_get::<String, _>("public_reference").ok(),
+            "paymentMethod": r.try_get::<String, _>("payment_method").ok(),
+            "claimedAmountPaise": r.try_get::<i64, _>("claimed_amount_paise").unwrap_or(0).to_string(),
+            "verifiedAmountPaise": r.try_get::<Option<i64>, _>("verified_amount_paise").ok().flatten().map(|v| v.to_string()),
+            "transactionReference": r.try_get::<String, _>("transaction_reference").ok(),
+            "paymentDate": r.try_get::<chrono::DateTime<chrono::Utc>, _>("payment_date").ok(),
+            "createdAt": r.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
+            "verifiedAt": r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("verified_at").ok().flatten(),
+            "verificationNotes": r.try_get::<Option<String>, _>("verification_notes").ok().flatten(),
+            "status": r.try_get::<String, _>("status").ok(),
+            "isDuplicateFlagged": r.try_get::<bool, _>("is_duplicate_flagged").unwrap_or(false),
+            "customer": {
+                "fullName": r.try_get::<String, _>("full_name").ok(),
+                "mobile": r.try_get::<String, _>("mobile").ok(),
+                "email": r.try_get::<Option<String>, _>("email").ok().flatten(),
+            },
+            "proofs": proofs,
+            "allocations": allocations
+        }));
+    }
 
     Ok(Json(json!({ "ok": true, "data": list })))
 }
