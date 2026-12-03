@@ -7,6 +7,7 @@ mod financial;
 mod routes;
 mod state_machines;
 mod storage;
+mod translation;
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -28,6 +29,7 @@ use crate::auth::LoginThrottle;
 use crate::config::AppConfig;
 use crate::error::AppError;
 use crate::routes::AppState;
+use crate::translation::TranslationRateLimiter;
 
 async fn csrf_origin_guard(
     State(state): State<AppState>,
@@ -75,6 +77,7 @@ async fn main() {
         pool: pool.clone(),
         config: config.clone(),
         throttle: Arc::new(LoginThrottle::default()),
+        translation_limiter: Arc::new(TranslationRateLimiter::default()),
     };
 
     // Background reservation expiry & scheduled season transition task
@@ -135,6 +138,10 @@ async fn main() {
         .route("/seasons", get(routes::catalogue::list_seasons))
         .route("/company", get(routes::catalogue::get_company))
         .route("/policies/current", get(routes::catalogue::get_current_policy))
+        .route("/i18n/languages", get(routes::translation::list_languages))
+        .route("/i18n/dictionary/:lang", get(routes::translation::get_dictionary))
+        .route("/translate", post(routes::translation::translate_texts))
+        .route("/admin/i18n/generate-dictionary", post(routes::translation::admin_generate_dictionary))
         .route("/bookings", get(routes::bookings::list_my_bookings).post(routes::bookings::create_booking))
         .route("/bookings/:id", get(routes::bookings::get_booking_detail))
         .route("/bookings/:id/payment-summary", get(routes::bookings::get_payment_summary))

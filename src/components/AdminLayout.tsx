@@ -17,6 +17,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { LanguageSwitcher } from './LanguageSwitcher';
 
 const ADMIN_LINKS = [
   { to: '/admin', label: 'Dashboard', icon: LayoutDashboard },
@@ -92,12 +93,13 @@ export function AdminLayout() {
           })}
         </nav>
 
-        <div className="p-3 border-t border-white/10 text-xs text-white/70">
+        <div className="p-3 border-t border-white/10 text-xs text-white/70 space-y-2">
           {sidebarOpen && (
             <>
+              <LanguageSwitcher className="w-full justify-between" />
               <p className="font-semibold text-white truncate">{user.fullName}</p>
               <p className="truncate text-[11px]">{user.roles.join(', ')}</p>
-              <Link to="/" className="inline-block mt-2 text-[#C5A46B] hover:underline">
+              <Link to="/" className="inline-block mt-1 text-[#C5A46B] hover:underline">
                 ← Customer Storefront
               </Link>
             </>

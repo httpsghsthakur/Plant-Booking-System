@@ -1,19 +1,14 @@
 import React from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Globe, LogOut, ShieldCheck, Sprout, User } from 'lucide-react';
+import { LogOut, ShieldCheck, Sprout, User } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { LanguageSwitcher } from './LanguageSwitcher';
 
 export function CustomerLayout() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { user, logout } = useAuth();
   const location = useLocation();
-
-  const toggleLanguage = () => {
-    const next = i18n.language === 'hi' ? 'en' : 'hi';
-    i18n.changeLanguage(next);
-    localStorage.setItem('kgn_lang', next);
-  };
 
   const navLinks = [
     { to: '/', label: t('nav.home') },
@@ -59,15 +54,7 @@ export function CustomerLayout() {
           </nav>
 
           <div className="flex items-center gap-2 sm:gap-2.5">
-            <button
-              type="button"
-              onClick={toggleLanguage}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-semibold transition-colors"
-              aria-label="Switch Language"
-            >
-              <Globe className="w-3.5 h-3.5 text-[#D7B77B]" />
-              <span>{i18n.language === 'hi' ? 'EN' : 'हिन्दी'}</span>
-            </button>
+            <LanguageSwitcher />
 
             {user ? (
               <>

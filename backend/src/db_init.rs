@@ -393,6 +393,18 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             request_id TEXT,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );"#,
+        r#"CREATE TABLE IF NOT EXISTS translation_cache (
+            id UUID PRIMARY KEY,
+            source_hash TEXT NOT NULL,
+            source_text TEXT NOT NULL,
+            target_lang TEXT NOT NULL,
+            translated_text TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model_or_endpoint TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (source_hash, target_lang)
+        );"#,
         r#"INSERT INTO policy_versions (id, version_code, title, title_hi, content_en, content_hi, is_current, published_at)
         VALUES (
             '00000000-0000-0000-0000-000000000001',
@@ -418,7 +430,7 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         "plant_varieties", "policy_versions", "seasons", "season_prices", "inventory_balances",
         "bookings", "booking_items", "booking_status_events", "inventory_reservations",
         "payments", "payment_proofs", "payment_allocations", "financial_ledger_entries",
-        "refund_requests", "dispatches", "company_profiles", "payment_accounts", "audit_logs",
+        "refund_requests", "dispatches", "company_profiles", "payment_accounts", "audit_logs", "translation_cache",
     ];
     for tbl in rls_tables {
         let stmt = format!("ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY;");
