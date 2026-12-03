@@ -78,6 +78,14 @@ enum SeasonStatus {
   ARCHIVED
 }
 
+enum DispatchOperationalStatus {
+  NOT_STARTED
+  PREPARATION
+  OPEN
+  PAUSED
+  COMPLETED
+}
+
 enum CustomerCategory {
   INDIVIDUAL_FARMER
   COMMERCIAL_ORCHARD
@@ -430,18 +438,29 @@ model PlantImage {
 }
 
 model Season {
-  id                    String       @id @default(uuid())
-  code                  String       @unique
+  id                    String                    @id @default(uuid())
+  code                  String                    @unique
   name                  String
-  nameHi                String       @map("name_hi")
-  status                SeasonStatus @default(DRAFT)
-  bookingOpensAt        DateTime     @map("booking_opens_at")
-  bookingClosesAt       DateTime     @map("booking_closes_at")
-  expectedDispatchStart DateTime     @map("expected_dispatch_start")
-  expectedDispatchEnd   DateTime     @map("expected_dispatch_end")
-  createdAt             DateTime     @default(now()) @map("created_at")
-  updatedAt             DateTime     @updatedAt @map("updated_at")
+  nameHi                String                    @map("name_hi")
+  financialYear         String                    @default("2026-27") @map("financial_year")
+  status                SeasonStatus              @default(DRAFT)
+  dispatchStatus        DispatchOperationalStatus @default(NOT_STARTED) @map("dispatch_status")
+  bookingOpensAt        DateTime                  @map("booking_opens_at")
+  bookingClosesAt       DateTime                  @map("booking_closes_at")
+  autoOpenBooking       Boolean                   @default(false) @map("auto_open_booking")
+  autoCloseBooking      Boolean                   @default(false) @map("auto_close_booking")
+  finalPaymentOpensAt   DateTime?                 @map("final_payment_opens_at")
+  finalPaymentDeadline  DateTime?                 @map("final_payment_deadline")
+  expectedDispatchStart DateTime                  @map("expected_dispatch_start")
+  expectedDispatchEnd   DateTime                  @map("expected_dispatch_end")
+  publicAnnouncementEn  String?                   @map("public_announcement_en")
+  publicAnnouncementHi  String?                   @map("public_announcement_hi")
+  policyVersionId       String?                   @map("policy_version_id")
+  isArchived            Boolean                   @default(false) @map("is_archived")
+  createdAt             DateTime                  @default(now()) @map("created_at")
+  updatedAt             DateTime                  @updatedAt @map("updated_at")
 
+  policyVersion     PolicyVersion?     @relation(fields: [policyVersionId], references: [id], onDelete: Restrict)
   seasonVarieties   SeasonVariety[]
   seasonPrices      SeasonPrice[]
   productionBatches ProductionBatch[]
@@ -494,6 +513,7 @@ model PolicyVersion {
 
   bookings          Booking[]
   policyAcceptances BookingPolicyAcceptance[]
+  seasons           Season[]
 
   @@map("policy_versions")
 }

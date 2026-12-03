@@ -17,6 +17,7 @@ import {
   calculateOverpaymentPaise,
 } from '../payments/financial-math.js';
 import { recordAuditLog } from '../audit/audit.service.js';
+import { isSeasonAcceptingBookings } from '../seasons/season.service.js';
 
 export interface CreateBookingItemInput {
   plantVarietyId: string;
@@ -45,14 +46,20 @@ export async function createBooking(input: CreateBookingInput) {
 
   return prisma.$transaction(async (tx) => {
     const season = await tx.season.findUnique({ where: { id: input.seasonId } });
-    if (!season || season.status !== SeasonStatus.OPEN) {
-      throw new AppError(400, 'SEASON_NOT_OPEN', 'Selected booking season is not currently open.');
+    if (!season) {
+      throw new AppError(404, 'SEASON_NOT_FOUND', 'Selected booking season was not found.');
+    }
+    const windowCheck = isSeasonAcceptingBookings(season);
+    if (!windowCheck.allowed) {
+      throw new AppError(400, 'SEASON_NOT_OPEN', windowCheck.reason ?? 'Selected booking season is not open.');
     }
 
-    const policy = await tx.policyVersion.findFirst({
-      where: { isCurrent: true },
-      orderBy: { publishedAt: 'desc' },
-    });
+    const policy = season.policyVersionId
+      ? await tx.policyVersion.findUnique({ where: { id: season.policyVersionId } })
+      : await tx.policyVersion.findFirst({
+          where: { isCurrent: true },
+          orderBy: { publishedAt: 'desc' },
+        });
     if (!policy) {
       throw new AppError(500, 'POLICY_NOT_CONFIGURED', 'No active booking policy version configured.');
     }

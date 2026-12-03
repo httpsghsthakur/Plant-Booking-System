@@ -22,6 +22,13 @@ import {
 import { getAdminDashboardMetrics, getVarietyDemandAnalytics } from '../../modules/analytics/analytics.service.js';
 import { generateBookingDocument } from '../../modules/documents/document.service.js';
 import { recordAuditLog } from '../../modules/audit/audit.service.js';
+import {
+  createSeason,
+  requestFinalPaymentForSeason,
+  transitionSeasonBookingWindow,
+  transitionSeasonDispatchStatus,
+} from '../../modules/seasons/season.service.js';
+import { DispatchOperationalStatus } from '@prisma/client';
 
 export const adminRouter = Router();
 
@@ -601,6 +608,130 @@ adminRouter.put('/settings/company', async (req, res, next) => {
     });
 
     res.json({ ok: true, requestId: req.requestId, data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Season Control Centre
+adminRouter.get('/seasons', async (req, res, next) => {
+  try {
+    requirePermission(req.auth, 'settings:manage');
+    const seasons = await prisma.season.findMany({
+      orderBy: { bookingOpensAt: 'desc' },
+      include: { _count: { select: { bookings: true } } },
+    });
+    res.json({ ok: true, requestId: req.requestId, data: serializeBigInt(seasons) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/seasons', async (req, res, next) => {
+  try {
+    const auth = requirePermission(req.auth, 'settings:manage');
+    const body = z
+      .object({
+        code: z.string().min(3).max(40),
+        name: z.string().min(3).max(120),
+        nameHi: z.string().min(3).max(120),
+        financialYear: z.string().min(4).max(20),
+        bookingOpensAt: z.string().datetime(),
+        bookingClosesAt: z.string().datetime(),
+        finalPaymentOpensAt: z.string().datetime().optional(),
+        finalPaymentDeadline: z.string().datetime().optional(),
+        expectedDispatchStart: z.string().datetime(),
+        expectedDispatchEnd: z.string().datetime(),
+        autoOpenBooking: z.boolean().optional(),
+        autoCloseBooking: z.boolean().optional(),
+        publicAnnouncementEn: z.string().max(1000).optional(),
+        publicAnnouncementHi: z.string().max(1000).optional(),
+      })
+      .parse(req.body);
+
+    const season = await createSeason({
+      ...body,
+      bookingOpensAt: new Date(body.bookingOpensAt),
+      bookingClosesAt: new Date(body.bookingClosesAt),
+      finalPaymentOpensAt: body.finalPaymentOpensAt ? new Date(body.finalPaymentOpensAt) : undefined,
+      finalPaymentDeadline: body.finalPaymentDeadline ? new Date(body.finalPaymentDeadline) : undefined,
+      expectedDispatchStart: new Date(body.expectedDispatchStart),
+      expectedDispatchEnd: new Date(body.expectedDispatchEnd),
+      actorId: auth.userId,
+      actorRole: auth.roles.join(','),
+    });
+    res.status(201).json({ ok: true, requestId: req.requestId, data: serializeBigInt(season) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/seasons/:id/booking-window', async (req, res, next) => {
+  try {
+    const auth = requirePermission(req.auth, 'settings:manage');
+    const body = z
+      .object({
+        action: z.enum(['OPEN', 'PAUSE', 'CLOSE', 'REOPEN', 'EXTEND', 'ARCHIVE']),
+        newBookingClosesAt: z.string().datetime().optional(),
+        reason: z.string().max(500).optional(),
+      })
+      .parse(req.body);
+
+    const updated = await transitionSeasonBookingWindow({
+      seasonId: req.params.id,
+      action: body.action,
+      newBookingClosesAt: body.newBookingClosesAt ? new Date(body.newBookingClosesAt) : undefined,
+      reason: body.reason,
+      actorId: auth.userId,
+      actorRole: auth.roles.join(','),
+    });
+    res.json({ ok: true, requestId: req.requestId, data: serializeBigInt(updated) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/seasons/:id/dispatch-status', async (req, res, next) => {
+  try {
+    const auth = requirePermission(req.auth, 'settings:manage');
+    const body = z
+      .object({
+        dispatchStatus: z.nativeEnum(DispatchOperationalStatus),
+        reason: z.string().max(500).optional(),
+      })
+      .parse(req.body);
+
+    const updated = await transitionSeasonDispatchStatus({
+      seasonId: req.params.id,
+      dispatchStatus: body.dispatchStatus,
+      reason: body.reason,
+      actorId: auth.userId,
+      actorRole: auth.roles.join(','),
+    });
+    res.json({ ok: true, requestId: req.requestId, data: serializeBigInt(updated) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/seasons/:id/request-final-payment', async (req, res, next) => {
+  try {
+    const auth = requirePermission(req.auth, 'payment:view');
+    const body = z
+      .object({
+        bookingId: z.string().uuid().optional(),
+        channels: z.array(z.enum(['IN_APP', 'EMAIL', 'WHATSAPP', 'SMS'])).min(1),
+      })
+      .parse(req.body);
+
+    const result = await requestFinalPaymentForSeason({
+      seasonId: req.params.id,
+      bookingId: body.bookingId,
+      channels: body.channels,
+      actorId: auth.userId,
+      actorRole: auth.roles.join(','),
+    });
+    res.json({ ok: true, requestId: req.requestId, data: result });
   } catch (err) {
     next(err);
   }

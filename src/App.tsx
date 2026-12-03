@@ -13,6 +13,7 @@ import { ContactPage, PoliciesPage, VerifyDocumentPage } from './pages/customer/
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { AdminBookingsPage } from './pages/admin/AdminBookingsPage';
 import { AdminPaymentsPage } from './pages/admin/AdminPaymentsPage';
+import { AdminSeasonsPage } from './pages/admin/AdminSeasonsPage';
 import {
   AdminAuditLogsPage,
   AdminCustomersPage,
@@ -49,6 +50,7 @@ export function App() {
           <Route path="/admin" element={<AdminLayout />}>
             <Route index element={<AdminDashboardPage />} />
             <Route path="bookings" element={<AdminBookingsPage />} />
+            <Route path="seasons" element={<AdminSeasonsPage />} />
             <Route path="payments/verification" element={<AdminPaymentsPage />} />
             <Route path="inventory" element={<AdminInventoryPage />} />
             <Route path="dispatch" element={<AdminDispatchPage />} />

@@ -9,6 +9,7 @@ import { generatePublicRef } from '../../lib/crypto.js';
 import { calculateNetVerifiedPaise, calculateOutstandingPaise } from '../payments/financial-math.js';
 import { assertTransition, FULFILMENT_TRANSITIONS } from '../bookings/state-machines.js';
 import { recordAuditLog } from '../audit/audit.service.js';
+import { isSeasonDispatchEnabled } from '../seasons/season.service.js';
 
 export interface CreateDispatchInput {
   bookingId: string;
@@ -106,10 +107,20 @@ export async function createOperationalDispatch(input: CreateDispatchInput) {
     const booking = await tx.booking.findUniqueOrThrow({
       where: { id: input.bookingId },
       include: {
+        season: true,
         items: { include: { allocations: true } },
         ledgerEntries: true,
       },
     });
+
+    const seasonDispatchCheck = isSeasonDispatchEnabled(booking.season);
+    if (!seasonDispatchCheck.allowed) {
+      throw new AppError(
+        409,
+        'SEASON_DISPATCH_DISABLED',
+        seasonDispatchCheck.reason ?? 'Dispatch operations are not enabled for this season.'
+      );
+    }
 
     if (booking.isHistorical) {
       throw new AppError(

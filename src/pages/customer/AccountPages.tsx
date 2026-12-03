@@ -87,6 +87,12 @@ interface BookingDetailResponse {
     fulfilmentStatus: string;
     totalPaise: string;
     requiredAdvancePaise: string;
+    season: {
+      name: string;
+      finalPaymentDeadline: string | null;
+      expectedDispatchStart: string;
+      expectedDispatchEnd: string;
+    };
     items: Array<{ id: string; varietyNameSnapshot: string; quantity: number; unitPricePaise: string; lineTotalPaise: string }>;
     documents: Array<{ id: string; documentNumber: string; documentType: string }>;
     dispatches: Array<{ id: string; publicReference: string; trackingReference: string | null; vehicleNumber: string | null }>;
@@ -185,7 +191,26 @@ export function AccountBookingDetailPage() {
               </div>
             </div>
 
-            <p className="text-xs text-[#17231C]/75">{t('booking.completeBeforeDispatch')}</p>
+            <p className="text-xs text-[#17231C]/75">
+              {t('booking.completeBeforeDispatch')}
+              {booking.season?.expectedDispatchStart && (
+                <>
+                  {' '}
+                  Seasonal dispatch window:{' '}
+                  <strong>
+                    {new Date(booking.season.expectedDispatchStart).toLocaleDateString('en-IN')} –{' '}
+                    {new Date(booking.season.expectedDispatchEnd).toLocaleDateString('en-IN')}
+                  </strong>
+                  {booking.season.finalPaymentDeadline && (
+                    <>
+                      {' '}(Final payment due by{' '}
+                      <strong>{new Date(booking.season.finalPaymentDeadline).toLocaleDateString('en-IN')}</strong>)
+                    </>
+                  )}
+                  .
+                </>
+              )}
+            </p>
 
             {BigInt(paymentSummary.outstandingPaise) > 0n && (
               <Link

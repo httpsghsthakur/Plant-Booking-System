@@ -2,21 +2,26 @@ import { Worker } from 'bullmq';
 import { env } from '../config/env.js';
 import { logger } from '../lib/logger.js';
 import { expireOverdueReservations } from '../modules/inventory/inventory.service.js';
+import { processScheduledSeasonTransitions } from '../modules/seasons/season.service.js';
 
 const QUEUE_NAME = 'kgnuts-background-jobs';
 
 async function startWorker() {
   logger.info({ redisUrl: env.redisUrl }, 'Starting Kishtwar Gold Nuts LLP background worker...');
 
-  // Periodic 24-hour reservation expiration sweep (every 5 minutes)
+  // Periodic 24-hour reservation expiration & seasonal schedule sweep (every 5 minutes)
   setInterval(async () => {
     try {
       const res = await expireOverdueReservations('SYSTEM_EXPIRY_SWEEP');
       if (res.expiredCount > 0) {
         logger.info({ expiredCount: res.expiredCount }, 'Expired overdue unpaid reservations.');
       }
+      const seasonRes = await processScheduledSeasonTransitions('SYSTEM_SEASON_SCHEDULER');
+      if (seasonRes.openedCount > 0 || seasonRes.closedCount > 0) {
+        logger.info(seasonRes, 'Processed scheduled season booking window transitions.');
+      }
     } catch (err) {
-      logger.error({ err }, 'Reservation expiration sweep failed.');
+      logger.error({ err }, 'Periodic background sweep failed.');
     }
   }, 5 * 60 * 1000);
 

@@ -3,6 +3,7 @@ import { Link, Navigate, Outlet, useLocation } from 'react-router-dom';
 import {
   BarChart3,
   Boxes,
+  CalendarRange,
   CheckSquare,
   ClipboardList,
   FileSpreadsheet,
@@ -19,6 +20,7 @@ import { useAuth } from '../context/AuthContext';
 const ADMIN_LINKS = [
   { to: '/admin', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/admin/bookings', label: 'Bookings', icon: ClipboardList },
+  { to: '/admin/seasons', label: 'Season Control', icon: CalendarRange },
   { to: '/admin/payments/verification', label: 'Payment Verification', icon: CheckSquare },
   { to: '/admin/inventory', label: 'Inventory', icon: Boxes },
   { to: '/admin/dispatch', label: 'Dispatch', icon: Truck },

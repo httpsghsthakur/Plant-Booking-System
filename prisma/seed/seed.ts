@@ -201,11 +201,16 @@ async function main() {
       code: 'WINTER-2026-27',
       name: 'Winter Planting Season 2026–27',
       nameHi: 'शीतकालीन रोपण सत्र 2026–27',
+      financialYear: '2026-27',
       status: SeasonStatus.OPEN,
       bookingOpensAt: new Date('2026-09-01T00:00:00Z'),
       bookingClosesAt: new Date('2027-02-28T23:59:59Z'),
+      finalPaymentOpensAt: new Date('2026-12-01T00:00:00Z'),
+      finalPaymentDeadline: new Date('2027-01-15T23:59:59Z'),
       expectedDispatchStart: new Date('2026-12-15T00:00:00Z'),
-      expectedDispatchEnd: new Date('2027-03-15T23:59:59Z'),
+      expectedDispatchEnd: new Date('2027-01-31T23:59:59Z'),
+      publicAnnouncementEn: 'Pre-booking open with 10% verified advance. Dispatch begins mid-December per seasonal schedule.',
+      publicAnnouncementHi: '10% सत्यापित अग्रिम के साथ प्री-बुकिंग खुली है। मौसमी कार्यक्रम के अनुसार डिस्पैच दिसंबर के मध्य से शुरू होगा।',
     },
   });
 
