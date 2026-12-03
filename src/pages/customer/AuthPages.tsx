@@ -5,6 +5,7 @@ import { useAuth } from '../../context/AuthContext';
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { refreshSession } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -23,7 +24,8 @@ export function LoginPage() {
         body: JSON.stringify({ email, password, ...(needsMfa ? { totpCode } : {}) }),
       });
       await refreshSession();
-      navigate(res.user.isStaff ? '/admin' : '/account');
+      const redirect = searchParams.get('redirect');
+      navigate(res.user.isStaff ? '/admin' : (redirect || '/account'));
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Login failed';
       if (msg.includes('MFA')) setNeedsMfa(true);

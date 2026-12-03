@@ -1,6 +1,6 @@
 import React from 'react';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
-import { AuthProvider } from './context/AuthContext';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { CustomerLayout } from './components/CustomerLayout';
 import { AdminLayout } from './components/AdminLayout';
 import { HomePage } from './pages/customer/HomePage';
@@ -24,6 +24,18 @@ import {
   AdminSettingsPage,
 } from './pages/admin/AdminOperationsPages';
 
+function RequireCustomerAuth({ children }: { children: React.ReactElement }) {
+  const { user, loading } = useAuth();
+  const location = useLocation();
+  if (loading) {
+    return <div className="max-w-4xl mx-auto p-8 text-sm">Checking session...</div>;
+  }
+  if (!user) {
+    return <Navigate to={`/login?redirect=${encodeURIComponent(location.pathname + location.search)}`} replace />;
+  }
+  return children;
+}
+
 export function App() {
   return (
     <AuthProvider>
@@ -33,15 +45,50 @@ export function App() {
             <Route path="/" element={<HomePage />} />
             <Route path="/plants" element={<CataloguePage />} />
             <Route path="/plants/:slug" element={<PlantDetailPage />} />
-            <Route path="/booking/checkout" element={<BookingCheckoutPage />} />
-            <Route path="/booking/payment/:bookingId" element={<BookingPaymentPage />} />
+            <Route
+              path="/booking/checkout"
+              element={
+                <RequireCustomerAuth>
+                  <BookingCheckoutPage />
+                </RequireCustomerAuth>
+              }
+            />
+            <Route
+              path="/booking/payment/:bookingId"
+              element={
+                <RequireCustomerAuth>
+                  <BookingPaymentPage />
+                </RequireCustomerAuth>
+              }
+            />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
             <Route path="/verify-email" element={<VerifyEmailPage />} />
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-            <Route path="/account" element={<AccountDashboardPage />} />
-            <Route path="/account/bookings" element={<AccountDashboardPage />} />
-            <Route path="/account/bookings/:bookingId" element={<AccountBookingDetailPage />} />
+            <Route
+              path="/account"
+              element={
+                <RequireCustomerAuth>
+                  <AccountDashboardPage />
+                </RequireCustomerAuth>
+              }
+            />
+            <Route
+              path="/account/bookings"
+              element={
+                <RequireCustomerAuth>
+                  <AccountDashboardPage />
+                </RequireCustomerAuth>
+              }
+            />
+            <Route
+              path="/account/bookings/:bookingId"
+              element={
+                <RequireCustomerAuth>
+                  <AccountBookingDetailPage />
+                </RequireCustomerAuth>
+              }
+            />
             <Route path="/policies" element={<PoliciesPage />} />
             <Route path="/contact" element={<ContactPage />} />
             <Route path="/verify-document/:token" element={<VerifyDocumentPage />} />
