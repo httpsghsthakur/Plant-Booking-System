@@ -7,6 +7,13 @@ import { randomToken, sha256Hex, signHmac, verifyHmac } from './crypto.js';
 import { AppError } from './errors.js';
 
 const LOCAL_STORAGE_ROOT = path.resolve(process.cwd(), 'private_storage');
+const SAFE_OBJECT_KEY_RE = /^(proofs|documents|imports)\/\d{4}-\d{2}-\d{2}\/[a-f0-9]{32}\.[a-z0-9]{1,8}$/;
+
+export function assertSafeObjectKey(objectKey: string): void {
+  if (!SAFE_OBJECT_KEY_RE.test(objectKey)) {
+    throw new AppError(403, 'INVALID_OBJECT_KEY', 'Invalid or unsafe storage object key.');
+  }
+}
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
@@ -100,6 +107,7 @@ export async function storePrivateObject(
 }
 
 export async function readPrivateObject(objectKey: string): Promise<Buffer> {
+  assertSafeObjectKey(objectKey);
   const s3 = getS3Client();
   if (s3) {
     try {
@@ -148,6 +156,7 @@ export async function createSignedDownloadUrl(
 }
 
 export function verifySignedDownloadParams(objectKey: string, expStr: string, sig: string): void {
+  assertSafeObjectKey(objectKey);
   const exp = Number(expStr);
   if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
     throw new AppError(403, 'SIGNED_URL_EXPIRED', 'Download link has expired.');

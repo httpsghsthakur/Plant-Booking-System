@@ -14,9 +14,17 @@ import { serializeBigInt } from '../../lib/errors.js';
 
 export const authRouter = Router();
 
+const strongPasswordSchema = z
+  .string()
+  .min(8, 'Password must be at least 8 characters.')
+  .max(128)
+  .regex(/[A-Z]/, 'Password must include an uppercase letter.')
+  .regex(/[a-z]/, 'Password must include a lowercase letter.')
+  .regex(/[0-9]/, 'Password must include a digit.');
+
 const registerSchema = z.object({
   email: z.string().email(),
-  password: z.string().min(8).max(128),
+  password: strongPasswordSchema,
   fullName: z.string().min(2).max(120),
   mobile: z.string().min(8).max(20),
   preferredLang: z.enum(['en', 'hi']).optional(),
@@ -124,7 +132,7 @@ authRouter.post('/forgot-password', async (req, res, next) => {
 authRouter.post('/reset-password', async (req, res, next) => {
   try {
     const { token, newPassword } = z
-      .object({ token: z.string().min(10), newPassword: z.string().min(8).max(128) })
+      .object({ token: z.string().min(10), newPassword: strongPasswordSchema })
       .parse(req.body);
     const result = await resetPasswordWithToken(token, newPassword);
     res.json({ ok: true, requestId: req.requestId, data: result });

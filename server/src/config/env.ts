@@ -7,7 +7,13 @@ export const env = {
   appUrl: process.env.APP_URL ?? 'http://localhost:5173',
   databaseUrl: process.env.DATABASE_URL ?? '',
   redisUrl: process.env.REDIS_URL ?? 'redis://localhost:6379',
-  authSecret: process.env.AUTH_SECRET ?? 'dev-only-secret-change-in-production-32chars',
+  authSecret: (() => {
+    const secret = process.env.AUTH_SECRET ?? 'dev-only-secret-change-in-production-32chars';
+    if (process.env.NODE_ENV === 'production' && (!process.env.AUTH_SECRET || secret.length < 32 || secret.includes('dev-only'))) {
+      throw new Error('FATAL: AUTH_SECRET must be set to a strong >=32-character secret in production.');
+    }
+    return secret;
+  })(),
   sessionCookieName: process.env.SESSION_COOKIE_NAME ?? 'kgn_session',
   sessionTtlHours: Number(process.env.SESSION_TTL_HOURS ?? 168),
   mfaIssuer: process.env.MFA_ISSUER ?? 'Kishtwar Gold Nuts LLP',

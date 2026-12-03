@@ -222,14 +222,15 @@ bookingsRouter.post('/payments/:id/proofs/upload', requireAuth, async (req, res,
       .object({
         filename: z.string().min(1).max(200),
         contentType: z.string(),
-        base64Data: z.string().min(1),
+        base64Data: z.string().min(1).max(15_000_000),
       })
       .parse(req.body);
 
+    const safeFilename = body.filename.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
     const buffer = Buffer.from(body.base64Data, 'base64');
     validateUploadFile(body.contentType, buffer.byteLength, buffer);
 
-    const ext = body.filename.split('.').pop() ?? 'bin';
+    const ext = safeFilename.split('.').pop() ?? 'bin';
     const objectKey = generatePrivateObjectKey('proofs', ext);
     const { sha256 } = await storePrivateObject(objectKey, buffer, body.contentType);
 
@@ -241,7 +242,7 @@ bookingsRouter.post('/payments/:id/proofs/upload', requireAuth, async (req, res,
       data: {
         paymentId: payment.id,
         storageObjectKey: objectKey,
-        originalFilename: body.filename,
+        originalFilename: safeFilename,
         contentType: body.contentType,
         fileSize: buffer.byteLength,
         sha256Hash: sha256,

@@ -7,6 +7,17 @@ import { env } from '../../config/env.js';
 import { AuthContext } from '../../permissions/rbac.js';
 import { recordAuditLog } from '../audit/audit.service.js';
 
+const failedLoginAttempts = new Map<string, { count: number; lockedUntil: number }>();
+
+function recordFailedLogin(email: string, now: number) {
+  const prev = failedLoginAttempts.get(email);
+  const count = (prev && prev.lockedUntil <= now ? prev.count : 0) + 1;
+  failedLoginAttempts.set(email, {
+    count,
+    lockedUntil: count >= 5 ? now + 15 * 60 * 1000 : 0,
+  });
+}
+
 export interface RegisterInput {
   email: string;
   password: string;
@@ -108,6 +119,14 @@ export async function loginWithPassword(params: {
   userAgent?: string;
 }) {
   const email = params.email.trim().toLowerCase();
+
+  // In-memory brute-force protection per email (5 failed attempts -> 15m cooldown)
+  const now = Date.now();
+  const attemptState = failedLoginAttempts.get(email);
+  if (attemptState && attemptState.lockedUntil > now) {
+    throw new AppError(429, 'ACCOUNT_TEMP_LOCKED', 'Too many failed login attempts. Try again in 15 minutes.');
+  }
+
   const user = await prisma.user.findUnique({
     where: { email },
     include: {
@@ -117,13 +136,22 @@ export async function loginWithPassword(params: {
   });
 
   if (!user || !user.isActive) {
+    // Constant-time dummy hash check to prevent timing-based email enumeration
+    await verify(
+      '$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      params.password
+    ).catch(() => false);
+    recordFailedLogin(email, now);
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
   }
 
   const valid = await verify(user.passwordHash, params.password);
   if (!valid) {
+    recordFailedLogin(email, now);
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
   }
+
+  failedLoginAttempts.delete(email);
 
   let mfaVerified = true;
   if (user.mfaCredential?.enabled) {

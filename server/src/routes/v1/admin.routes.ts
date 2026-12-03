@@ -94,7 +94,16 @@ adminRouter.post('/bookings', async (req, res, next) => {
         seasonId: z.string().uuid(),
         bookingSource: z.nativeEnum(BookingSource),
         deliveryPreference: z.nativeEnum(DeliveryPreference),
-        deliveryAddressSnapshot: z.record(z.unknown()),
+        deliveryAddressSnapshot: z.object({
+          fullName: z.string().min(2).max(120),
+          mobile: z.string().min(8).max(20),
+          state: z.string().min(2).max(80),
+          district: z.string().min(2).max(80),
+          tehsil: z.string().max(80).optional(),
+          villageCity: z.string().max(80).optional(),
+          pincode: z.string().max(12).optional(),
+          addressLine: z.string().min(4).max(300),
+        }),
         items: z.array(z.object({ plantVarietyId: z.string().uuid(), quantity: z.number().int().positive() })).min(1),
         remarks: z.string().optional(),
       })
