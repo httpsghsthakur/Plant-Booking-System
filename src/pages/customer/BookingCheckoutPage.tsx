@@ -214,68 +214,93 @@ export function BookingCheckoutPage() {
               Customer &amp; Delivery Details
             </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-sm">
-              <input
-                required
-                placeholder="Full Name"
-                value={address.fullName}
-                onChange={(e) => setAddress({ ...address, fullName: e.target.value })}
-                className="px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
-              />
-              <input
-                required
-                placeholder="Mobile Number"
-                value={address.mobile}
-                onChange={(e) => setAddress({ ...address, mobile: e.target.value })}
-                className="px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
-              />
-              <input
-                required
-                placeholder="State / UT"
-                value={address.state}
-                onChange={(e) => setAddress({ ...address, state: e.target.value })}
-                className="px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
-              />
-              <input
-                required
-                placeholder="District"
-                value={address.district}
-                onChange={(e) => setAddress({ ...address, district: e.target.value })}
-                className="px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
-              />
-              <input
-                required
-                placeholder="Tehsil"
-                value={address.tehsil}
-                onChange={(e) => setAddress({ ...address, tehsil: e.target.value })}
-                className="px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
-              />
-              <input
-                required
-                placeholder="Village / City"
-                value={address.villageCity}
-                onChange={(e) => setAddress({ ...address, villageCity: e.target.value })}
-                className="px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
-              />
-              <input
-                required
-                placeholder="PIN Code"
-                value={address.pincode}
-                onChange={(e) => setAddress({ ...address, pincode: e.target.value })}
-                className="px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
-              />
-              <input
-                placeholder="Orchard / Farm Name (Optional)"
-                value={address.orchardName}
-                onChange={(e) => setAddress({ ...address, orchardName: e.target.value })}
-                className="px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
-              />
-              <input
-                required
-                placeholder="Complete Address"
-                value={address.addressLine}
-                onChange={(e) => setAddress({ ...address, addressLine: e.target.value })}
-                className="sm:col-span-2 px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
-              />
+              <div>
+                <label className="block text-xs font-semibold text-[#17231C]/75 mb-1">Full Name *</label>
+                <input
+                  required
+                  placeholder="Your full name"
+                  value={address.fullName}
+                  onChange={(e) => setAddress({ ...address, fullName: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#17231C]/75 mb-1">Mobile Number *</label>
+                <input
+                  required
+                  placeholder="10-digit mobile number"
+                  value={address.mobile}
+                  onChange={(e) => setAddress({ ...address, mobile: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#17231C]/75 mb-1">State / UT *</label>
+                <input
+                  required
+                  value={address.state}
+                  onChange={(e) => setAddress({ ...address, state: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#17231C]/75 mb-1">District *</label>
+                <input
+                  required
+                  value={address.district}
+                  onChange={(e) => setAddress({ ...address, district: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#17231C]/75 mb-1">Tehsil *</label>
+                <input
+                  required
+                  placeholder="e.g. Kishtwar"
+                  value={address.tehsil}
+                  onChange={(e) => setAddress({ ...address, tehsil: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#17231C]/75 mb-1">Village / City *</label>
+                <input
+                  required
+                  placeholder="Village or town name"
+                  value={address.villageCity}
+                  onChange={(e) => setAddress({ ...address, villageCity: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#17231C]/75 mb-1">PIN Code *</label>
+                <input
+                  required
+                  placeholder="e.g. 182204"
+                  value={address.pincode}
+                  onChange={(e) => setAddress({ ...address, pincode: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#17231C]/75 mb-1">Orchard Name (Optional)</label>
+                <input
+                  placeholder="Optional"
+                  value={address.orchardName}
+                  onChange={(e) => setAddress({ ...address, orchardName: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-[#17231C]/75 mb-1">Complete Address *</label>
+                <input
+                  required
+                  placeholder="House/landmark, street, post office"
+                  value={address.addressLine}
+                  onChange={(e) => setAddress({ ...address, addressLine: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+                />
+              </div>
             </div>
 
             <div className="pt-1">
