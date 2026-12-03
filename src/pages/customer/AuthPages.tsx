@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Lock, ShieldCheck, Sprout } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 
@@ -25,7 +26,7 @@ export function LoginPage() {
       });
       await refreshSession();
       const redirect = searchParams.get('redirect');
-      navigate(res.user.isStaff ? '/admin' : (redirect || '/account'));
+      navigate(res.user.isStaff ? '/admin' : redirect || '/account');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Login failed';
       if (msg.includes('MFA')) setNeedsMfa(true);
@@ -37,53 +38,77 @@ export function LoginPage() {
 
   return (
     <div className="max-w-md mx-auto px-4 py-14">
-      <form onSubmit={handleSubmit} className="bg-white rounded-2xl border border-[#214B35]/15 p-6 sm:p-8 space-y-4">
-        <h1 className="text-2xl font-bold text-[#214B35]">Sign In</h1>
-        {error && <div className="p-3 rounded-lg bg-red-50 text-red-800 text-sm">{error}</div>}
-        <div>
-          <label className="block text-sm font-medium mb-1">Email</label>
-          <input
-            type="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="w-full px-3 py-2 rounded-lg border border-[#214B35]/25 text-sm"
-          />
+      <div className="bg-white rounded-2xl border border-stone-200/90 shadow-sm p-7 sm:p-8 space-y-6">
+        <div className="text-center space-y-2">
+          <div className="w-12 h-12 rounded-2xl bg-[#E7F2EA] text-[#14452B] flex items-center justify-center mx-auto">
+            <Lock className="w-6 h-6" />
+          </div>
+          <h1 className="text-2xl font-extrabold text-[#17231C]">Sign In to Your Account</h1>
+          <p className="text-xs text-[#17231C]/65">
+            Access your walnut plant pre-bookings, payment receipts, and dispatch updates.
+          </p>
         </div>
-        <div>
-          <label className="block text-sm font-medium mb-1">Password</label>
-          <input
-            type="password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full px-3 py-2 rounded-lg border border-[#214B35]/25 text-sm"
-          />
-        </div>
-        {needsMfa && (
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {error && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+              {error}
+            </div>
+          )}
           <div>
-            <label className="block text-sm font-medium mb-1">Authenticator MFA Code</label>
+            <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+              Email Address
+            </label>
             <input
-              type="text"
+              type="email"
               required
-              value={totpCode}
-              onChange={(e) => setTotpCode(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-[#214B35]/25 text-sm"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
             />
           </div>
-        )}
-        <button
-          type="submit"
-          disabled={submitting}
-          className="w-full py-2.5 rounded-lg bg-[#214B35] text-white font-semibold hover:bg-[#1a3c2a] disabled:opacity-60"
-        >
-          {submitting ? 'Signing in...' : 'Sign In'}
-        </button>
-        <div className="flex justify-between text-xs text-[#214B35]">
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+              Password
+            </label>
+            <input
+              type="password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+            />
+          </div>
+          {needsMfa && (
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                Authenticator MFA Code
+              </label>
+              <input
+                type="text"
+                required
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
+              />
+            </div>
+          )}
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full py-3 rounded-xl bg-[#14452B] text-white font-bold text-sm hover:bg-[#0F3822] disabled:opacity-60 transition-colors"
+          >
+            {submitting ? 'Signing in...' : 'Sign In'}
+          </button>
+        </form>
+
+        <div className="flex justify-between text-xs font-semibold text-[#14452B] pt-2 border-t border-stone-200">
           <Link to="/forgot-password" className="hover:underline">Forgot password?</Link>
-          <Link to="/register" className="hover:underline">Create account</Link>
+          <Link to="/register" className="hover:underline">Create customer account →</Link>
         </div>
-      </form>
+      </div>
     </div>
   );
 }
@@ -92,11 +117,13 @@ export function RegisterPage() {
   const navigate = useNavigate();
   const [form, setForm] = useState({ fullName: '', email: '', mobile: '', password: '' });
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [devToken, setDevToken] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setSubmitting(true);
     try {
       const res = await apiFetch<{ devVerificationToken?: string }>('/auth/register', {
         method: 'POST',
@@ -109,77 +136,111 @@ export function RegisterPage() {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
     <div className="max-w-md mx-auto px-4 py-14">
-      <form onSubmit={handleSubmit} className="bg-white rounded-2xl border border-[#214B35]/15 p-6 sm:p-8 space-y-4">
-        <h1 className="text-2xl font-bold text-[#214B35]">Create Customer Account</h1>
-        {error && <div className="p-3 rounded-lg bg-red-50 text-red-800 text-sm">{error}</div>}
+      <div className="bg-white rounded-2xl border border-stone-200/90 shadow-sm p-7 sm:p-8 space-y-6">
+        <div className="text-center space-y-2">
+          <div className="w-12 h-12 rounded-2xl bg-[#E7F2EA] text-[#14452B] flex items-center justify-center mx-auto">
+            <Sprout className="w-6 h-6" />
+          </div>
+          <h1 className="text-2xl font-extrabold text-[#17231C]">Create Customer Account</h1>
+          <p className="text-xs text-[#17231C]/65">
+            Register once to pre-book walnut plants and track your payments &amp; delivery.
+          </p>
+        </div>
+
+        {error && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+            {error}
+          </div>
+        )}
+
         {devToken ? (
-          <div className="p-4 rounded-lg bg-emerald-50 text-emerald-900 text-sm space-y-2">
-            <p className="font-semibold">Account created!</p>
-            <p>Verify your email to continue:</p>
+          <div className="p-5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm space-y-3 text-center">
+            <ShieldCheck className="w-7 h-7 mx-auto text-emerald-700" />
+            <p className="font-bold">Account Created!</p>
+            <p className="text-xs">Confirm your email address to activate your account:</p>
             <Link
               to={`/verify-email?token=${devToken}`}
-              className="inline-block px-3 py-1.5 rounded bg-[#214B35] text-white font-medium"
+              className="inline-block px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold"
             >
               Verify Email Now
             </Link>
           </div>
         ) : (
-          <>
+          <form onSubmit={handleSubmit} className="space-y-3.5">
             <div>
-              <label className="block text-sm font-medium mb-1">Full Name</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                Full Name
+              </label>
               <input
                 type="text"
                 required
                 value={form.fullName}
                 onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg border border-[#214B35]/25 text-sm"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
               />
             </div>
             <div>
-              <label className="block text-sm font-medium mb-1">Email Address</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                Email Address
+              </label>
               <input
                 type="email"
                 required
                 value={form.email}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg border border-[#214B35]/25 text-sm"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
               />
             </div>
             <div>
-              <label className="block text-sm font-medium mb-1">Mobile Number</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                Mobile Number
+              </label>
               <input
                 type="tel"
                 required
                 value={form.mobile}
                 onChange={(e) => setForm({ ...form, mobile: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg border border-[#214B35]/25 text-sm"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
               />
             </div>
             <div>
-              <label className="block text-sm font-medium mb-1">Password (min 8 chars)</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                Password
+              </label>
               <input
                 type="password"
                 required
                 minLength={8}
                 value={form.password}
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg border border-[#214B35]/25 text-sm"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
               />
+              <p className="text-[11px] text-[#17231C]/60 mt-1">
+                Minimum 8 characters with uppercase, lowercase, and a number.
+              </p>
             </div>
             <button
               type="submit"
-              className="w-full py-2.5 rounded-lg bg-[#214B35] text-white font-semibold hover:bg-[#1a3c2a]"
+              disabled={submitting}
+              className="w-full py-3 rounded-xl bg-[#14452B] text-white font-bold text-sm hover:bg-[#0F3822] disabled:opacity-60 transition-colors"
             >
-              Register
+              {submitting ? 'Creating Account...' : 'Create Account'}
             </button>
-          </>
+          </form>
         )}
-      </form>
+
+        <div className="text-center text-xs font-semibold text-[#14452B] pt-2 border-t border-stone-200">
+          Already have an account?{' '}
+          <Link to="/login" className="hover:underline">Sign in →</Link>
+        </div>
+      </div>
     </div>
   );
 }
@@ -206,21 +267,21 @@ export function VerifyEmailPage() {
 
   return (
     <div className="max-w-md mx-auto px-4 py-14">
-      <div className="bg-white rounded-2xl border border-[#214B35]/15 p-6 space-y-4 text-center">
-        <h1 className="text-xl font-bold text-[#214B35]">Email Verification</h1>
+      <div className="bg-white rounded-2xl border border-stone-200/90 shadow-sm p-7 space-y-4 text-center">
+        <h1 className="text-xl font-bold text-[#17231C]">Email Verification</h1>
         {status === 'idle' && (
           <button
             type="button"
             onClick={verify}
-            className="px-5 py-2.5 rounded-lg bg-[#214B35] text-white font-semibold"
+            className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white text-sm font-bold"
           >
             Confirm Email Verification
           </button>
         )}
         {message && <p className="text-sm">{message}</p>}
         {status === 'done' && (
-          <Link to="/login" className="inline-block text-sm font-semibold text-[#214B35] underline">
-            Go to Sign In
+          <Link to="/login" className="inline-block text-sm font-bold text-[#14452B] underline">
+            Go to Sign In →
           </Link>
         )}
       </div>
@@ -240,8 +301,8 @@ export function ForgotPasswordPage() {
 
   return (
     <div className="max-w-md mx-auto px-4 py-14">
-      <form onSubmit={submit} className="bg-white rounded-2xl border border-[#214B35]/15 p-6 space-y-4">
-        <h1 className="text-xl font-bold text-[#214B35]">Forgot Password</h1>
+      <form onSubmit={submit} className="bg-white rounded-2xl border border-stone-200/90 shadow-sm p-7 space-y-4">
+        <h1 className="text-xl font-bold text-[#17231C]">Forgot Password</h1>
         {done ? (
           <p className="text-sm text-emerald-800">If an account exists for that email, reset instructions have been issued.</p>
         ) : (
@@ -252,9 +313,9 @@ export function ForgotPasswordPage() {
               placeholder="Enter your email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-[#214B35]/25 text-sm"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
             />
-            <button type="submit" className="w-full py-2.5 rounded-lg bg-[#214B35] text-white font-semibold">
+            <button type="submit" className="w-full py-2.5 rounded-xl bg-[#14452B] text-white font-bold text-sm">
               Send Reset Link
             </button>
           </>

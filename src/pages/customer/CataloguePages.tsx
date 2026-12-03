@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Search } from 'lucide-react';
+import { CheckCircle2, Search, Sprout } from 'lucide-react';
 import { apiFetch, formatInrFromPaise } from '../../lib/api';
 
 interface Variety {
@@ -37,26 +37,28 @@ export function CataloguePage() {
     setLoading(true);
     apiFetch<Variety[]>(`/plants?q=${encodeURIComponent(query)}`)
       .then(setPlants)
+      .catch(() => setPlants([]))
       .finally(() => setLoading(false));
   }, [query]);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-8">
+      <div className="bg-white rounded-2xl border border-stone-200/80 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-[#214B35]">Walnut Plant Catalogue</h1>
-          <p className="text-sm text-[#17231C]/75">
-            Fixed seasonal prices configured by Kishtwar Gold Nuts LLP.
+          <p className="text-xs font-bold uppercase tracking-wider text-[#14452B]">Nursery Catalogue</p>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#17231C] mt-0.5">Walnut Plant Varieties</h1>
+          <p className="text-sm text-[#17231C]/70 mt-1">
+            Fixed seasonal prices configured by Kishtwar Gold Nuts LLP. Book with 10% verified advance.
           </p>
         </div>
         <div className="relative w-full sm:w-80">
-          <Search className="w-4 h-4 absolute left-3 top-3 text-[#17231C]/50" />
+          <Search className="w-4 h-4 absolute left-3.5 top-3 text-[#17231C]/45" />
           <input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search varieties..."
-            className="w-full pl-9 pr-3 py-2 rounded-lg bg-white border border-[#214B35]/20 text-sm focus:outline-none focus:ring-2 focus:ring-[#214B35]"
+            className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#14452B]"
           />
         </div>
       </div>
@@ -64,41 +66,56 @@ export function CataloguePage() {
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {[1, 2, 3].map((n) => (
-            <div key={n} className="h-56 rounded-xl bg-white/70 animate-pulse border border-[#214B35]/10" />
+            <div key={n} className="h-64 rounded-2xl bg-white/80 animate-pulse border border-stone-200" />
           ))}
+        </div>
+      ) : plants.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-stone-200 p-12 text-center space-y-3">
+          <Sprout className="w-8 h-8 mx-auto text-[#14452B]" />
+          <p className="font-bold text-[#17231C]">No Matching Varieties Found</p>
+          <p className="text-sm text-[#17231C]/65">Try clearing your search or check back when the season opens.</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {plants.map((p) => (
-            <div key={p.id} className="bg-white rounded-xl border border-[#214B35]/15 p-5 flex flex-col justify-between">
+            <div
+              key={p.id}
+              className="bg-white rounded-2xl border border-stone-200/90 p-6 flex flex-col justify-between shadow-xs hover:shadow-md transition-shadow"
+            >
               <div>
-                <div className="flex items-center justify-between text-xs text-[#73966C] font-semibold mb-1">
-                  <span>{p.varietyCode}</span>
-                  <span>{p.availableQty.toLocaleString()} in stock</span>
+                <div className="flex items-center justify-between text-xs mb-3">
+                  <span className="px-2.5 py-1 rounded-md bg-[#E7F2EA] text-[#14452B] font-bold">
+                    {p.varietyCode}
+                  </span>
+                  <span className="font-semibold text-[#14452B] tabular-nums">
+                    {p.availableQty.toLocaleString()} in stock
+                  </span>
                 </div>
-                <h2 className="text-lg font-bold">{i18n.language === 'hi' ? p.nameHi : p.name}</h2>
-                <p className="text-xs italic text-[#17231C]/65 mb-2">{p.botanicalName}</p>
-                <p className="text-sm text-[#17231C]/80 line-clamp-3">
+                <h2 className="text-lg font-bold text-[#17231C]">
+                  {i18n.language === 'hi' ? p.nameHi : p.name}
+                </h2>
+                <p className="text-xs italic text-[#17231C]/60 mb-3">{p.botanicalName}</p>
+                <p className="text-sm text-[#17231C]/80 line-clamp-3 leading-relaxed">
                   {i18n.language === 'hi' ? p.descriptionHi : p.description}
                 </p>
               </div>
-              <div className="mt-5 pt-4 border-t border-[#214B35]/10 flex items-center justify-between">
+              <div className="mt-6 pt-4 border-t border-stone-200/80 flex items-center justify-between">
                 <div>
-                  <p className="text-xl font-bold text-[#214B35]">
+                  <p className="text-xl font-extrabold text-[#14452B] tabular-nums">
                     {p.unitPricePaise ? formatInrFromPaise(p.unitPricePaise) : '—'}
                   </p>
-                  <p className="text-xs text-[#17231C]/65">Min qty: {p.minBookingQty}</p>
+                  <p className="text-[11px] text-[#17231C]/60">Min qty: {p.minBookingQty}</p>
                 </div>
                 <div className="flex gap-2">
                   <Link
                     to={`/plants/${p.slug}`}
-                    className="px-3 py-2 rounded-lg border border-[#214B35]/25 text-sm font-medium hover:bg-[#F7F5EE]"
+                    className="px-3.5 py-2 rounded-xl border border-stone-300 text-xs font-semibold hover:bg-[#F6F4EC]"
                   >
-                    View
+                    Specs
                   </Link>
                   <Link
                     to={`/booking/checkout?variety=${p.id}`}
-                    className="px-3 py-2 rounded-lg bg-[#214B35] text-white text-sm font-medium hover:bg-[#1a3c2a]"
+                    className="px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold hover:bg-[#0F3822]"
                   >
                     Book
                   </Link>
@@ -126,63 +143,73 @@ export function PlantDetailPage() {
   }, [slug]);
 
   if (error) return <div className="max-w-4xl mx-auto p-6 text-red-700">{error}</div>;
-  if (!plant) return <div className="max-w-4xl mx-auto p-6">Loading...</div>;
+  if (!plant) return <div className="max-w-4xl mx-auto p-8 text-sm">Loading variety details...</div>;
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-10 space-y-6">
-      <div className="bg-white rounded-2xl border border-[#214B35]/15 p-6 sm:p-8 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 space-y-6">
+      <div className="bg-white rounded-2xl border border-stone-200/90 p-6 sm:p-10 shadow-xs space-y-6">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-stone-200 pb-6">
           <div>
-            <p className="text-xs font-semibold uppercase text-[#73966C]">{plant.category}</p>
-            <h1 className="text-2xl sm:text-3xl font-bold text-[#17231C]">
+            <span className="px-2.5 py-1 rounded-md bg-[#E7F2EA] text-[#14452B] text-xs font-bold">
+              {plant.category}
+            </span>
+            <h1 className="text-2xl sm:text-4xl font-extrabold text-[#17231C] mt-2">
               {i18n.language === 'hi' ? plant.nameHi : plant.name}
             </h1>
-            <p className="text-sm italic text-[#17231C]/65">{plant.botanicalName}</p>
+            <p className="text-sm italic text-[#17231C]/65 mt-1">{plant.botanicalName}</p>
           </div>
-          <div className="text-right">
-            <p className="text-2xl font-bold text-[#214B35]">
+          <div className="bg-[#F6F4EC] rounded-xl p-4 text-right border border-stone-200/80">
+            <p className="text-3xl font-extrabold text-[#14452B] tabular-nums">
               {plant.unitPricePaise ? formatInrFromPaise(plant.unitPricePaise) : '—'}
             </p>
-            <p className="text-xs text-[#17231C]/70">Fixed price per plant ({plant.currentSeasonName})</p>
+            <p className="text-xs text-[#17231C]/70 mt-0.5">
+              Fixed price per plant • {plant.currentSeasonName}
+            </p>
           </div>
         </div>
 
-        <p className="text-base text-[#17231C]/85">
+        <p className="text-base text-[#17231C]/85 leading-relaxed">
           {i18n.language === 'hi' ? plant.descriptionHi : plant.description}
         </p>
 
-        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-[#F7F5EE] p-4 rounded-xl text-sm">
+        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-[#F6F4EC] p-5 rounded-xl text-sm border border-stone-200/70">
           <div>
-            <dt className="font-semibold text-[#214B35]">Plant Age</dt>
-            <dd>{plant.plantAge}</dd>
+            <dt className="font-bold text-[#14452B] text-xs uppercase tracking-wider">Plant Age</dt>
+            <dd className="mt-1 font-medium">{plant.plantAge}</dd>
           </div>
           <div>
-            <dt className="font-semibold text-[#214B35]">Rootstock</dt>
-            <dd>{plant.rootstockInfo}</dd>
+            <dt className="font-bold text-[#14452B] text-xs uppercase tracking-wider">Rootstock</dt>
+            <dd className="mt-1 font-medium">{plant.rootstockInfo}</dd>
           </div>
           <div>
-            <dt className="font-semibold text-[#214B35]">Suitable Climate</dt>
-            <dd>{plant.climaticConditions}</dd>
+            <dt className="font-bold text-[#14452B] text-xs uppercase tracking-wider">Suitable Climate</dt>
+            <dd className="mt-1 font-medium">{plant.climaticConditions}</dd>
           </div>
           <div>
-            <dt className="font-semibold text-[#214B35]">Availability</dt>
-            <dd>{plant.availableQty.toLocaleString()} plants available</dd>
+            <dt className="font-bold text-[#14452B] text-xs uppercase tracking-wider">Available Stock</dt>
+            <dd className="mt-1 font-bold text-[#14452B] tabular-nums">
+              {plant.availableQty.toLocaleString()} plants available
+            </dd>
           </div>
         </dl>
 
-        <div>
-          <h2 className="font-semibold text-[#214B35] mb-1">Planting Recommendations</h2>
-          <p className="text-sm text-[#17231C]/80">
+        <div className="space-y-1.5">
+          <h2 className="font-bold text-[#14452B]">Planting Recommendations</h2>
+          <p className="text-sm text-[#17231C]/80 leading-relaxed">
             {i18n.language === 'hi' ? plant.plantingGuideHi : plant.plantingGuide}
           </p>
         </div>
 
-        <div className="pt-2">
+        <div className="pt-4 border-t border-stone-200 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2 text-xs text-[#14452B] font-semibold">
+            <CheckCircle2 className="w-4 h-4" />
+            <span>10% Verified Advance Confirms Allocation • 24h Reservation Hold</span>
+          </div>
           <Link
             to={`/booking/checkout?variety=${plant.id}`}
-            className="inline-flex items-center px-6 py-3 rounded-lg bg-[#214B35] text-white font-semibold hover:bg-[#1a3c2a]"
+            className="inline-flex items-center px-6 py-3 rounded-xl bg-[#14452B] text-white text-sm font-bold hover:bg-[#0F3822] transition-colors"
           >
-            Pre-Book This Variety (10% Advance)
+            Pre-Book This Variety →
           </Link>
         </div>
       </div>
