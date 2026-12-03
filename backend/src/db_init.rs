@@ -397,5 +397,20 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         sqlx::query(sql).execute(pool).await?;
     }
 
+    // Lock down Supabase PostgREST Data API: enable RLS on all public tables with no anon policies.
+    // The Rust backend connects as postgres/service role and enforces RBAC & ownership server-side.
+    let rls_tables = [
+        "users", "roles", "permissions", "user_roles", "role_permissions", "sessions",
+        "email_verification_tokens", "customers", "customer_account_links", "nursery_locations",
+        "plant_varieties", "policy_versions", "seasons", "season_prices", "inventory_balances",
+        "bookings", "booking_items", "booking_status_events", "inventory_reservations",
+        "payments", "payment_proofs", "payment_allocations", "financial_ledger_entries",
+        "refund_requests", "dispatches", "company_profiles", "payment_accounts",
+    ];
+    for tbl in rls_tables {
+        let stmt = format!("ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY;");
+        let _ = sqlx::query(&stmt).execute(pool).await;
+    }
+
     Ok(())
 }
