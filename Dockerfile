@@ -9,7 +9,7 @@ COPY src ./src
 RUN npm run build:web
 
 # Stage 2: Build memory-safe Rust/Axum backend
-FROM rust:1.83-slim-bookworm AS rust-builder
+FROM rust:slim-bookworm AS rust-builder
 WORKDIR /app/backend
 RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 COPY backend/Cargo.toml ./
