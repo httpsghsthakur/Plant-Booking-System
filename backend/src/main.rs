@@ -1,12 +1,14 @@
 mod auth;
 mod config;
 mod crypto;
+mod db_init;
 mod error;
 mod financial;
 mod routes;
 mod state_machines;
 mod storage;
 
+use std::str::FromStr;
 use std::sync::Arc;
 use axum::{
     extract::State,
@@ -16,7 +18,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tower_http::cors::CorsLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::services::{ServeDir, ServeFile};
@@ -55,11 +57,19 @@ async fn main() {
         .init();
 
     let config = AppConfig::from_env().expect("Invalid configuration");
+    let connect_opts = PgConnectOptions::from_str(&config.database_url)
+        .expect("Invalid DATABASE_URL")
+        .statement_cache_capacity(0);
+
     let pool = PgPoolOptions::new()
-        .max_connections(20)
-        .connect(&config.database_url)
+        .max_connections(10)
+        .connect_with(connect_opts)
         .await
         .expect("Failed to connect to PostgreSQL");
+
+    db_init::ensure_schema(&pool)
+        .await
+        .expect("Failed to initialize database schema");
 
     let state = AppState {
         pool: pool.clone(),

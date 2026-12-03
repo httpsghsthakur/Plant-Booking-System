@@ -84,7 +84,7 @@ pub async fn register(
     let customer_id: Uuid = sqlx::query_scalar(
         r#"
         INSERT INTO customers (id, public_reference, full_name, email, mobile, category, registration_source, is_archived, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, 'INDIVIDUAL_FARMER', 'ONLINE_WEB', false, NOW(), NOW())
+        VALUES ($1, $2, $3, $4, $5, 'INDIVIDUAL_FARMER'::"CustomerCategory", 'ONLINE_WEB', false, NOW(), NOW())
         RETURNING id
         "#,
     )
