@@ -1,0 +1,766 @@
+use axum::{
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::IntoResponse,
+    Json,
+};
+use base64::Engine;
+use chrono::{Duration, NaiveDate, Utc};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::auth::require_auth;
+use crate::crypto::{generate_public_ref, normalize_transaction_reference};
+use crate::error::AppError;
+use crate::financial::{
+    calculate_booking_totals, calculate_net_verified_paise, calculate_outstanding_paise,
+    calculate_overpayment_paise, BookingLineInput,
+};
+use crate::routes::AppState;
+use crate::state_machines::assert_booking_transition;
+use crate::storage::{
+    create_signed_download_url, generate_private_object_key, read_private_local,
+    store_private_local, validate_upload_bytes, verify_signed_download_params,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookingItemReq {
+    pub plant_variety_id: Uuid,
+    pub quantity: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateBookingReq {
+    pub season_id: Uuid,
+    pub delivery_preference: String,
+    pub delivery_address_snapshot: Value,
+    pub items: Vec<BookingItemReq>,
+    pub remarks: Option<String>,
+    pub accepted_policy: bool,
+}
+
+pub async fn create_booking(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateBookingReq>,
+) -> Result<(StatusCode, Json<Value>), AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    let customer_id = auth
+        .customer_id
+        .ok_or_else(|| AppError::bad_request("CUSTOMER_PROFILE_REQUIRED", "Customer profile required."))?;
+
+    if !req.accepted_policy {
+        return Err(AppError::bad_request("POLICY_NOT_ACCEPTED", "Policy acceptance is required."));
+    }
+    if req.items.is_empty() {
+        return Err(AppError::bad_request("EMPTY_BOOKING", "Select at least one plant variety."));
+    }
+
+    let mut tx = state.pool.begin().await?;
+
+    let season_row = sqlx::query(
+        r#"
+        SELECT id, status::text, booking_opens_at, booking_closes_at, policy_version_id, is_archived
+        FROM seasons
+        WHERE id = $1
+        "#,
+    )
+    .bind(req.season_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("SEASON_NOT_FOUND", "Booking season not found."))?;
+
+    let season_status: String = season_row.try_get("status")?;
+    let opens_at: chrono::DateTime<Utc> = season_row.try_get("booking_opens_at")?;
+    let closes_at: chrono::DateTime<Utc> = season_row.try_get("booking_closes_at")?;
+    let is_archived: bool = season_row.try_get("is_archived")?;
+    let now = Utc::now();
+
+    if is_archived || season_status != "OPEN" || now < opens_at || now > closes_at {
+        return Err(AppError::bad_request(
+            "SEASON_NOT_OPEN",
+            "Selected season is not currently accepting public pre-bookings.",
+        ));
+    }
+
+    let policy_id: Uuid = match season_row.try_get::<Option<Uuid>, _>("policy_version_id")? {
+        Some(pid) => pid,
+        None => sqlx::query_scalar(
+            "SELECT id FROM policy_versions WHERE is_current = true ORDER BY published_at DESC LIMIT 1",
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::internal("No active policy version configured."))?,
+    };
+
+    struct ResolvedLine {
+        variety_id: Uuid,
+        season_price_id: Uuid,
+        variety_name: String,
+        quantity: i32,
+        unit_price_paise: i64,
+        line_total_paise: i64,
+        inventory_balance_id: Uuid,
+    }
+
+    let mut resolved = Vec::new();
+    for item in &req.items {
+        if item.quantity <= 0 {
+            return Err(AppError::bad_request("INVALID_QUANTITY", "Quantity must be positive."));
+        }
+        let vrow = sqlx::query(
+            "SELECT id, name, min_booking_qty, max_booking_qty, is_active FROM plant_varieties WHERE id = $1",
+        )
+        .bind(item.plant_variety_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::not_found("VARIETY_NOT_FOUND", "Plant variety not found."))?;
+
+        let is_active: bool = vrow.try_get("is_active")?;
+        let min_qty: i32 = vrow.try_get("min_booking_qty")?;
+        let max_qty: i32 = vrow.try_get("max_booking_qty")?;
+        let variety_name: String = vrow.try_get("name")?;
+        if !is_active || item.quantity < min_qty || item.quantity > max_qty {
+            return Err(AppError::bad_request(
+                "QUANTITY_OUT_OF_RANGE",
+                format!("Quantity for {variety_name} must be between {min_qty} and {max_qty}."),
+            ));
+        }
+
+        let price_row = sqlx::query(
+            "SELECT id, unit_price_paise FROM season_prices WHERE season_id = $1 AND plant_variety_id = $2 AND is_active = true LIMIT 1",
+        )
+        .bind(req.season_id)
+        .bind(item.plant_variety_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::bad_request("PRICE_NOT_CONFIGURED", "Fixed price not configured."))?;
+
+        let season_price_id: Uuid = price_row.try_get("id")?;
+        let unit_price_paise: i64 = price_row.try_get("unit_price_paise")?;
+
+        // Atomic row-level lock on inventory_balances prevents overselling under concurrency
+        let bal_row = sqlx::query(
+            r#"
+            SELECT id, quality_approved_qty, bookable_future_qty, safety_buffer_qty, reserved_qty, allocated_qty
+            FROM inventory_balances
+            WHERE season_id = $1 AND plant_variety_id = $2
+            ORDER BY (quality_approved_qty + bookable_future_qty - safety_buffer_qty - reserved_qty - allocated_qty) DESC
+            LIMIT 1
+            FOR UPDATE
+            "#,
+        )
+        .bind(req.season_id)
+        .bind(item.plant_variety_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::conflict("INVENTORY_NOT_FOUND", "No inventory balance found."))?;
+
+        let bal_id: Uuid = bal_row.try_get("id")?;
+        let qa: i32 = bal_row.try_get("quality_approved_qty")?;
+        let bf: i32 = bal_row.try_get("bookable_future_qty")?;
+        let sb: i32 = bal_row.try_get("safety_buffer_qty")?;
+        let res_q: i32 = bal_row.try_get("reserved_qty")?;
+        let alloc_q: i32 = bal_row.try_get("allocated_qty")?;
+        let available = qa + bf - sb - res_q - alloc_q;
+
+        if available < item.quantity {
+            return Err(AppError::conflict(
+                "INSUFFICIENT_INVENTORY",
+                format!("Insufficient inventory for {variety_name}. Available: {}", available.max(0)),
+            ));
+        }
+
+        sqlx::query("UPDATE inventory_balances SET reserved_qty = reserved_qty + $1, version = version + 1, updated_at = NOW() WHERE id = $2")
+            .bind(item.quantity)
+            .bind(bal_id)
+            .execute(&mut *tx)
+            .await?;
+
+        let line_total_paise = unit_price_paise
+            .checked_mul(i64::from(item.quantity))
+            .ok_or_else(|| AppError::bad_request("AMOUNT_OVERFLOW", "Line total overflow."))?;
+
+        resolved.push(ResolvedLine {
+            variety_id: item.plant_variety_id,
+            season_price_id,
+            variety_name,
+            quantity: item.quantity,
+            unit_price_paise,
+            line_total_paise,
+            inventory_balance_id: bal_id,
+        });
+    }
+
+    let totals = calculate_booking_totals(
+        &resolved
+            .iter()
+            .map(|r| BookingLineInput {
+                quantity: r.quantity,
+                unit_price_paise: r.unit_price_paise,
+            })
+            .collect::<Vec<_>>(),
+        0,
+        0,
+        0,
+    )?;
+
+    let booking_id = Uuid::new_v4();
+    let public_ref = generate_public_ref("KGN-BK");
+    let expires_at = now + Duration::hours(24);
+    let deliv_pref = if req.delivery_preference == "SELF_PICKUP" {
+        "SELF_PICKUP"
+    } else {
+        "TRANSPORTER_DELIVERY"
+    };
+
+    sqlx::query(
+        r#"
+        INSERT INTO bookings (
+            id, public_reference, customer_id, season_id, booking_source, booking_status,
+            payment_status, fulfilment_status, currency, subtotal_paise, tax_paise,
+            additional_charges_paise, adjustment_paise, total_paise, required_advance_paise,
+            policy_version_id, delivery_preference, delivery_address_snapshot, remarks,
+            reservation_expires_at, created_by, created_at, updated_at, version
+        )
+        VALUES (
+            $1, $2, $3, $4, 'ONLINE_WEB', 'AWAITING_ADVANCE',
+            'UNPAID', 'NOT_STARTED', 'INR', $5, 0,
+            0, 0, $6, $7,
+            $8, $9::"DeliveryPreference", $10, $11,
+            $12, $13, NOW(), NOW(), 1
+        )
+        "#,
+    )
+    .bind(booking_id)
+    .bind(&public_ref)
+    .bind(customer_id)
+    .bind(req.season_id)
+    .bind(totals.subtotal_paise)
+    .bind(totals.total_paise)
+    .bind(totals.required_advance_paise)
+    .bind(policy_id)
+    .bind(deliv_pref)
+    .bind(&req.delivery_address_snapshot)
+    .bind(&req.remarks)
+    .bind(expires_at)
+    .bind(auth.user_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    for r in &resolved {
+        let item_id = Uuid::new_v4();
+        sqlx::query(
+            r#"
+            INSERT INTO booking_items (id, booking_id, plant_variety_id, season_price_id, variety_name_snapshot, quantity, unit_price_paise, line_total_paise, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+            "#,
+        )
+        .bind(item_id)
+        .bind(booking_id)
+        .bind(r.variety_id)
+        .bind(r.season_price_id)
+        .bind(&r.variety_name)
+        .bind(r.quantity)
+        .bind(r.unit_price_paise)
+        .bind(r.line_total_paise)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO inventory_reservations (id, booking_item_id, inventory_balance_id, quantity, status, expires_at, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, 'ACTIVE', $5, NOW(), NOW())
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(item_id)
+        .bind(r.inventory_balance_id)
+        .bind(r.quantity)
+        .bind(expires_at)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO booking_status_events (id, booking_id, machine, previous_status, new_status, actor_id, reason, created_at)
+        VALUES ($1, $2, 'BOOKING', 'NEW', 'AWAITING_ADVANCE', $3, 'Booking created with 24h inventory reservation.', NOW())
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(booking_id)
+    .bind(auth.user_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "ok": true,
+            "data": {
+                "id": booking_id,
+                "publicReference": public_ref,
+                "totalPaise": totals.total_paise.to_string(),
+                "requiredAdvancePaise": totals.required_advance_paise.to_string(),
+                "reservationExpiresAt": expires_at
+            }
+        })),
+    ))
+}
+
+pub async fn list_my_bookings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    let Some(customer_id) = auth.customer_id else {
+        return Ok(Json(json!({ "ok": true, "data": [] })));
+    };
+
+    let rows = sqlx::query(
+        r#"
+        SELECT b.id, b.public_reference, b.booking_status::text, b.payment_status::text, b.fulfilment_status::text,
+               b.total_paise, b.created_at, s.name AS season_name,
+               COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS total_qty
+        FROM bookings b
+        JOIN seasons s ON s.id = b.season_id
+        WHERE b.customer_id = $1 AND b.is_archived = false
+        ORDER BY b.created_at DESC
+        "#,
+    )
+    .bind(customer_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.try_get::<Uuid, _>("id").ok(),
+                "publicReference": r.try_get::<String, _>("public_reference").ok(),
+                "bookingStatus": r.try_get::<String, _>("booking_status").ok(),
+                "paymentStatus": r.try_get::<String, _>("payment_status").ok(),
+                "fulfilmentStatus": r.try_get::<String, _>("fulfilment_status").ok(),
+                "totalPaise": r.try_get::<i64, _>("total_paise").unwrap_or(0).to_string(),
+                "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
+                "season": { "name": r.try_get::<String, _>("season_name").ok() },
+                "items": [{ "quantity": r.try_get::<i64, _>("total_qty").unwrap_or(0) }]
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "ok": true, "data": list })))
+}
+
+pub async fn get_booking_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(booking_id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    let b = sqlx::query(
+        r#"
+        SELECT b.id, b.public_reference, b.customer_id, b.booking_status::text, b.payment_status::text,
+               b.fulfilment_status::text, b.total_paise, b.required_advance_paise,
+               s.name AS season_name, s.final_payment_deadline, s.expected_dispatch_start, s.expected_dispatch_end
+        FROM bookings b
+        JOIN seasons s ON s.id = b.season_id
+        WHERE b.id = $1
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
+
+    let customer_id: Uuid = b.try_get("customer_id")?;
+    auth.require_customer_owner(customer_id)?;
+
+    let summary = compute_payment_summary_tx(&state, booking_id).await?;
+    let items = sqlx::query(
+        "SELECT id, variety_name_snapshot, quantity, unit_price_paise, line_total_paise FROM booking_items WHERE booking_id = $1",
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let item_list: Vec<Value> = items
+        .into_iter()
+        .map(|i| {
+            json!({
+                "id": i.try_get::<Uuid, _>("id").ok(),
+                "varietyNameSnapshot": i.try_get::<String, _>("variety_name_snapshot").ok(),
+                "quantity": i.try_get::<i32, _>("quantity").ok(),
+                "unitPricePaise": i.try_get::<i64, _>("unit_price_paise").unwrap_or(0).to_string(),
+                "lineTotalPaise": i.try_get::<i64, _>("line_total_paise").unwrap_or(0).to_string(),
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "booking": {
+                "id": booking_id,
+                "publicReference": b.try_get::<String, _>("public_reference")?,
+                "bookingStatus": b.try_get::<String, _>("booking_status")?,
+                "paymentStatus": b.try_get::<String, _>("payment_status")?,
+                "fulfilmentStatus": b.try_get::<String, _>("fulfilment_status")?,
+                "totalPaise": b.try_get::<i64, _>("total_paise")?.to_string(),
+                "requiredAdvancePaise": b.try_get::<i64, _>("required_advance_paise")?.to_string(),
+                "season": {
+                    "name": b.try_get::<String, _>("season_name")?,
+                    "finalPaymentDeadline": b.try_get::<Option<chrono::DateTime<Utc>>, _>("final_payment_deadline")?,
+                    "expectedDispatchStart": b.try_get::<chrono::DateTime<Utc>, _>("expected_dispatch_start")?,
+                    "expectedDispatchEnd": b.try_get::<chrono::DateTime<Utc>, _>("expected_dispatch_end")?,
+                },
+                "items": item_list,
+                "documents": [],
+                "dispatches": []
+            },
+            "paymentSummary": summary
+        }
+    })))
+}
+
+pub async fn get_payment_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(booking_id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    let customer_id: Uuid = sqlx::query_scalar("SELECT customer_id FROM bookings WHERE id = $1")
+        .bind(booking_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
+    auth.require_customer_owner(customer_id)?;
+
+    let summary = compute_payment_summary_tx(&state, booking_id).await?;
+    Ok(Json(json!({ "ok": true, "data": summary })))
+}
+
+async fn compute_payment_summary_tx(state: &AppState, booking_id: Uuid) -> Result<Value, AppError> {
+    let b = sqlx::query(
+        "SELECT public_reference, booking_status::text, total_paise, required_advance_paise FROM bookings WHERE id = $1",
+    )
+    .bind(booking_id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let total_paise: i64 = b.try_get("total_paise")?;
+    let req_adv: i64 = b.try_get("required_advance_paise")?;
+    let booking_status: String = b.try_get("booking_status")?;
+
+    let ledger_rows = sqlx::query(
+        "SELECT entry_type::text, amount_paise FROM financial_ledger_entries WHERE booking_id = $1",
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut receipts = 0_i64;
+    let mut refunds = 0_i64;
+    let mut reversals = 0_i64;
+    for r in ledger_rows {
+        let et: String = r.try_get("entry_type")?;
+        let amt: i64 = r.try_get("amount_paise")?;
+        match et.as_str() {
+            "VERIFIED_RECEIPT" => receipts += amt,
+            "REFUND_COMPLETED" => refunds += amt,
+            "PAYMENT_REVERSAL" => reversals += amt,
+            _ => {}
+        }
+    }
+
+    let net_verified = calculate_net_verified_paise(receipts, refunds, reversals);
+    let outstanding = calculate_outstanding_paise(total_paise, net_verified);
+    let overpayment = calculate_overpayment_paise(total_paise, net_verified);
+    let paid_pct = if total_paise > 0 {
+        ((net_verified.saturating_mul(100)) / total_paise).clamp(0, 100)
+    } else {
+        0
+    };
+
+    Ok(json!({
+        "bookingId": booking_id,
+        "publicReference": b.try_get::<String, _>("public_reference")?,
+        "totalPaise": total_paise.to_string(),
+        "requiredAdvancePaise": req_adv.to_string(),
+        "netVerifiedPaise": net_verified.to_string(),
+        "pendingVerificationPaise": "0",
+        "outstandingPaise": outstanding.to_string(),
+        "overpaymentPaise": overpayment.to_string(),
+        "paidPercent": paid_pct,
+        "dispatchFinanciallyEligible": booking_status == "CONFIRMED" && outstanding == 0 && net_verified >= total_paise
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmitPaymentReq {
+    pub payment_method: String,
+    pub claimed_amount_paise: Value,
+    pub transaction_reference: String,
+    pub payment_date: String,
+}
+
+pub async fn submit_payment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(booking_id): Path<Uuid>,
+    Json(req): Json<SubmitPaymentReq>,
+) -> Result<(StatusCode, Json<Value>), AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    let customer_id = auth
+        .customer_id
+        .ok_or_else(|| AppError::forbidden("FORBIDDEN", "Customer account required."))?;
+
+    let claimed_paise: i64 = match &req.claimed_amount_paise {
+        Value::Number(n) => n.as_i64().unwrap_or(0),
+        Value::String(s) => s.parse::<i64>().unwrap_or(0),
+        _ => 0,
+    };
+    if claimed_paise <= 0 {
+        return Err(AppError::bad_request("INVALID_AMOUNT", "Payment amount must be positive."));
+    }
+
+    let norm_ref = normalize_transaction_reference(&req.transaction_reference);
+    if norm_ref.len() < 4 {
+        return Err(AppError::bad_request("INVALID_REFERENCE", "Valid UTR/reference is required."));
+    }
+
+    let pay_date = NaiveDate::parse_from_str(&req.payment_date[..10.min(req.payment_date.len())], "%Y-%m-%d")
+        .map(|d| d.and_hms_opt(0, 0, 0).unwrap().and_utc())
+        .unwrap_or_else(|_| Utc::now());
+
+    let mut tx = state.pool.begin().await?;
+    let b_row = sqlx::query("SELECT customer_id, booking_status::text FROM bookings WHERE id = $1 FOR UPDATE")
+        .bind(booking_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
+
+    let b_cust: Uuid = b_row.try_get("customer_id")?;
+    let b_status: String = b_row.try_get("booking_status")?;
+    if b_cust != customer_id {
+        return Err(AppError::forbidden("FORBIDDEN", "Cannot submit payment for another customer."));
+    }
+    if b_status == "CANCELLED" || b_status == "EXPIRED" {
+        return Err(AppError::conflict("BOOKING_INACTIVE", "Cannot pay for an expired or cancelled booking."));
+    }
+
+    let dup_exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM payments WHERE normalized_transaction_reference = $1 AND status IN ('SUBMITTED', 'UNDER_REVIEW', 'VERIFIED') LIMIT 1",
+    )
+    .bind(&norm_ref)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let pay_id = Uuid::new_v4();
+    let method = if req.payment_method == "BANK_TRANSFER" { "BANK_TRANSFER" } else { "UPI" };
+
+    sqlx::query(
+        r#"
+        INSERT INTO payments (
+            id, public_reference, customer_id, payment_method, claimed_amount_paise,
+            currency, transaction_reference, normalized_transaction_reference, payment_date,
+            status, submitted_by, is_duplicate_flagged, created_at, updated_at
+        )
+        VALUES ($1, $2, $3, $4::"PaymentMethod", $5, 'INR', $6, $7, $8, 'SUBMITTED', $9, $10, NOW(), NOW())
+        "#,
+    )
+    .bind(pay_id)
+    .bind(generate_public_ref("KGN-PAY"))
+    .bind(customer_id)
+    .bind(method)
+    .bind(claimed_paise)
+    .bind(req.transaction_reference.trim())
+    .bind(&norm_ref)
+    .bind(pay_date)
+    .bind(auth.user_id.to_string())
+    .bind(dup_exists.is_some())
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO payment_allocations (id, payment_id, booking_id, allocated_paise, created_at) VALUES ($1, $2, $3, $4, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(pay_id)
+    .bind(booking_id)
+    .bind(claimed_paise)
+    .execute(&mut *tx)
+    .await?;
+
+    if b_status == "AWAITING_ADVANCE" {
+        assert_booking_transition(&b_status, "ADVANCE_UNDER_REVIEW")?;
+        sqlx::query("UPDATE bookings SET booking_status = 'ADVANCE_UNDER_REVIEW', updated_at = NOW() WHERE id = $1")
+            .bind(booking_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "data": { "id": pay_id } }))))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadProofReq {
+    pub filename: String,
+    pub content_type: String,
+    pub base64_data: String,
+}
+
+pub async fn upload_proof(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(payment_id): Path<Uuid>,
+    Json(req): Json<UploadProofReq>,
+) -> Result<(StatusCode, Json<Value>), AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    let cust_id: Uuid = sqlx::query_scalar("SELECT customer_id FROM payments WHERE id = $1")
+        .bind(payment_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::not_found("PAYMENT_NOT_FOUND", "Payment not found."))?;
+    auth.require_customer_owner(cust_id)?;
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&req.base64_data)
+        .map_err(|_| AppError::bad_request("INVALID_BASE64", "Invalid base64 upload payload."))?;
+
+    validate_upload_bytes(&req.content_type, &bytes, state.config.max_proof_upload_bytes)?;
+    let safe_name: String = req
+        .filename
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+        .take(120)
+        .collect();
+    let ext = safe_name.rsplit('.').next().unwrap_or("bin");
+    let object_key = generate_private_object_key("proofs", ext);
+    let sha256 = store_private_local(&object_key, &bytes).await?;
+
+    let proof_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO payment_proofs (
+            id, payment_id, storage_object_key, original_filename, content_type,
+            file_size, sha256_hash, upload_status, scan_status, uploaded_by, created_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 'UPLOADED', 'VALIDATED', $8, NOW())
+        "#,
+    )
+    .bind(proof_id)
+    .bind(payment_id)
+    .bind(&object_key)
+    .bind(&safe_name)
+    .bind(&req.content_type)
+    .bind(bytes.len() as i32)
+    .bind(&sha256)
+    .bind(auth.user_id.to_string())
+    .execute(&state.pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "data": { "id": proof_id, "sha256": sha256 } }))))
+}
+
+pub async fn get_proof_url(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((payment_id, proof_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    let row = sqlx::query(
+        "SELECT pp.storage_object_key, p.customer_id FROM payment_proofs pp JOIN payments p ON p.id = pp.payment_id WHERE pp.id = $1 AND pp.payment_id = $2",
+    )
+    .bind(proof_id)
+    .bind(payment_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("PROOF_NOT_FOUND", "Payment proof not found."))?;
+
+    let cust_id: Uuid = row.try_get("customer_id")?;
+    auth.require_customer_owner(cust_id)?;
+    let key: String = row.try_get("storage_object_key")?;
+    let url = create_signed_download_url(&state.config.auth_secret, &key, 300)?;
+    Ok(Json(json!({ "ok": true, "data": { "url": url } })))
+}
+
+#[derive(Deserialize)]
+pub struct DownloadQuery {
+    pub key: String,
+    pub exp: i64,
+    pub sig: String,
+}
+
+pub async fn download_signed_file(
+    State(state): State<AppState>,
+    Query(q): Query<DownloadQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    verify_signed_download_params(&state.config.auth_secret, &q.key, q.exp, &q.sig)?;
+    let bytes = read_private_local(&q.key).await?;
+    Ok(([(header::CONTENT_DISPOSITION, "inline")], bytes))
+}
+
+#[derive(Deserialize)]
+pub struct CancelReq {
+    pub reason: String,
+}
+
+pub async fn request_cancellation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(booking_id): Path<Uuid>,
+    Json(req): Json<CancelReq>,
+) -> Result<(StatusCode, Json<Value>), AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    let customer_id = auth
+        .customer_id
+        .ok_or_else(|| AppError::forbidden("FORBIDDEN", "Customer account required."))?;
+
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx::query("SELECT customer_id, booking_status::text FROM bookings WHERE id = $1 FOR UPDATE")
+        .bind(booking_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
+
+    let b_cust: Uuid = row.try_get("customer_id")?;
+    let b_status: String = row.try_get("booking_status")?;
+    if b_cust != customer_id {
+        return Err(AppError::forbidden("FORBIDDEN", "Cannot cancel another customer booking."));
+    }
+    assert_booking_transition(&b_status, "CANCELLATION_REQUESTED")?;
+
+    sqlx::query("UPDATE bookings SET booking_status = 'CANCELLATION_REQUESTED', updated_at = NOW() WHERE id = $1")
+        .bind(booking_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let refund_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO refund_requests (id, public_reference, booking_id, requested_by, reason, status, requested_amount_paise, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, 'REQUESTED', 0, NOW(), NOW())
+        "#,
+    )
+    .bind(refund_id)
+    .bind(generate_public_ref("KGN-REF"))
+    .bind(booking_id)
+    .bind(auth.user_id.to_string())
+    .bind(req.reason.trim())
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "data": { "id": refund_id } }))))
+}

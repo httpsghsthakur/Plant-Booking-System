@@ -13,8 +13,8 @@ Production-ready, modular-monolith web application for **Kishtwar Gold Nuts LLP*
 ## Tech Stack
 
 - **Frontend**: React 19, Vite, TypeScript (strict mode), React Router, Tailwind CSS, Lucide Icons, TanStack Table, React Hook Form, Zod, Recharts, i18next (`en` & `hi`)
-- **Backend**: Node.js, Express, TypeScript (strict mode), REST API (`/api/v1/*`)
-- **Database**: PostgreSQL + Prisma ORM
+- **Primary Backend**: **Rust** (`axum`, `sqlx`, `tokio`, `argon2`, `hmac`, `sha2`, `tower-http`) in `backend/` — memory-safe, zero-GC, checked `i64` integer-paise arithmetic, compile-time parameterized SQL, and row-level locking
+- **Database**: PostgreSQL + Prisma migrations (`prisma/schema.prisma`)
 - **Auth**: Email + Password (Argon2id), secure HTTP-only sessions, Email Verification, Password Reset, Admin TOTP MFA
 - **Background Jobs**: Redis + BullMQ (`server/src/workers/`)
 - **Object Storage**: S3-compatible private storage (AWS S3 / MinIO) with short-lived signed URLs

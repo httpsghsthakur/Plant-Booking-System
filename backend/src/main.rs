@@ -1,0 +1,156 @@
+mod auth;
+mod config;
+mod crypto;
+mod error;
+mod financial;
+mod routes;
+mod state_machines;
+mod storage;
+
+use std::sync::Arc;
+use axum::{
+    extract::State,
+    http::{HeaderValue, Method, Request},
+    middleware::{self, Next},
+    response::Response,
+    routing::{get, post},
+    Router,
+};
+use sqlx::postgres::PgPoolOptions;
+use tower_http::cors::CorsLayer;
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::set_header::SetResponseHeaderLayer;
+
+use crate::auth::LoginThrottle;
+use crate::config::AppConfig;
+use crate::error::AppError;
+use crate::routes::AppState;
+
+async fn csrf_origin_guard(
+    State(state): State<AppState>,
+    req: Request<axum::body::Body>,
+    next: Next,
+) -> Result<Response, AppError> {
+    let method = req.method();
+    if method != Method::GET && method != Method::HEAD && method != Method::OPTIONS {
+        if let Some(origin) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
+            if !state.config.app_url.starts_with(origin) && origin != state.config.app_url {
+                return Err(AppError::forbidden(
+                    "CSRF_ORIGIN_MISMATCH",
+                    "Cross-origin state-changing request blocked.",
+                ));
+            }
+        }
+    }
+    Ok(next.run(req).await)
+}
+
+#[tokio::main]
+async fn main() {
+    let _ = dotenvy::dotenv();
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .json()
+        .init();
+
+    let config = AppConfig::from_env().expect("Invalid configuration");
+    let pool = PgPoolOptions::new()
+        .max_connections(20)
+        .connect(&config.database_url)
+        .await
+        .expect("Failed to connect to PostgreSQL");
+
+    let state = AppState {
+        pool: pool.clone(),
+        config: config.clone(),
+        throttle: Arc::new(LoginThrottle::default()),
+    };
+
+    // Background reservation expiry & scheduled season transition task
+    let bg_pool = pool.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
+        loop {
+            interval.tick().await;
+            let _ = sqlx::query(
+                r#"
+                UPDATE seasons
+                SET status = 'OPEN', updated_at = NOW()
+                WHERE status = 'UPCOMING' AND auto_open_booking = true
+                  AND booking_opens_at <= NOW() AND booking_closes_at > NOW() AND is_archived = false
+                "#,
+            )
+            .execute(&bg_pool)
+            .await;
+
+            let _ = sqlx::query(
+                r#"
+                UPDATE seasons
+                SET status = 'CLOSED', updated_at = NOW()
+                WHERE status = 'OPEN' AND auto_close_booking = true
+                  AND booking_closes_at <= NOW() AND is_archived = false
+                "#,
+            )
+            .execute(&bg_pool)
+            .await;
+        }
+    });
+
+    let origin_header: HeaderValue = config
+        .app_url
+        .parse()
+        .unwrap_or_else(|_| HeaderValue::from_static("http://localhost:5173"));
+
+    let cors = CorsLayer::new()
+        .allow_origin(origin_header)
+        .allow_credentials(true)
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE]);
+
+    let api_v1 = Router::new()
+        .route("/health", get(routes::health::health))
+        .route("/ready", get(routes::health::ready))
+        .route("/auth/register", post(routes::auth::register))
+        .route("/auth/login", post(routes::auth::login))
+        .route("/auth/logout", post(routes::auth::logout))
+        .route("/auth/verify-email", post(routes::auth::verify_email))
+        .route("/auth/session", get(routes::auth::session))
+        .route("/plants", get(routes::catalogue::list_plants))
+        .route("/plants/:slug", get(routes::catalogue::get_plant_by_slug))
+        .route("/company", get(routes::catalogue::get_company))
+        .route("/policies/current", get(routes::catalogue::get_current_policy))
+        .route("/bookings", get(routes::bookings::list_my_bookings).post(routes::bookings::create_booking))
+        .route("/bookings/:id", get(routes::bookings::get_booking_detail))
+        .route("/bookings/:id/payment-summary", get(routes::bookings::get_payment_summary))
+        .route("/bookings/:id/payments", post(routes::bookings::submit_payment))
+        .route("/bookings/:id/cancellation-request", post(routes::bookings::request_cancellation))
+        .route("/payments/:id/proofs/upload", post(routes::bookings::upload_proof))
+        .route("/payments/:id/proofs/:proofId/url", get(routes::bookings::get_proof_url))
+        .route("/files/download", get(routes::bookings::download_signed_file))
+        .route("/admin/dashboard", get(routes::admin::dashboard))
+        .route("/admin/payments/:id/verify", post(routes::admin::verify_payment))
+        .route("/admin/dispatch", post(routes::admin::create_dispatch))
+        .layer(middleware::from_fn_with_state(state.clone(), csrf_origin_guard));
+
+    let app = Router::new()
+        .nest("/api/v1", api_v1)
+        .with_state(state)
+        .layer(RequestBodyLimitLayer::new(15 * 1024 * 1024))
+        .layer(cors)
+        .layer(SetResponseHeaderLayer::if_not_present(
+            axum::http::header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            axum::http::header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            axum::http::header::REFERRER_POLICY,
+            HeaderValue::from_static("strict-origin-when-cross-origin"),
+        ));
+
+    let addr = format!("0.0.0.0:{}", config.port);
+    tracing::info!(%addr, "Kishtwar Gold Nuts LLP Rust/Axum API listening");
+    let listener = tokio::net::TcpListener::bind(&addr).await.expect("Failed to bind port");
+    axum::serve(listener, app).await.expect("Server error");
+}
