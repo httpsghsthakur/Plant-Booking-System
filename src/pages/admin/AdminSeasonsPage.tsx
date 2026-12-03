@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch } from '../../lib/api';
+import { Modal, StatusBadge } from '../../components/Modal';
 
 interface SeasonRow {
   id: string;
@@ -26,6 +27,8 @@ export function AdminSeasonsPage() {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const [showCreate, setShowCreate] = useState(false);
+  const [extendTarget, setExtendTarget] = useState<SeasonRow | null>(null);
+  const [extendDate, setExtendDate] = useState('');
   const [form, setForm] = useState({
     code: '',
     name: '',
@@ -72,19 +75,19 @@ export function AdminSeasonsPage() {
     }
   };
 
-  const transitionBooking = async (id: string, action: 'OPEN' | 'PAUSE' | 'CLOSE' | 'REOPEN' | 'EXTEND') => {
+  const transitionBooking = async (id: string, action: 'OPEN' | 'PAUSE' | 'CLOSE' | 'REOPEN' | 'EXTEND', closeIso?: string) => {
     setErr('');
     setMsg('');
-    let newBookingClosesAt: string | undefined;
-    if (action === 'EXTEND') {
-      const dateStr = window.prompt('Enter new closing date (YYYY-MM-DD):');
-      if (!dateStr) return;
-      newBookingClosesAt = new Date(`${dateStr}T23:59:59Z`).toISOString();
+    if (action === 'EXTEND' && !closeIso) {
+      const target = seasons.find((s) => s.id === id) ?? null;
+      setExtendTarget(target);
+      setExtendDate(target ? target.bookingClosesAt.slice(0, 10) : '');
+      return;
     }
     try {
       await apiFetch(`/admin/seasons/${id}/booking-window`, {
         method: 'POST',
-        body: JSON.stringify({ action, newBookingClosesAt }),
+        body: JSON.stringify({ action, newBookingClosesAt: closeIso }),
       });
       setMsg(`Season pre-booking updated (${action}).`);
       load();
@@ -245,6 +248,44 @@ export function AdminSeasonsPage() {
           </div>
         ))}
       </div>
+
+      <Modal
+        open={Boolean(extendTarget)}
+        onClose={() => setExtendTarget(null)}
+        title={extendTarget ? `Extend Pre-Booking Deadline — ${extendTarget.name}` : 'Extend Deadline'}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!extendTarget || !extendDate) return;
+            const iso = new Date(`${extendDate}T23:59:59Z`).toISOString();
+            setExtendTarget(null);
+            await transitionBooking(extendTarget.id, 'EXTEND', iso);
+          }}
+          className="space-y-4 text-xs"
+        >
+          <div>
+            <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+              New Closing Date
+            </label>
+            <input
+              type="date"
+              required
+              value={extendDate}
+              onChange={(e) => setExtendDate(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setExtendTarget(null)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
+              Cancel
+            </button>
+            <button type="submit" className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">
+              Extend Deadline
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

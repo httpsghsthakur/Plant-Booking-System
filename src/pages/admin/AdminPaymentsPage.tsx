@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, X } from 'lucide-react';
 import { apiFetch, formatInrFromPaise } from '../../lib/api';
+import { Modal } from '../../components/Modal';
 
 interface PaymentProof {
   id: string;
@@ -44,6 +45,8 @@ export function AdminPaymentsPage() {
   const [proofUrl, setProofUrl] = useState<string | null>(null);
   const [verifiedInr, setVerifiedInr] = useState('');
   const [notes, setNotes] = useState('');
+  const [reasonModal, setReasonModal] = useState<{ item: PaymentQueueItem; mode: 'REJECT' | 'REVERSE' } | null>(null);
+  const [actionReason, setActionReason] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
@@ -90,26 +93,36 @@ export function AdminPaymentsPage() {
     }
   };
 
-  const handleReject = async (p: PaymentQueueItem) => {
-    const reason = window.prompt('Enter rejection reason:');
-    if (!reason) return;
-    await apiFetch(`/admin/payments/${p.id}/reject`, {
-      method: 'POST',
-      body: JSON.stringify({ reason }),
-    });
-    setSelected(null);
-    load();
+  const handleReject = (p: PaymentQueueItem) => {
+    setActionReason('');
+    setReasonModal({ item: p, mode: 'REJECT' });
   };
 
-  const handleReverse = async (p: PaymentQueueItem) => {
-    const reason = window.prompt('Enter reversal reason (recalculates dispatch eligibility):');
-    if (!reason) return;
-    await apiFetch(`/admin/payments/${p.id}/reverse`, {
-      method: 'POST',
-      body: JSON.stringify({ reason }),
-    });
-    setSelected(null);
-    load();
+  const handleReverse = (p: PaymentQueueItem) => {
+    setActionReason('');
+    setReasonModal({ item: p, mode: 'REVERSE' });
+  };
+
+  const submitReasonAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reasonModal || !actionReason.trim()) return;
+    const { item, mode } = reasonModal;
+    try {
+      await apiFetch(`/admin/payments/${item.id}/${mode === 'REJECT' ? 'reject' : 'reverse'}`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: actionReason.trim() }),
+      });
+      setMessage(
+        mode === 'REJECT'
+          ? `Payment ${item.publicReference} rejected.`
+          : `Payment ${item.publicReference} reversed and dispatch eligibility recalculated.`
+      );
+      setReasonModal(null);
+      setSelected(null);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Action failed');
+    }
   };
 
   return (
@@ -334,6 +347,50 @@ export function AdminPaymentsPage() {
           </div>
         </div>
       )}
+
+      <Modal
+        open={Boolean(reasonModal)}
+        onClose={() => setReasonModal(null)}
+        title={
+          reasonModal?.mode === 'REVERSE'
+            ? `Reverse Verified Payment — ${reasonModal.item.publicReference}`
+            : `Reject Payment — ${reasonModal?.item.publicReference ?? ''}`
+        }
+        subtitle={
+          reasonModal?.mode === 'REVERSE'
+            ? 'This appends a compensating ledger reversal and locks dispatch if a balance becomes due.'
+            : 'Provide a clear reason for the customer.'
+        }
+      >
+        <form onSubmit={submitReasonAction} className="space-y-4 text-xs">
+          <div>
+            <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+              Reason
+            </label>
+            <textarea
+              required
+              rows={3}
+              placeholder="Enter documented reason..."
+              value={actionReason}
+              onChange={(e) => setActionReason(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setReasonModal(null)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className={`px-5 py-2 rounded-xl text-white font-bold ${
+                reasonModal?.mode === 'REVERSE' ? 'bg-amber-700 hover:bg-amber-800' : 'bg-red-700 hover:bg-red-800'
+              }`}
+            >
+              {reasonModal?.mode === 'REVERSE' ? 'Confirm Reversal' : 'Confirm Rejection'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

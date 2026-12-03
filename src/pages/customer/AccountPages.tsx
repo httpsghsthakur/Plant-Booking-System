@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatInrFromPaise } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
+import { StatusBadge } from '../../components/Modal';
 
 interface CustomerBooking {
   id: string;
@@ -52,6 +53,7 @@ interface SeasonInfo {
 
 export function AccountDashboardPage() {
   const { user } = useAuth();
+  const { t, i18n } = useTranslation();
   const location = useLocation();
   const [bookings, setBookings] = useState<CustomerBooking[]>([]);
   const [seasons, setSeasons] = useState<SeasonInfo[]>([]);
@@ -87,12 +89,14 @@ export function AccountDashboardPage() {
   );
   const totalValuePaise = bookings.reduce((sum, b) => sum + BigInt(b.totalPaise || '0'), 0n);
 
+  const locale = i18n.language === 'hi' ? 'hi-IN' : 'en-IN';
+
   const sidebarItems = [
-    { to: '/account', label: 'Dashboard', icon: Home },
-    { to: '/account/bookings', label: 'My Bookings', icon: Sprout },
-    { to: '/booking/checkout', label: 'Book Plants', icon: Plus },
-    { to: '/policies', label: 'Policies & Receipts', icon: FileText },
-    { to: '/contact', label: 'Support', icon: Headphones },
+    { to: '/account', label: t('nav.dashboard'), icon: Home },
+    { to: '/account/bookings', label: t('nav.account'), icon: Sprout },
+    { to: '/booking/checkout', label: t('nav.bookNow'), icon: Plus },
+    { to: '/policies', label: t('nav.policies'), icon: FileText },
+    { to: '/contact', label: t('nav.contact'), icon: Headphones },
   ];
 
   return (
@@ -101,7 +105,7 @@ export function AccountDashboardPage() {
       <aside className="hidden lg:flex w-64 flex-col bg-[#0F3822] text-white shrink-0 justify-between">
         <div className="p-4 space-y-6">
           <div className="px-2 py-1 border-b border-white/10 pb-4">
-            <p className="text-xs text-[#C5A46B] font-semibold uppercase tracking-wider">Customer Portal</p>
+            <p className="text-xs text-[#C5A46B] font-semibold uppercase tracking-wider">{t('account.portalTitle')}</p>
             <p className="text-sm font-bold truncate mt-0.5">{user?.fullName ?? 'Valued Grower'}</p>
           </div>
           <nav className="space-y-1">
@@ -134,9 +138,9 @@ export function AccountDashboardPage() {
         {/* Top Greeting & Season Pill */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-[#17231C]">Customer Dashboard</h1>
+            <h1 className="text-xl sm:text-2xl font-bold text-[#17231C]">{t('account.dashboard')}</h1>
             <p className="text-xs sm:text-sm text-[#17231C]/70">
-              Welcome back, {user?.fullName ?? 'Customer'}
+              {t('account.welcome')} {user?.fullName ?? ''}
             </p>
           </div>
           {activeSeason && (
@@ -175,40 +179,40 @@ export function AccountDashboardPage() {
             to="/booking/checkout"
             className="px-4 py-2 rounded-lg bg-[#14452B] text-white text-xs sm:text-sm font-semibold hover:bg-[#0F3822]"
           >
-            Book More Plants →
+            {t('account.bookMore')}
           </Link>
         </div>
 
         {/* 5 KPI Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
           <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
-            <p className="text-xs text-[#17231C]/65">Total Bookings</p>
-            <p className="text-2xl font-bold text-[#17231C] mt-1">{bookings.length}</p>
+            <p className="text-xs text-[#17231C]/65">{t('account.totalBookings')}</p>
+            <p className="text-2xl font-bold text-[#17231C] mt-1 tabular-nums">{bookings.length}</p>
             <p className="text-[11px] text-[#214B35] mt-0.5">
-              {bookings.filter((b) => b.bookingStatus === 'CONFIRMED').length} Confirmed
+              {bookings.filter((b) => b.bookingStatus === 'CONFIRMED').length} {t('account.confirmed')}
             </p>
           </div>
           <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
-            <p className="text-xs text-[#17231C]/65">Total Plants</p>
-            <p className="text-2xl font-bold text-[#17231C] mt-1">{totalPlants.toLocaleString()}</p>
-            <p className="text-[11px] text-[#17231C]/60 mt-0.5">Across all bookings</p>
+            <p className="text-xs text-[#17231C]/65">{t('account.totalPlants')}</p>
+            <p className="text-2xl font-bold text-[#17231C] mt-1 tabular-nums">{totalPlants.toLocaleString(locale)}</p>
+            <p className="text-[11px] text-[#17231C]/60 mt-0.5">{t('account.acrossBookings')}</p>
           </div>
           <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
-            <p className="text-xs text-[#17231C]/65">Total Booking Value</p>
-            <p className="text-2xl font-bold text-[#17231C] mt-1">{formatInrFromPaise(totalValuePaise)}</p>
-            <p className="text-[11px] text-[#17231C]/60 mt-0.5">Fixed seasonal pricing</p>
+            <p className="text-xs text-[#17231C]/65">{t('account.totalValue')}</p>
+            <p className="text-2xl font-bold text-[#17231C] mt-1 tabular-nums">{formatInrFromPaise(totalValuePaise)}</p>
+            <p className="text-[11px] text-[#17231C]/60 mt-0.5">{t('account.fixedPricing')}</p>
           </div>
           <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
-            <p className="text-xs text-[#17231C]/65">Active Bookings</p>
-            <p className="text-2xl font-bold text-[#214B35] mt-1">{activeBookings.length}</p>
-            <p className="text-[11px] text-[#17231C]/60 mt-0.5">Click View for ledger balance</p>
+            <p className="text-xs text-[#17231C]/65">{t('account.activeBookings')}</p>
+            <p className="text-2xl font-bold text-[#214B35] mt-1 tabular-nums">{activeBookings.length}</p>
+            <p className="text-[11px] text-[#17231C]/60 mt-0.5">{t('account.clickView')}</p>
           </div>
           <div className="bg-white rounded-xl border border-[#214B35]/10 p-4 col-span-2 sm:col-span-1">
-            <p className="text-xs text-[#17231C]/65">Next Dispatch Window</p>
+            <p className="text-xs text-[#17231C]/65">{t('account.nextDispatch')}</p>
             <p className="text-sm font-bold text-[#17231C] mt-1.5">
               {activeSeason
-                ? `${new Date(activeSeason.expectedDispatchStart).toLocaleDateString('en-IN', { month: 'short', day: 'numeric' })} – ${new Date(activeSeason.expectedDispatchEnd).toLocaleDateString('en-IN', { month: 'short', day: 'numeric' })}`
-                : 'Per Season Schedule'}
+                ? `${new Date(activeSeason.expectedDispatchStart).toLocaleDateString(locale, { month: 'short', day: 'numeric' })} – ${new Date(activeSeason.expectedDispatchEnd).toLocaleDateString(locale, { month: 'short', day: 'numeric' })}`
+                : '—'}
             </p>
             <p className="text-[11px] text-[#17231C]/60 mt-0.5">{activeSeason?.name ?? '—'}</p>
           </div>
@@ -274,9 +278,7 @@ export function AccountDashboardPage() {
                         <td className="py-3 pr-3 font-semibold">{formatInrFromPaise(b.totalPaise)}</td>
                         <td className="py-3 pr-3">{b.paymentStatus}</td>
                         <td className="py-3 pr-3">
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 font-semibold">
-                            {b.bookingStatus}
-                          </span>
+                          <StatusBadge status={b.bookingStatus} />
                         </td>
                         <td className="py-3 text-right">
                           <Link
