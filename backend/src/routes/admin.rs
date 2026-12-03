@@ -328,3 +328,314 @@ pub async fn create_dispatch(
     tx.commit().await?;
     Ok(Json(json!({ "ok": true, "data": { "id": dispatch_id } })))
 }
+
+pub async fn list_bookings(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("booking:view")?;
+
+    let rows = sqlx::query(
+        r#"
+        SELECT b.id, b.public_reference, b.booking_source::text, b.booking_status::text,
+               b.payment_status::text, b.fulfilment_status::text, b.total_paise, b.created_at,
+               c.full_name, c.mobile, c.public_reference AS cust_ref, s.name AS season_name,
+               COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS qty
+        FROM bookings b
+        JOIN customers c ON c.id = b.customer_id
+        JOIN seasons s ON s.id = b.season_id
+        WHERE b.is_archived = false
+        ORDER BY b.created_at DESC
+        LIMIT 100
+        "#,
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.try_get::<Uuid, _>("id").ok(),
+                "publicReference": r.try_get::<String, _>("public_reference").ok(),
+                "bookingSource": r.try_get::<String, _>("booking_source").ok(),
+                "bookingStatus": r.try_get::<String, _>("booking_status").ok(),
+                "paymentStatus": r.try_get::<String, _>("payment_status").ok(),
+                "fulfilmentStatus": r.try_get::<String, _>("fulfilment_status").ok(),
+                "totalPaise": r.try_get::<i64, _>("total_paise").unwrap_or(0).to_string(),
+                "createdAt": r.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
+                "customer": {
+                    "fullName": r.try_get::<String, _>("full_name").ok(),
+                    "mobile": r.try_get::<String, _>("mobile").ok(),
+                    "publicReference": r.try_get::<String, _>("cust_ref").ok(),
+                },
+                "season": { "name": r.try_get::<String, _>("season_name").ok() },
+                "items": [{ "quantity": r.try_get::<i64, _>("qty").unwrap_or(0) }]
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "ok": true, "data": { "items": items, "total": items.len(), "page": 1, "pageSize": 100 } })))
+}
+
+pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("payment:view")?;
+
+    let rows = sqlx::query(
+        r#"
+        SELECT p.id, p.public_reference, p.payment_method::text, p.claimed_amount_paise,
+               p.verified_amount_paise, p.transaction_reference, p.payment_date, p.status::text,
+               p.is_duplicate_flagged, c.full_name, c.mobile
+        FROM payments p
+        JOIN customers c ON c.id = p.customer_id
+        ORDER BY p.created_at DESC
+        LIMIT 100
+        "#,
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.try_get::<Uuid, _>("id").ok(),
+                "publicReference": r.try_get::<String, _>("public_reference").ok(),
+                "paymentMethod": r.try_get::<String, _>("payment_method").ok(),
+                "claimedAmountPaise": r.try_get::<i64, _>("claimed_amount_paise").unwrap_or(0).to_string(),
+                "verifiedAmountPaise": r.try_get::<Option<i64>, _>("verified_amount_paise").ok().flatten().map(|v| v.to_string()),
+                "transactionReference": r.try_get::<String, _>("transaction_reference").ok(),
+                "paymentDate": r.try_get::<chrono::DateTime<chrono::Utc>, _>("payment_date").ok(),
+                "status": r.try_get::<String, _>("status").ok(),
+                "isDuplicateFlagged": r.try_get::<bool, _>("is_duplicate_flagged").unwrap_or(false),
+                "customer": {
+                    "fullName": r.try_get::<String, _>("full_name").ok(),
+                    "mobile": r.try_get::<String, _>("mobile").ok(),
+                },
+                "proofs": [],
+                "allocations": []
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "ok": true, "data": list })))
+}
+
+pub async fn list_seasons(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("settings:manage")?;
+
+    let rows = sqlx::query(
+        r#"
+        SELECT s.id, s.code, s.name, s.name_hi, s.financial_year, s.status::text,
+               s.dispatch_status::text, s.booking_opens_at, s.booking_closes_at,
+               s.final_payment_opens_at, s.final_payment_deadline,
+               s.expected_dispatch_start, s.expected_dispatch_end,
+               s.auto_open_booking, s.auto_close_booking, s.public_announcement_en,
+               (SELECT COUNT(*) FROM bookings b WHERE b.season_id = s.id)::bigint AS booking_count
+        FROM seasons s
+        ORDER BY s.booking_opens_at DESC
+        "#,
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.try_get::<Uuid, _>("id").ok(),
+                "code": r.try_get::<String, _>("code").ok(),
+                "name": r.try_get::<String, _>("name").ok(),
+                "nameHi": r.try_get::<String, _>("name_hi").ok(),
+                "financialYear": r.try_get::<String, _>("financial_year").ok(),
+                "status": r.try_get::<String, _>("status").ok(),
+                "dispatchStatus": r.try_get::<String, _>("dispatch_status").ok(),
+                "bookingOpensAt": r.try_get::<chrono::DateTime<chrono::Utc>, _>("booking_opens_at").ok(),
+                "bookingClosesAt": r.try_get::<chrono::DateTime<chrono::Utc>, _>("booking_closes_at").ok(),
+                "finalPaymentOpensAt": r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("final_payment_opens_at").ok().flatten(),
+                "finalPaymentDeadline": r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("final_payment_deadline").ok().flatten(),
+                "expectedDispatchStart": r.try_get::<chrono::DateTime<chrono::Utc>, _>("expected_dispatch_start").ok(),
+                "expectedDispatchEnd": r.try_get::<chrono::DateTime<chrono::Utc>, _>("expected_dispatch_end").ok(),
+                "autoOpenBooking": r.try_get::<bool, _>("auto_open_booking").unwrap_or(false),
+                "autoCloseBooking": r.try_get::<bool, _>("auto_close_booking").unwrap_or(false),
+                "publicAnnouncementEn": r.try_get::<Option<String>, _>("public_announcement_en").ok().flatten(),
+                "_count": { "bookings": r.try_get::<i64, _>("booking_count").unwrap_or(0) }
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "ok": true, "data": list })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeasonWindowReq {
+    pub action: String,
+}
+
+pub async fn transition_season_window(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(season_id): Path<Uuid>,
+    Json(req): Json<SeasonWindowReq>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("settings:manage")?;
+
+    let next_status = match req.action.as_str() {
+        "OPEN" | "REOPEN" => "OPEN",
+        "PAUSE" => "PAUSED",
+        "CLOSE" => "CLOSED",
+        "ARCHIVE" => "ARCHIVED",
+        _ => return Err(AppError::bad_request("INVALID_ACTION", "Unsupported season action.")),
+    };
+
+    sqlx::query(r#"UPDATE seasons SET status = $1::"SeasonStatus", updated_at = NOW() WHERE id = $2"#)
+        .bind(next_status)
+        .bind(season_id)
+        .execute(&state.pool)
+        .await?;
+
+    Ok(Json(json!({ "ok": true, "data": { "status": next_status } })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeasonDispatchReq {
+    pub dispatch_status: String,
+}
+
+pub async fn transition_season_dispatch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(season_id): Path<Uuid>,
+    Json(req): Json<SeasonDispatchReq>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("settings:manage")?;
+
+    let next = match req.dispatch_status.as_str() {
+        "NOT_STARTED" | "PREPARATION" | "OPEN" | "PAUSED" | "COMPLETED" => req.dispatch_status.as_str(),
+        _ => return Err(AppError::bad_request("INVALID_STATUS", "Invalid dispatch status.")),
+    };
+
+    sqlx::query(r#"UPDATE seasons SET dispatch_status = $1::"DispatchOperationalStatus", updated_at = NOW() WHERE id = $2"#)
+        .bind(next)
+        .bind(season_id)
+        .execute(&state.pool)
+        .await?;
+
+    Ok(Json(json!({ "ok": true, "data": { "dispatchStatus": next } })))
+}
+
+pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("inventory:view")?;
+
+    let rows = sqlx::query(
+        r#"
+        SELECT ib.id, ib.physical_qty, ib.quality_approved_qty, ib.reserved_qty,
+               ib.allocated_qty, ib.dispatched_qty, ib.safety_buffer_qty,
+               pv.name AS variety_name, pv.variety_code, s.name AS season_name, nl.name AS nursery_name
+        FROM inventory_balances ib
+        JOIN plant_varieties pv ON pv.id = ib.plant_variety_id
+        JOIN seasons s ON s.id = ib.season_id
+        JOIN nursery_locations nl ON nl.id = ib.nursery_location_id
+        ORDER BY pv.name ASC
+        "#,
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.try_get::<Uuid, _>("id").ok(),
+                "physicalQty": r.try_get::<i32, _>("physical_qty").unwrap_or(0),
+                "qualityApprovedQty": r.try_get::<i32, _>("quality_approved_qty").unwrap_or(0),
+                "reservedQty": r.try_get::<i32, _>("reserved_qty").unwrap_or(0),
+                "allocatedQty": r.try_get::<i32, _>("allocated_qty").unwrap_or(0),
+                "dispatchedQty": r.try_get::<i32, _>("dispatched_qty").unwrap_or(0),
+                "safetyBufferQty": r.try_get::<i32, _>("safety_buffer_qty").unwrap_or(0),
+                "plantVariety": {
+                    "name": r.try_get::<String, _>("variety_name").ok(),
+                    "varietyCode": r.try_get::<String, _>("variety_code").ok(),
+                },
+                "season": { "name": r.try_get::<String, _>("season_name").ok() },
+                "nurseryLocation": { "name": r.try_get::<String, _>("nursery_name").ok() },
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "ok": true, "data": list })))
+}
+
+pub async fn list_customers(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("customer:view")?;
+
+    let rows = sqlx::query(
+        r#"
+        SELECT c.id, c.public_reference, c.full_name, c.mobile, c.category::text,
+               (SELECT COUNT(*) FROM bookings b WHERE b.customer_id = c.id)::bigint AS booking_count
+        FROM customers c
+        WHERE c.is_archived = false
+        ORDER BY c.created_at DESC
+        LIMIT 100
+        "#,
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.try_get::<Uuid, _>("id").ok(),
+                "publicReference": r.try_get::<String, _>("public_reference").ok(),
+                "fullName": r.try_get::<String, _>("full_name").ok(),
+                "mobile": r.try_get::<String, _>("mobile").ok(),
+                "category": r.try_get::<String, _>("category").ok(),
+                "_count": { "bookings": r.try_get::<i64, _>("booking_count").unwrap_or(0) }
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "ok": true, "data": list })))
+}
+
+pub async fn list_refunds(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("refund:view")?;
+    Ok(Json(json!({ "ok": true, "data": [] })))
+}
+
+pub async fn analytics_varieties(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("analytics:view")?;
+
+    let rows = sqlx::query(
+        r#"
+        SELECT bi.variety_name_snapshot AS variety, COALESCE(SUM(bi.quantity), 0)::bigint AS total_plants
+        FROM booking_items bi
+        JOIN bookings b ON b.id = bi.booking_id
+        WHERE b.booking_status NOT IN ('CANCELLED', 'EXPIRED')
+        GROUP BY bi.variety_name_snapshot
+        "#,
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "variety": r.try_get::<String, _>("variety").ok(),
+                "totalPlants": r.try_get::<i64, _>("total_plants").unwrap_or(0),
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "ok": true, "data": list })))
+}

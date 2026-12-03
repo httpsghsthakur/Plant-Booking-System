@@ -143,7 +143,16 @@ async fn main() {
         .route("/payments/:id/proofs/:proofId/url", get(routes::bookings::get_proof_url))
         .route("/files/download", get(routes::bookings::download_signed_file))
         .route("/admin/dashboard", get(routes::admin::dashboard))
+        .route("/admin/bookings", get(routes::admin::list_bookings))
+        .route("/admin/payments", get(routes::admin::list_payments))
         .route("/admin/payments/:id/verify", post(routes::admin::verify_payment))
+        .route("/admin/seasons", get(routes::admin::list_seasons))
+        .route("/admin/seasons/:id/booking-window", post(routes::admin::transition_season_window))
+        .route("/admin/seasons/:id/dispatch-status", post(routes::admin::transition_season_dispatch))
+        .route("/admin/inventory", get(routes::admin::list_inventory))
+        .route("/admin/customers", get(routes::admin::list_customers))
+        .route("/admin/refunds", get(routes::admin::list_refunds))
+        .route("/admin/analytics/varieties", get(routes::admin::analytics_varieties))
         .route("/admin/dispatch", post(routes::admin::create_dispatch))
         .layer(middleware::from_fn_with_state(state.clone(), csrf_origin_guard));
 
