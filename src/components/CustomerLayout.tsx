@@ -39,7 +39,7 @@ export function CustomerLayout() {
             <div className="leading-tight">
               <span className="block font-bold text-sm sm:text-base tracking-tight">{t('brand')}</span>
               <span className="hidden sm:block text-[11px] text-[#D7B77B]/90 font-medium">
-                Kishtwar, J&amp;K • Grafted Walnut Nursery
+                {t('brandSub')}
               </span>
             </div>
           </Link>
@@ -126,20 +126,20 @@ export function CustomerLayout() {
             </div>
             <p className="text-white/65 max-w-md leading-relaxed">{t('tagline')}</p>
             <p className="text-xs text-white/50 pt-2">
-              10% Verified Advance Confirms Booking • 100% Verified Payment Required Before Dispatch
+              {t('footer.rulesLine')}
             </p>
           </div>
           <div className="space-y-2">
-            <p className="font-semibold text-white">Platform</p>
+            <p className="font-semibold text-white">{t('footer.platform')}</p>
             <Link to="/plants" className="block text-white/70 hover:text-white">{t('nav.plants')}</Link>
             <Link to="/booking/checkout" className="block text-white/70 hover:text-white">{t('nav.bookNow')}</Link>
             <Link to="/policies" className="block text-white/70 hover:text-white">{t('nav.policies')}</Link>
           </div>
           <div className="space-y-2">
             <p className="font-semibold text-white">{t('nav.contact')}</p>
-            <p className="text-white/70">Kishtwar, Jammu &amp; Kashmir 182204, India</p>
+            <p className="text-white/70">{t('footer.address')}</p>
             <Link to="/contact" className="inline-block text-[#D7B77B] font-medium hover:underline">
-              Contact &amp; Nursery Details →
+              {t('footer.contactLink')}
             </Link>
           </div>
         </div>
@@ -149,23 +149,23 @@ export function CustomerLayout() {
       <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0F3822] text-white border-t border-white/15 grid grid-cols-5 text-[10px] py-2 z-40">
         <Link to={brandHref} className="flex flex-col items-center gap-0.5 text-white/85">
           <Home className="w-4 h-4" />
-          <span>{user ? 'Dashboard' : 'Home'}</span>
+          <span>{user ? t('nav.dashboard') : t('nav.home')}</span>
         </Link>
         <Link to="/plants" className="flex flex-col items-center gap-0.5 text-white/85">
           <Sprout className="w-4 h-4" />
-          <span>Plants</span>
+          <span>{t('nav.plantsShort')}</span>
         </Link>
         <Link to="/booking/checkout" className="flex flex-col items-center gap-0.5 text-white/85">
           <Leaf className="w-4 h-4" />
-          <span>Book</span>
+          <span>{t('nav.bookShort')}</span>
         </Link>
         <Link to={user ? '/account' : '/login'} className="flex flex-col items-center gap-0.5 text-[#D7B77B] font-semibold">
           <FileText className="w-4 h-4" />
-          <span>{user ? 'Bookings' : 'Login'}</span>
+          <span>{user ? t('nav.bookingsShort') : t('nav.login')}</span>
         </Link>
         <Link to="/policies" className="flex flex-col items-center gap-0.5 text-white/85">
           <CreditCard className="w-4 h-4" />
-          <span>Policies</span>
+          <span>{t('nav.policies')}</span>
         </Link>
       </nav>
     </div>

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Link, Navigate, Outlet, useLocation } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import {
   BarChart3,
   Boxes,
@@ -36,13 +37,29 @@ const ADMIN_LINKS = [
 
 export function AdminLayout() {
   const { user, loading } = useAuth();
+  const { t } = useTranslation();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
-  if (loading) return <div className="p-8 text-sm">Loading session...</div>;
+  if (loading) return <div className="p-8 text-sm">Loading...</div>;
   if (!user || !user.isStaff) {
     return <Navigate to="/login" replace />;
   }
+
+  const adminLinks = [
+    { to: '/admin', label: t('admin.dashboard'), icon: LayoutDashboard },
+    { to: '/admin/seasons', label: t('admin.seasons'), icon: CalendarRange },
+    { to: '/admin/bookings', label: t('admin.bookings'), icon: ClipboardList },
+    { to: '/admin/payments/verification', label: t('admin.payments'), icon: CheckSquare },
+    { to: '/admin/inventory', label: t('admin.inventory'), icon: Boxes },
+    { to: '/admin/dispatch', label: t('admin.dispatch'), icon: Truck },
+    { to: '/admin/refunds', label: t('admin.refunds'), icon: RotateCcw },
+    { to: '/admin/customers', label: t('admin.customers'), icon: Users },
+    { to: '/admin/analytics', label: t('admin.analytics'), icon: BarChart3 },
+    { to: '/admin/imports', label: t('admin.imports'), icon: FileSpreadsheet },
+    { to: '/admin/audit-logs', label: t('admin.auditLogs'), icon: ShieldAlert },
+    { to: '/admin/settings', label: t('admin.settings'), icon: Settings },
+  ];
 
   return (
     <div className="min-h-screen flex bg-[#F5F7F5] text-[#17231C] pb-20 md:pb-0">
@@ -59,8 +76,8 @@ export function AdminLayout() {
                 <Leaf className="w-4 h-4" />
               </span>
               <div className="leading-tight">
-                <span className="block font-bold text-xs text-white">Kishtwar Gold Nuts</span>
-                <span className="block text-[10px] text-[#C5A46B]">Admin Portal</span>
+                <span className="block font-bold text-xs text-white">{t('brand')}</span>
+                <span className="block text-[10px] text-[#C5A46B]">{t('admin.portal')}</span>
               </div>
             </div>
           )}
@@ -75,7 +92,7 @@ export function AdminLayout() {
         </div>
 
         <nav className="flex-1 py-4 space-y-1 px-2">
-          {ADMIN_LINKS.map((item) => {
+          {adminLinks.map((item) => {
             const Icon = item.icon;
             const active = location.pathname === item.to;
             return (
