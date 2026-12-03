@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { BookingSource, CustomerCategory, DeliveryPreference } from '@prisma/client';
+import { BookingSource, CustomerCategory, DeliveryPreference, DispatchOperationalStatus } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
 import { AppError, serializeBigInt } from '../../lib/errors.js';
@@ -28,7 +28,6 @@ import {
   transitionSeasonBookingWindow,
   transitionSeasonDispatchStatus,
 } from '../../modules/seasons/season.service.js';
-import { DispatchOperationalStatus } from '@prisma/client';
 
 export const adminRouter = Router();
 
