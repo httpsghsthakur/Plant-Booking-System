@@ -32,7 +32,11 @@ npm run worker:dev
 - `GET /api/v1/health` — Liveness check.
 - `GET /api/v1/ready` — Readiness check (verifies PostgreSQL connectivity).
 
-## 4. Safe Migration & Rollback Strategy
-- Always run `npx prisma migrate deploy` before shifting traffic to a new release.
-- Prefer additive, backward-compatible migrations.
-- Rollbacks revert the application container tag while preserving database state; destructive down-migrations are never run automatically in production.
+## 5. Render.com Deployment (Frontend + Rust Backend + PostgreSQL)
+The repository includes a [render.yaml](./render.yaml) Blueprint and [backend/Dockerfile](./backend/Dockerfile):
+1. Connect `https://github.com/httpsghsthakur/Plant-Booking-System` in Render → **New Blueprint Instance**.
+2. Render provisions:
+   - `kgnuts-db` (Managed PostgreSQL)
+   - `kgnuts-api` (Rust/Axum Docker web service, health check `/api/v1/health`)
+   - `kgnuts-web` (React/Vite static site with `/api/*` rewrite to `kgnuts-api`)
+3. Run database migrations once against `kgnuts-db` (`npx prisma migrate deploy`) using the external `DATABASE_URL`.
