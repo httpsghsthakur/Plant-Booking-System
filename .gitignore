@@ -8,3 +8,16 @@ playwright-report/
 test-results/
 *.log
 .DS_Store
+
+# Secondary docs (keep only main README.md in git)
+AGENTS.md
+API_DOCUMENTATION.md
+ARCHITECTURE.md
+BACKUP_AND_RECOVERY.md
+BUSINESS_RULES.md
+DATABASE_SCHEMA.md
+DEPLOYMENT.md
+IMPLEMENTATION_PLAN.md
+IMPLEMENTATION_STATUS.md
+SECURITY.md
+TESTING.md
