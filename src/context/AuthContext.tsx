@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiFetch } from '../lib/api';
+import { supabaseSignOut } from '../lib/supabase';
 
 export interface SessionUser {
   userId: string;
@@ -42,7 +43,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
-    await apiFetch('/auth/logout', { method: 'POST' });
+    await supabaseSignOut();
+    await apiFetch('/auth/logout', { method: 'POST' }).catch(() => {});
     setUser(null);
   }, []);
 

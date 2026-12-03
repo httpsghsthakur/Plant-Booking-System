@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Lock, ShieldCheck, Sprout } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
+import { supabaseRecoverPassword, supabaseSignIn, supabaseSignUp } from '../../lib/supabase';
 import { useAuth } from '../../context/AuthContext';
 
 export function LoginPage() {
@@ -20,13 +21,11 @@ export function LoginPage() {
     setError('');
     setSubmitting(true);
     try {
-      const res = await apiFetch<{ user: { isStaff: boolean } }>('/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email, password, ...(needsMfa ? { totpCode } : {}) }),
-      });
+      await supabaseSignIn(email, password);
       await refreshSession();
+      const sessionData = await apiFetch<{ user: { isStaff: boolean } | null }>('/auth/session');
       const redirect = searchParams.get('redirect');
-      navigate(res.user.isStaff ? '/admin' : redirect || '/account');
+      navigate(sessionData.user?.isStaff ? '/admin' : redirect || '/account');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Login failed';
       if (msg.includes('MFA')) setNeedsMfa(true);
@@ -115,24 +114,25 @@ export function LoginPage() {
 
 export function RegisterPage() {
   const navigate = useNavigate();
+  const { refreshSession } = useAuth();
   const [form, setForm] = useState({ fullName: '', email: '', mobile: '', password: '' });
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [devToken, setDevToken] = useState<string | null>(null);
+  const [confirmMessage, setConfirmMessage] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setSubmitting(true);
     try {
-      const res = await apiFetch<{ devVerificationToken?: string }>('/auth/register', {
-        method: 'POST',
-        body: JSON.stringify(form),
-      });
-      if (res.devVerificationToken) {
-        setDevToken(res.devVerificationToken);
+      const res = await supabaseSignUp(form);
+      if (res.hasSession) {
+        await refreshSession();
+        navigate('/account');
       } else {
-        navigate('/login');
+        setConfirmMessage(
+          `Account created for ${res.email}! Please check your email inbox to confirm your Supabase account, then sign in.`
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
@@ -160,16 +160,16 @@ export function RegisterPage() {
           </div>
         )}
 
-        {devToken ? (
+        {confirmMessage ? (
           <div className="p-5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm space-y-3 text-center">
             <ShieldCheck className="w-7 h-7 mx-auto text-emerald-700" />
             <p className="font-bold">Account Created!</p>
-            <p className="text-xs">Confirm your email address to activate your account:</p>
+            <p className="text-xs">{confirmMessage}</p>
             <Link
-              to={`/verify-email?token=${devToken}`}
+              to="/login"
               className="inline-block px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold"
             >
-              Verify Email Now
+              Go to Sign In →
             </Link>
           </div>
         ) : (
@@ -295,7 +295,7 @@ export function ForgotPasswordPage() {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiFetch('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) });
+    await supabaseRecoverPassword(email);
     setDone(true);
   };
 

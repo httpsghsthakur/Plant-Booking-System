@@ -10,6 +10,8 @@ pub struct AppConfig {
     pub session_cookie_name: String,
     pub session_ttl_hours: i64,
     pub max_proof_upload_bytes: usize,
+    pub supabase_url: String,
+    pub supabase_anon_key: String,
 }
 
 impl AppConfig {
@@ -38,6 +40,11 @@ impl AppConfig {
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(10 * 1024 * 1024);
+        let supabase_url = env::var("SUPABASE_URL")
+            .unwrap_or_else(|_| "https://zpeuogcnxyzpbctsnbff.supabase.co".to_string());
+        let supabase_anon_key = env::var("SUPABASE_ANON_KEY").unwrap_or_else(|_| {
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpwZXVvZ2NueHl6cGJjdHNuYmZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzMTk3NTAsImV4cCI6MjExMTg5NTc1MH0.SiAMVCsiUSDBFMYw_rRBoS34OuP7KR9Qm8yd7oigK54".to_string()
+        });
 
         Ok(Self {
             node_env,
@@ -48,6 +55,8 @@ impl AppConfig {
             session_cookie_name,
             session_ttl_hours,
             max_proof_upload_bytes,
+            supabase_url,
+            supabase_anon_key,
         })
     }
 }

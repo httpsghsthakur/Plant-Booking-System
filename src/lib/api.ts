@@ -1,3 +1,5 @@
+import { getSupabaseAccessToken } from './supabase';
+
 export interface ApiResponse<T> {
   ok: boolean;
   requestId?: string;
@@ -12,11 +14,13 @@ export interface ApiResponse<T> {
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '';
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getSupabaseAccessToken();
   const res = await fetch(`${API_BASE}/api/v1${path}`, {
     ...init,
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers ?? {}),
     },
   });

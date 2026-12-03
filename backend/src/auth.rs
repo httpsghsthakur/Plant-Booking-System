@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::crypto::sha256_hex;
+use crate::crypto::{generate_public_ref, sha256_hex};
 use crate::error::AppError;
 
 #[derive(Clone, Debug)]
@@ -74,6 +74,16 @@ pub async fn resolve_session_from_headers(
     headers: &HeaderMap,
     cookie_name: &str,
 ) -> Result<Option<AuthContext>, AppError> {
+    if let Some(bearer) = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+    {
+        if let Some(ctx) = resolve_supabase_bearer(pool, bearer.trim()).await? {
+            return Ok(Some(ctx));
+        }
+    }
+
     let Some(raw_token) = extract_cookie(headers, cookie_name) else {
         return Ok(None);
     };
@@ -161,6 +171,160 @@ pub async fn resolve_session_from_headers(
         customer_id,
         mfa_verified: r.try_get("mfa_verified")?,
         preferred_lang: r.try_get("preferred_lang")?,
+    }))
+}
+
+async fn resolve_supabase_bearer(pool: &PgPool, token: &str) -> Result<Option<AuthContext>, AppError> {
+    if token.is_empty() {
+        return Ok(None);
+    }
+    let supabase_url = std::env::var("SUPABASE_URL")
+        .unwrap_or_else(|_| "https://zpeuogcnxyzpbctsnbff.supabase.co".to_string());
+    let supabase_anon_key = std::env::var("SUPABASE_ANON_KEY").unwrap_or_else(|_| {
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpwZXVvZ2NueHl6cGJjdHNuYmZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzMTk3NTAsImV4cCI6MjExMTg5NTc1MH0.SiAMVCsiUSDBFMYw_rRBoS34OuP7KR9Qm8yd7oigK54".to_string()
+    });
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!("{}/auth/v1/user", supabase_url.trim_end_matches('/')))
+        .header("apikey", &supabase_anon_key)
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .map_err(|_| AppError::internal("Failed to reach Supabase Auth."))?;
+
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|_| AppError::unauthorized("Invalid Supabase user response."))?;
+
+    let email = body["email"].as_str().unwrap_or("").trim().to_lowercase();
+    let supa_id_str = body["id"].as_str().unwrap_or("");
+    let Ok(supa_uid) = Uuid::parse_str(supa_id_str) else {
+        return Ok(None);
+    };
+    if email.is_empty() {
+        return Ok(None);
+    }
+
+    let meta_name = body["user_metadata"]["full_name"]
+        .as_str()
+        .unwrap_or_else(|| email.split('@').next().unwrap_or("Customer"));
+    let meta_mobile = body["user_metadata"]["mobile"].as_str().unwrap_or("0000000000");
+
+    // Ensure local shadow user & customer link exist for relational FKs & RBAC
+    let existing = sqlx::query("SELECT id, full_name, is_staff, is_active, preferred_lang FROM users WHERE email = $1")
+        .bind(&email)
+        .fetch_optional(pool)
+        .await?;
+
+    let (user_id, full_name, is_staff, is_active, preferred_lang) = if let Some(r) = existing {
+        (
+            r.try_get::<Uuid, _>("id")?,
+            r.try_get::<String, _>("full_name")?,
+            r.try_get::<bool, _>("is_staff")?,
+            r.try_get::<bool, _>("is_active")?,
+            r.try_get::<String, _>("preferred_lang")?,
+        )
+    } else {
+        let mut tx = pool.begin().await?;
+        sqlx::query(
+            r#"
+            INSERT INTO users (id, email, password_hash, full_name, mobile, email_verified_at, is_staff, is_active, preferred_lang, created_at, updated_at)
+            VALUES ($1, $2, 'SUPABASE_AUTH', $3, $4, NOW(), false, true, 'en', NOW(), NOW())
+            ON CONFLICT (email) DO NOTHING
+            "#,
+        )
+        .bind(supa_uid)
+        .bind(&email)
+        .bind(meta_name)
+        .bind(meta_mobile)
+        .execute(&mut *tx)
+        .await?;
+
+        let cid = Uuid::new_v4();
+        sqlx::query(
+            r#"
+            INSERT INTO customers (id, public_reference, full_name, email, mobile, category, registration_source, is_archived, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, $5, 'INDIVIDUAL_FARMER'::"CustomerCategory", 'SUPABASE_AUTH', false, NOW(), NOW())
+            "#,
+        )
+        .bind(cid)
+        .bind(generate_public_ref("KGN-CUST"))
+        .bind(meta_name)
+        .bind(&email)
+        .bind(meta_mobile)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO customer_account_links (id, customer_id, user_id, verified_at, linked_by) VALUES ($1, $2, $3, NOW(), 'SUPABASE_AUTH') ON CONFLICT DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(cid)
+        .bind(supa_uid)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        (supa_uid, meta_name.to_string(), false, true, "en".to_string())
+    };
+
+    if !is_active {
+        return Ok(None);
+    }
+
+    let role_rows = sqlx::query(
+        r#"
+        SELECT r.code AS role_code, p.code AS perm_code
+        FROM user_roles ur
+        JOIN roles r ON r.id = ur.role_id
+        LEFT JOIN role_permissions rp ON rp.role_id = r.id
+        LEFT JOIN permissions p ON p.id = rp.permission_id
+        WHERE ur.user_id = $1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut roles = Vec::new();
+    let mut permissions = HashSet::new();
+    for rr in role_rows {
+        let rc: String = rr.try_get("role_code")?;
+        if !roles.contains(&rc) {
+            roles.push(rc);
+        }
+        if let Ok(Some(pc)) = rr.try_get::<Option<String>, _>("perm_code") {
+            permissions.insert(pc);
+        }
+    }
+
+    let cust_row = sqlx::query(
+        "SELECT customer_id FROM customer_account_links WHERE user_id = $1 ORDER BY verified_at DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    let customer_id: Option<Uuid> = match cust_row {
+        Some(cr) => Some(cr.try_get("customer_id")?),
+        None => None,
+    };
+
+    Ok(Some(AuthContext {
+        user_id,
+        email,
+        full_name,
+        is_staff,
+        roles,
+        permissions,
+        customer_id,
+        mfa_verified: true,
+        preferred_lang,
     }))
 }
 

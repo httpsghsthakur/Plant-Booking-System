@@ -115,6 +115,11 @@ async fn main() {
     let cors = CorsLayer::new()
         .allow_origin(origin_header)
         .allow_credentials(true)
+        .allow_headers([
+            axum::http::header::CONTENT_TYPE,
+            axum::http::header::AUTHORIZATION,
+            axum::http::HeaderName::from_static("idempotency-key"),
+        ])
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE]);
 
     let api_v1 = Router::new()
