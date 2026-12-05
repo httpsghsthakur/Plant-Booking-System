@@ -150,14 +150,17 @@ bookingsRouter.get('/bookings/:id/timeline', requireAuth, async (req, res, next)
 
 bookingsRouter.get('/bookings/:id/payment-summary', requireAuth, async (req, res, next) => {
   try {
+    const bookingId = req.params.id;
+    if (!bookingId) throw new AppError(400, 'INVALID_BOOKING_ID', 'Booking ID is required.');
+
     const booking = await prisma.booking.findUnique({
-      where: { id: req.params.id },
+      where: { id: bookingId },
       select: { customerId: true },
     });
     if (!booking) throw new AppError(404, 'BOOKING_NOT_FOUND', 'Booking not found.');
     requireCustomerOwner(req.auth, booking.customerId);
 
-    const summary = await getBookingPaymentSummary(req.params.id);
+    const summary = await getBookingPaymentSummary(bookingId);
     res.json({ ok: true, requestId: req.requestId, data: serializeBigInt(summary) });
   } catch (err) {
     next(err);
@@ -166,12 +169,15 @@ bookingsRouter.get('/bookings/:id/payment-summary', requireAuth, async (req, res
 
 bookingsRouter.post('/bookings/:id/cancellation-request', requireAuth, async (req, res, next) => {
   try {
+    const bookingId = req.params.id;
+    if (!bookingId) throw new AppError(400, 'INVALID_BOOKING_ID', 'Booking ID is required.');
+
     if (!req.auth?.customerId) {
       throw new AppError(403, 'FORBIDDEN', 'Customer account required.');
     }
     const { reason } = z.object({ reason: z.string().min(5).max(500) }).parse(req.body);
     const refundReq = await submitCancellationRequest({
-      bookingId: req.params.id,
+      bookingId,
       customerId: req.auth.customerId,
       reason,
       actorId: req.auth.userId,
@@ -184,6 +190,9 @@ bookingsRouter.post('/bookings/:id/cancellation-request', requireAuth, async (re
 
 bookingsRouter.post('/bookings/:id/payments', requireAuth, async (req, res, next) => {
   try {
+    const bookingId = req.params.id;
+    if (!bookingId) throw new AppError(400, 'INVALID_BOOKING_ID', 'Booking ID is required.');
+
     if (!req.auth?.customerId) {
       throw new AppError(403, 'FORBIDDEN', 'Customer account required.');
     }
@@ -197,7 +206,7 @@ bookingsRouter.post('/bookings/:id/payments', requireAuth, async (req, res, next
       .parse(req.body);
 
     const payment = await submitPaymentClaim({
-      bookingId: req.params.id,
+      bookingId,
       customerId: req.auth.customerId,
       paymentMethod: body.paymentMethod,
       claimedAmountPaise: BigInt(body.claimedAmountPaise),
