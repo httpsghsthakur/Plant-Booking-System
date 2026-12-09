@@ -55,6 +55,16 @@ export function ContactPage() {
   const [company, setCompany] = useState<{
     profile: { legalName: string; email: string; phone: string; address: string } | null;
   } | null>(null);
+  const [form, setForm] = useState({
+    fullName: '',
+    mobile: '',
+    email: '',
+    subject: 'Plant Pre-Booking & Variety Inquiry',
+    message: '',
+  });
+  const [submitting, setSubmitting] = useState(false);
+  const [submittedRef, setSubmittedRef] = useState<string | null>(null);
+  const [err, setErr] = useState('');
 
   useEffect(() => {
     apiFetch<typeof company>('/company').then(setCompany);
@@ -65,11 +75,39 @@ export function ContactPage() {
   const hasRealEmail = Boolean(rawEmail) && !rawEmail.toLowerCase().includes('admin settings');
   const hasRealPhone = Boolean(rawPhone) && !rawPhone.toLowerCase().includes('admin settings');
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setErr('');
+    setSubmittedRef(null);
+    try {
+      const res = await apiFetch<{ publicReference: string }>('/contact', {
+        method: 'POST',
+        body: JSON.stringify(form),
+      });
+      setSubmittedRef(res.publicReference);
+      setForm({
+        fullName: '',
+        mobile: '',
+        email: '',
+        subject: 'Plant Pre-Booking & Variety Inquiry',
+        message: '',
+      });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not send inquiry. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
-    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10">
-      <div className="kgn-card rounded-2xl p-6 sm:p-8 space-y-4">
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="lg:col-span-5 kgn-card rounded-2xl p-6 sm:p-8 space-y-4">
         <h1 className="font-display text-2xl font-bold text-[#123B26]">Contact Kishtwar Gold Nuts LLP</h1>
-        <div className="space-y-2 text-sm text-[#17231C]/85">
+        <p className="text-xs text-[#17231C]/70 leading-relaxed">
+          Reach out for walnut plant availability, bulk orchard orders, rootstock guidance, or existing booking support.
+        </p>
+        <div className="space-y-3 text-sm text-[#17231C]/85 pt-2 border-t border-[#E5E0D3]">
           <p>
             <strong>Entity:</strong> {company?.profile?.legalName ?? 'Kishtwar Gold Nuts LLP'}
           </p>
@@ -85,7 +123,7 @@ export function ContactPage() {
               </a>
             ) : (
               <span className="text-[#17231C]/65">
-                Official email support is being updated — please check your Booking Portal for order inquiries.
+                Official email support is being updated — use the inquiry form or your Booking Portal.
               </span>
             )}
           </p>
@@ -97,11 +135,123 @@ export function ContactPage() {
               </a>
             ) : (
               <span className="text-[#17231C]/65">
-                Official phone support is being updated — please check your Booking Portal for order inquiries.
+                Official phone support is being updated — use the inquiry form or your Booking Portal.
               </span>
             )}
           </p>
         </div>
+      </div>
+
+      <div className="lg:col-span-7 kgn-card rounded-2xl p-6 sm:p-8 space-y-4">
+        <div>
+          <h2 className="font-display text-xl font-bold text-[#123B26]">Send an Inquiry</h2>
+          <p className="text-xs text-[#17231C]/70 mt-0.5">
+            Our nursery team in Kishtwar will review your message and respond on your phone or email.
+          </p>
+        </div>
+
+        {submittedRef && (
+          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold">
+            Inquiry received! Reference: <span className="font-mono font-bold">{submittedRef}</span>
+          </div>
+        )}
+        {err && (
+          <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
+            {err}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="contact-name" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                Full Name
+              </label>
+              <input
+                id="contact-name"
+                type="text"
+                autoComplete="name"
+                required
+                value={form.fullName}
+                onChange={(e) => setForm((f) => ({ ...f, fullName: e.target.value }))}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+              />
+            </div>
+            <div>
+              <label htmlFor="contact-mobile" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                Mobile Number
+              </label>
+              <input
+                id="contact-mobile"
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                required
+                value={form.mobile}
+                onChange={(e) => setForm((f) => ({ ...f, mobile: e.target.value }))}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="contact-email" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                Email (Optional)
+              </label>
+              <input
+                id="contact-email"
+                type="email"
+                autoComplete="email"
+                value={form.email}
+                onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+              />
+            </div>
+            <div>
+              <label htmlFor="contact-subject" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                Topic
+              </label>
+              <select
+                id="contact-subject"
+                value={form.subject}
+                onChange={(e) => setForm((f) => ({ ...f, subject: e.target.value }))}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+              >
+                <option value="Plant Pre-Booking & Variety Inquiry">Plant Pre-Booking &amp; Variety Inquiry</option>
+                <option value="Bulk / Commercial Orchard Order">Bulk / Commercial Orchard Order</option>
+                <option value="Payment Verification Support">Payment Verification Support</option>
+                <option value="Dispatch / Self-Pickup Question">Dispatch / Self-Pickup Question</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="contact-message" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+              Message
+            </label>
+            <textarea
+              id="contact-message"
+              required
+              rows={4}
+              placeholder="Write your question, preferred variety, quantity, or booking reference..."
+              value={form.message}
+              onChange={(e) => setForm((f) => ({ ...f, message: e.target.value }))}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+            />
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={submitting}
+              className="px-6 py-2.5 rounded-xl bg-[#123B26] text-white text-xs sm:text-sm font-bold hover:bg-[#0B2618] disabled:opacity-60 transition-colors"
+            >
+              {submitting ? 'Sending...' : 'Send Inquiry'}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );

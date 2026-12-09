@@ -359,3 +359,63 @@ pub async fn unsubscribe_availability_alert(
         .await?;
     Ok(Json(json!({ "ok": true, "data": { "unsubscribed": true } })))
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactInquiryReq {
+    pub full_name: String,
+    pub mobile: String,
+    pub email: Option<String>,
+    pub subject: Option<String>,
+    pub message: String,
+}
+
+pub async fn submit_contact_inquiry(
+    State(state): State<AppState>,
+    Json(req): Json<ContactInquiryReq>,
+) -> Result<Json<Value>, AppError> {
+    let full_name = req.full_name.trim();
+    let mobile = req.mobile.trim();
+    let message = req.message.trim();
+    if full_name.is_empty() || mobile.is_empty() || message.is_empty() {
+        return Err(AppError::bad_request(
+            "MISSING_FIELDS",
+            "Name, mobile number, and message are required.",
+        ));
+    }
+
+    let id = uuid::Uuid::new_v4();
+    let suffix = id.to_string().split('-').next().unwrap_or("INQ").to_uppercase();
+    let public_ref = format!("KGN-INQ-{suffix}");
+    let subject = req
+        .subject
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("General Nursery Inquiry");
+
+    sqlx::query(
+        r#"
+        INSERT INTO contact_inquiries (id, public_reference, full_name, mobile, email, subject, message, status, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 'NEW', NOW())
+        "#,
+    )
+    .bind(id)
+    .bind(&public_ref)
+    .bind(full_name)
+    .bind(mobile)
+    .bind(req.email.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(subject)
+    .bind(message)
+    .execute(&state.pool)
+    .await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "id": id,
+            "publicReference": public_ref,
+            "status": "NEW"
+        }
+    })))
+}

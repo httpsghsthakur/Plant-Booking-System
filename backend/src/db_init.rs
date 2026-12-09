@@ -471,6 +471,17 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             UNIQUE (email, plant_variety_id)
         );"#,
+        r#"CREATE TABLE IF NOT EXISTS contact_inquiries (
+            id UUID PRIMARY KEY,
+            public_reference TEXT UNIQUE NOT NULL,
+            full_name TEXT NOT NULL,
+            mobile TEXT NOT NULL,
+            email TEXT,
+            subject TEXT NOT NULL,
+            message TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'NEW',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );"#,
     ];
 
     for sql in statements {
@@ -486,7 +497,7 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         "bookings", "booking_items", "booking_status_events", "inventory_reservations",
         "payments", "payment_proofs", "payment_allocations", "financial_ledger_entries",
         "refund_requests", "dispatches", "company_profiles", "payment_accounts", "audit_logs", "translation_cache", "notifications",
-        "import_jobs", "historical_records", "availability_alerts",
+        "import_jobs", "historical_records", "availability_alerts", "contact_inquiries",
         r#"ALTER TABLE customers
             ADD COLUMN IF NOT EXISTS address_line TEXT,
             ADD COLUMN IF NOT EXISTS village TEXT,
@@ -528,6 +539,17 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             UNIQUE (email, plant_variety_id)
+        );"#,
+        r#"CREATE TABLE IF NOT EXISTS contact_inquiries (
+            id UUID PRIMARY KEY,
+            public_reference TEXT UNIQUE NOT NULL,
+            full_name TEXT NOT NULL,
+            mobile TEXT NOT NULL,
+            email TEXT,
+            subject TEXT NOT NULL,
+            message TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'NEW',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );"#,
     ];
     for tbl in rls_tables {

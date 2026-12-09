@@ -142,6 +142,7 @@ async fn main() {
         .route("/verify-document/:token", get(routes::catalogue::verify_document))
         .route("/alerts/subscribe", post(routes::catalogue::subscribe_availability_alert))
         .route("/alerts/unsubscribe", post(routes::catalogue::unsubscribe_availability_alert))
+        .route("/contact", post(routes::catalogue::submit_contact_inquiry))
         .route("/i18n/languages", get(routes::translation::list_languages))
         .route("/i18n/dictionary/:lang", get(routes::translation::get_dictionary))
         .route("/translate", post(routes::translation::translate_texts))
