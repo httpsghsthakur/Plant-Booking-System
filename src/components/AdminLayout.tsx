@@ -15,6 +15,7 @@ import {
   Leaf,
   LogOut,
   Menu,
+  MessageSquare,
   RotateCcw,
   Settings,
   ShieldAlert,
@@ -60,6 +61,7 @@ export function AdminLayout() {
       title: 'Customers & Comms',
       items: [
         { to: '/admin/customers', label: t('admin.customers'), icon: Users },
+        { to: '/admin/inquiries', label: 'Contact Inquiries', icon: MessageSquare },
         { to: '/admin/notifications', label: 'Notifications', icon: Bell },
         { to: '/admin/analytics', label: t('admin.analytics'), icon: BarChart3 },
       ],

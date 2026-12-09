@@ -65,6 +65,9 @@ const AdminTeamPage = lazy(() =>
 const AdminAnalyticsPage = lazy(() =>
   import('./pages/admin/AdminControlPages').then((m) => ({ default: m.AdminAnalyticsPage })),
 );
+const AdminInquiriesPage = lazy(() =>
+  import('./pages/admin/AdminControlPages').then((m) => ({ default: m.AdminInquiriesPage })),
+);
 const AdminInventoryPage = lazy(() =>
   import('./pages/admin/AdminOperationsPages').then((m) => ({ default: m.AdminInventoryPage })),
 );
@@ -194,6 +197,7 @@ export function App() {
               <Route path="dispatch" element={<AdminDispatchPage />} />
               <Route path="refunds" element={<AdminRefundsPage />} />
               <Route path="customers" element={<AdminCustomersPage />} />
+              <Route path="inquiries" element={<AdminInquiriesPage />} />
               <Route path="notifications" element={<AdminNotificationsPage />} />
               <Route path="languages" element={<AdminLanguagesPage />} />
               <Route path="team" element={<AdminTeamPage />} />

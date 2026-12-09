@@ -1040,3 +1040,71 @@ pub async fn confirm_import(
 
     Ok(Json(json!({ "ok": true, "data": { "processedRows": processed } })))
 }
+
+pub async fn list_contact_inquiries(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("dashboard:view")?;
+
+    let rows = sqlx::query(
+        r#"
+        SELECT id, public_reference, full_name, mobile, email, subject, message, status, created_at
+        FROM contact_inquiries
+        ORDER BY created_at DESC
+        LIMIT 200
+        "#,
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.try_get::<Uuid, _>("id").ok(),
+                "publicReference": r.try_get::<String, _>("public_reference").ok(),
+                "fullName": r.try_get::<String, _>("full_name").ok(),
+                "mobile": r.try_get::<String, _>("mobile").ok(),
+                "email": r.try_get::<Option<String>, _>("email").ok().flatten(),
+                "subject": r.try_get::<String, _>("subject").ok(),
+                "message": r.try_get::<String, _>("message").ok(),
+                "status": r.try_get::<String, _>("status").ok(),
+                "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "ok": true, "data": list })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInquiryStatusReq {
+    pub status: String,
+}
+
+pub async fn update_contact_inquiry_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateInquiryStatusReq>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("dashboard:view")?;
+
+    let status = match req.status.trim().to_uppercase().as_str() {
+        "NEW" | "IN_PROGRESS" | "RESOLVED" => req.status.trim().to_uppercase(),
+        _ => return Err(AppError::bad_request("INVALID_STATUS", "Status must be NEW, IN_PROGRESS, or RESOLVED.")),
+    };
+
+    sqlx::query("UPDATE contact_inquiries SET status = $1 WHERE id = $2")
+        .bind(&status)
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+
+    write_audit(&state.pool, auth.user_id, &auth.roles.join(","), "INQUIRY_STATUS_UPDATED", "ContactInquiry", &id.to_string(), Some(&status)).await;
+    Ok(Json(json!({ "ok": true, "data": { "status": status } })))
+}

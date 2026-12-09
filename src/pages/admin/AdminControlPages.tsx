@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, Bell, Download, Globe, Send, UserPlus, Users } from 'lucide-react';
+import { BarChart3, Bell, Download, Globe, MessageSquare, Send, UserPlus, Users } from 'lucide-react';
 import { apiFetch, formatInrFromPaise } from '../../lib/api';
 import { Modal, StatusBadge } from '../../components/Modal';
 
@@ -390,6 +390,167 @@ export function AdminAnalyticsPage() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+interface ContactInquiryRow {
+  id: string;
+  publicReference: string;
+  fullName: string;
+  mobile: string;
+  email: string | null;
+  subject: string;
+  message: string;
+  status: 'NEW' | 'IN_PROGRESS' | 'RESOLVED';
+  createdAt: string;
+}
+
+export function AdminInquiriesPage() {
+  const [items, setItems] = useState<ContactInquiryRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState<'ALL' | 'NEW' | 'IN_PROGRESS' | 'RESOLVED'>('ALL');
+  const [query, setQuery] = useState('');
+  const [msg, setMsg] = useState('');
+
+  const load = () => {
+    setLoading(true);
+    apiFetch<ContactInquiryRow[]>('/admin/inquiries')
+      .then(setItems)
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const updateStatus = async (id: string, status: 'NEW' | 'IN_PROGRESS' | 'RESOLVED') => {
+    await apiFetch(`/admin/inquiries/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    setMsg(`Inquiry marked ${status}.`);
+    load();
+  };
+
+  const filtered = items.filter((item) => {
+    if (filter !== 'ALL' && item.status !== filter) return false;
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      item.fullName.toLowerCase().includes(q) ||
+      item.mobile.toLowerCase().includes(q) ||
+      item.publicReference.toLowerCase().includes(q) ||
+      item.subject.toLowerCase().includes(q)
+    );
+  });
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
+            <MessageSquare className="w-6 h-6 text-[#14452B]" /> Contact Form Inquiries
+          </h1>
+          <p className="text-xs text-[#17231C]/65">
+            Messages submitted from the public Contact page.
+          </p>
+        </div>
+        <input
+          type="search"
+          aria-label="Search contact inquiries"
+          placeholder="Search name, phone, ref..."
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          className="px-3.5 py-2 rounded-xl bg-white border border-stone-200 text-xs w-56"
+        />
+      </div>
+
+      <div className="flex flex-wrap gap-2 text-xs">
+        {(['ALL', 'NEW', 'IN_PROGRESS', 'RESOLVED'] as const).map((tab) => (
+          <button
+            key={tab}
+            type="button"
+            onClick={() => setFilter(tab)}
+            className={`px-3 py-1.5 rounded-lg font-semibold border ${
+              filter === tab ? 'bg-[#14452B] text-white border-[#14452B]' : 'bg-white text-[#17231C] border-stone-200'
+            }`}
+          >
+            {tab.replace('_', ' ')} ({tab === 'ALL' ? items.length : items.filter((i) => i.status === tab).length})
+          </button>
+        ))}
+      </div>
+
+      {msg && (
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+          {msg}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="bg-white rounded-2xl border border-stone-200 p-8 text-center text-xs text-[#17231C]/60">
+          Loading inquiries...
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-stone-200 p-10 text-center text-xs text-[#17231C]/60">
+          No contact inquiries found.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {filtered.map((inq) => (
+            <div key={inq.id} className="bg-white rounded-2xl border border-stone-200 p-5 space-y-3 shadow-xs text-xs">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-100 pb-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold text-[#14452B]">{inq.publicReference}</span>
+                    <StatusBadge status={inq.status} />
+                  </div>
+                  <p className="font-bold text-sm text-[#17231C] mt-1">{inq.subject}</p>
+                  <p className="text-[#17231C]/70">
+                    {inq.fullName} • <span className="font-semibold tabular-nums">{inq.mobile}</span>
+                    {inq.email ? ` • ${inq.email}` : ''}
+                  </p>
+                </div>
+                <span className="text-[11px] text-[#17231C]/55 tabular-nums">
+                  {new Date(inq.createdAt).toLocaleString('en-IN')}
+                </span>
+              </div>
+
+              <p className="text-sm text-[#17231C]/85 whitespace-pre-line leading-relaxed">{inq.message}</p>
+
+              <div className="flex flex-wrap justify-end gap-2 pt-1">
+                {inq.status !== 'IN_PROGRESS' && (
+                  <button
+                    type="button"
+                    onClick={() => updateStatus(inq.id, 'IN_PROGRESS')}
+                    className="px-3 py-1.5 rounded-lg border border-amber-300 text-amber-900 font-semibold hover:bg-amber-50"
+                  >
+                    Mark In Progress
+                  </button>
+                )}
+                {inq.status !== 'RESOLVED' ? (
+                  <button
+                    type="button"
+                    onClick={() => updateStatus(inq.id, 'RESOLVED')}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#14452B] text-white font-semibold hover:bg-[#0F3822]"
+                  >
+                    Mark Resolved
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => updateStatus(inq.id, 'NEW')}
+                    className="px-3 py-1.5 rounded-lg border border-stone-300 text-[#17231C] font-semibold hover:bg-stone-50"
+                  >
+                    Reopen
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
