@@ -303,7 +303,7 @@ pub async fn create_dispatch(
     let mut tx = state.pool.begin().await?;
     let b = sqlx::query(
         r#"
-        SELECT b.booking_status::text, b.fulfilment_status::text, b.total_paise, b.is_historical,
+        SELECT b.season_id, b.booking_status::text, b.fulfilment_status::text, b.total_paise, b.is_historical,
                b.operational_hold_reason, s.dispatch_status::text AS season_dispatch_status
         FROM bookings b
         JOIN seasons s ON s.id = b.season_id
@@ -316,6 +316,7 @@ pub async fn create_dispatch(
     .await?
     .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
 
+    let season_id: Uuid = b.try_get("season_id")?;
     let b_status: String = b.try_get("booking_status")?;
     let f_status: String = b.try_get("fulfilment_status")?;
     let total_paise: i64 = b.try_get("total_paise")?;
@@ -364,9 +365,76 @@ pub async fn create_dispatch(
         ));
     }
 
-    assert_fulfilment_transition(&f_status, "DISPATCHED")?;
-    let dispatch_id = Uuid::new_v4();
     let method = if req.delivery_method == "SELF_PICKUP" { "SELF_PICKUP" } else { "TRANSPORTER_DELIVERY" };
+    let next_fulfilment = if method == "SELF_PICKUP" { "COLLECTED" } else { "DISPATCHED" };
+    assert_fulfilment_transition(&f_status, next_fulfilment)?;
+
+    let items = sqlx::query(
+        "SELECT id, plant_variety_id, quantity, variety_name_snapshot FROM booking_items WHERE booking_id = $1",
+    )
+    .bind(req.booking_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for item in items {
+        let item_qty: i32 = item.try_get("quantity")?;
+        let variety_id: Uuid = item.try_get("plant_variety_id")?;
+        let variety_name: String = item.try_get("variety_name_snapshot")?;
+
+        let bal = sqlx::query(
+            r#"
+            SELECT id, physical_qty, allocated_qty
+            FROM inventory_balances
+            WHERE season_id = $1 AND plant_variety_id = $2
+            ORDER BY CASE WHEN nursery_location_id = $3 THEN 0 ELSE 1 END
+            FOR UPDATE
+            LIMIT 1
+            "#,
+        )
+        .bind(season_id)
+        .bind(variety_id)
+        .bind(req.nursery_location_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            AppError::conflict(
+                "INVENTORY_NOT_FOUND",
+                format!("No inventory balance found for {variety_name}."),
+            )
+        })?;
+
+        let bal_id: Uuid = bal.try_get("id")?;
+        let physical_qty: i32 = bal.try_get("physical_qty")?;
+        if physical_qty < item_qty {
+            return Err(AppError::conflict(
+                "INSUFFICIENT_PHYSICAL_STOCK",
+                format!("Insufficient physical stock for {variety_name}: {physical_qty} available, {item_qty} required."),
+            ));
+        }
+
+        sqlx::query(
+            r#"
+            UPDATE inventory_balances
+            SET physical_qty = physical_qty - $1,
+                quality_approved_qty = GREATEST(0, quality_approved_qty - $1),
+                allocated_qty = GREATEST(0, allocated_qty - $1),
+                reserved_qty = CASE
+                    WHEN allocated_qty >= $1 THEN reserved_qty
+                    ELSE GREATEST(0, reserved_qty - ($1 - allocated_qty))
+                END,
+                dispatched_qty = dispatched_qty + $1,
+                version = version + 1,
+                updated_at = NOW()
+            WHERE id = $2
+            "#,
+        )
+        .bind(item_qty)
+        .bind(bal_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let dispatch_id = Uuid::new_v4();
 
     sqlx::query(
         r#"
@@ -386,8 +454,9 @@ pub async fn create_dispatch(
     .await?;
 
     sqlx::query(
-        "UPDATE bookings SET fulfilment_status = 'DISPATCHED', updated_at = NOW() WHERE id = $1",
+        r#"UPDATE bookings SET fulfilment_status = $1::"FulfilmentStatus", updated_at = NOW() WHERE id = $2"#,
     )
+    .bind(next_fulfilment)
     .bind(req.booking_id)
     .execute(&mut *tx)
     .await?;
@@ -903,10 +972,13 @@ pub async fn reverse_payment(
         .execute(&mut *tx)
         .await?;
 
-        let b_row = sqlx::query("SELECT total_paise, required_advance_paise FROM bookings WHERE id = $1 FOR UPDATE")
-            .bind(booking_id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let b_row = sqlx::query(
+            "SELECT booking_status::text, total_paise, required_advance_paise FROM bookings WHERE id = $1 FOR UPDATE",
+        )
+        .bind(booking_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let b_status: String = b_row.try_get("booking_status")?;
         let total_paise: i64 = b_row.try_get("total_paise")?;
         let req_adv: i64 = b_row.try_get("required_advance_paise")?;
 
@@ -928,11 +1000,44 @@ pub async fn reverse_payment(
         let net = calculate_net_verified_paise(r_sum, ref_sum, rev_sum);
         let new_pay_status = derive_payment_status(total_paise, req_adv, net).as_str();
 
-        sqlx::query(r#"UPDATE bookings SET payment_status = $1::"PaymentStatus", version = version + 1, updated_at = NOW() WHERE id = $2"#)
+        if b_status == "CONFIRMED" && net < req_adv {
+            sqlx::query(
+                r#"
+                UPDATE bookings
+                SET booking_status = 'AWAITING_ADVANCE'::"BookingStatus",
+                    payment_status = $1::"PaymentStatus",
+                    confirmed_at = NULL,
+                    version = version + 1,
+                    updated_at = NOW()
+                WHERE id = $2
+                "#,
+            )
             .bind(new_pay_status)
             .bind(booking_id)
             .execute(&mut *tx)
             .await?;
+
+            sqlx::query(
+                r#"
+                INSERT INTO booking_status_events (id, booking_id, machine, previous_status, new_status, actor_id, reason, created_at)
+                VALUES ($1, $2, 'BOOKING', 'CONFIRMED', 'AWAITING_ADVANCE', $3, $4, NOW())
+                "#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(booking_id)
+            .bind(auth.user_id.to_string())
+            .bind(format!("Payment reversed ({}); net verified below 10% advance.", req.reason.trim()))
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query(
+                r#"UPDATE bookings SET payment_status = $1::"PaymentStatus", version = version + 1, updated_at = NOW() WHERE id = $2"#,
+            )
+            .bind(new_pay_status)
+            .bind(booking_id)
+            .execute(&mut *tx)
+            .await?;
+        }
     }
 
     tx.commit().await?;
