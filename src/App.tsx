@@ -15,7 +15,7 @@ import { AdminBookingsPage } from './pages/admin/AdminBookingsPage';
 import { AdminPaymentsPage } from './pages/admin/AdminPaymentsPage';
 import { AdminSeasonsPage } from './pages/admin/AdminSeasonsPage';
 import { AdminVarietiesPage } from './pages/admin/AdminVarietiesPage';
-import { AdminLanguagesPage, AdminNotificationsPage, AdminTeamPage } from './pages/admin/AdminControlPages';
+import { AdminAnalyticsPage, AdminLanguagesPage, AdminNotificationsPage, AdminTeamPage } from './pages/admin/AdminControlPages';
 import {
   AdminAuditLogsPage,
   AdminCustomersPage,
@@ -130,7 +130,7 @@ export function App() {
             <Route path="languages" element={<AdminLanguagesPage />} />
             <Route path="team" element={<AdminTeamPage />} />
             <Route path="imports" element={<AdminImportsPage />} />
-            <Route path="analytics" element={<AdminDashboardPage />} />
+            <Route path="analytics" element={<AdminAnalyticsPage />} />
             <Route path="audit-logs" element={<AdminAuditLogsPage />} />
             <Route path="settings" element={<AdminSettingsPage />} />
             <Route path="*" element={<Navigate to="/admin" replace />} />

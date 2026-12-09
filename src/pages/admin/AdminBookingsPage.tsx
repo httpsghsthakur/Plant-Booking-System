@@ -135,7 +135,14 @@ export function AdminBookingsPage() {
                   <td className="p-3">{b.season.name}</td>
                   <td className="p-3 tabular-nums">{b.items.reduce((s, i) => s + Number(i.quantity || 0), 0)}</td>
                   <td className="p-3 font-semibold tabular-nums">{formatInrFromPaise(b.totalPaise)}</td>
-                  <td className="p-3">{b.bookingStatus}</td>
+                  <td className="p-3">
+                    <span>{b.bookingStatus}</span>
+                    {b.bookingStatus === 'CONFIRMED' && b.paymentStatus === 'UNPAID' && (
+                      <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                        Audit Mismatch
+                      </span>
+                    )}
+                  </td>
                   <td className="p-3">{b.paymentStatus}</td>
                   <td className="p-3">{b.fulfilmentStatus}</td>
                   <td className="p-3 text-right">

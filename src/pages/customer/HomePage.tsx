@@ -13,7 +13,8 @@ import {
   Sprout,
   Truck,
 } from 'lucide-react';
-import { apiFetch, formatInrFromPaise } from '../../lib/api';
+import { apiFetch } from '../../lib/api';
+import { formatOfferPrice, getSeasonBadge, getUnbookableMessage, isVarietyBookable } from '../../lib/availability';
 
 interface PlantItem {
   id: string;
@@ -27,6 +28,9 @@ interface PlantItem {
   unitPricePaise: string | null;
   availableQty: number;
   currentSeasonName: string | null;
+  currentSeasonStatus?: string | null;
+  bookable?: boolean;
+  unbookableReason?: string | null;
 }
 
 interface SeasonInfo {
@@ -105,6 +109,27 @@ export function HomePage() {
               >
                 {t('hero.ctaSecondary')}
               </Link>
+              {(() => {
+                const badge = getSeasonBadge(season?.status);
+                return (
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border ${
+                      badge.tone === 'open'
+                        ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                        : badge.tone === 'paused'
+                          ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                          : 'bg-white/10 text-white/80 border-white/20'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        badge.tone === 'open' ? 'bg-emerald-400' : badge.tone === 'paused' ? 'bg-amber-400' : 'bg-stone-400'
+                      }`}
+                    />
+                    {badge.label}
+                  </span>
+                );
+              })()}
             </div>
 
             {/* Grounded Nursery Trust Strip */}
@@ -214,7 +239,8 @@ export function HomePage() {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {plants.map((p) => {
-              const inStock = p.availableQty > 0;
+              const bookable = isVarietyBookable(p);
+              const unbookableMsg = getUnbookableMessage(p);
               return (
                 <div
                   key={p.id}
@@ -227,9 +253,9 @@ export function HomePage() {
                     </span>
                     <span className="inline-flex items-center gap-1.5 font-semibold tabular-nums text-[#17231C]/80">
                       <span
-                        className={`w-2 h-2 rounded-full ${inStock ? 'bg-emerald-600' : 'bg-stone-400'}`}
+                        className={`w-2 h-2 rounded-full ${bookable ? 'bg-emerald-600' : 'bg-amber-500'}`}
                       />
-                      {p.availableQty.toLocaleString(locale)} {t('home.available')}
+                      {bookable ? `${p.availableQty.toLocaleString(locale)} ${t('home.available')}` : getSeasonBadge(p.currentSeasonStatus).label}
                     </span>
                   </div>
 
@@ -241,12 +267,17 @@ export function HomePage() {
                     <p className="text-xs text-[#17231C]/75 pt-1">
                       {p.plantAge} • {p.category}
                     </p>
+                    {unbookableMsg && (
+                      <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1.5 mt-2">
+                        {unbookableMsg}
+                      </p>
+                    )}
                   </div>
 
                   <div className="px-6 py-4 bg-[#FAF8F2] border-t border-[#E5E0D3] flex items-center justify-between">
                     <div>
                       <p className="text-xl font-extrabold text-[#123B26] tabular-nums">
-                        {p.unitPricePaise ? formatInrFromPaise(p.unitPricePaise) : '—'}
+                        {formatOfferPrice(p.unitPricePaise)}
                       </p>
                       <p className="text-[11px] text-[#17231C]/60">{t('home.perPlant')}</p>
                     </div>
@@ -257,12 +288,21 @@ export function HomePage() {
                       >
                         {t('home.details')}
                       </Link>
-                      <Link
-                        to={`/booking/checkout?variety=${p.id}`}
-                        className="px-4 py-2 rounded-xl bg-[#123B26] text-white text-xs font-bold hover:bg-[#0B2618] transition-colors active:scale-[0.98]"
-                      >
-                        {t('home.bookNow')}
-                      </Link>
+                      {bookable ? (
+                        <Link
+                          to={`/booking/checkout?variety=${p.id}`}
+                          className="px-4 py-2 rounded-xl bg-[#123B26] text-white text-xs font-bold hover:bg-[#0B2618] transition-colors active:scale-[0.98]"
+                        >
+                          {t('home.bookNow')}
+                        </Link>
+                      ) : (
+                        <Link
+                          to={`/plants/${p.slug}`}
+                          className="px-3.5 py-2 rounded-xl bg-stone-200 text-stone-700 text-xs font-semibold hover:bg-stone-300 transition-colors"
+                        >
+                          Unavailable
+                        </Link>
+                      )}
                     </div>
                   </div>
                 </div>

@@ -142,6 +142,12 @@ pub async fn create_booking(
 
         let season_price_id: Uuid = price_row.try_get("id")?;
         let unit_price_paise: i64 = price_row.try_get("unit_price_paise")?;
+        if unit_price_paise <= 0 {
+            return Err(AppError::bad_request(
+                "PRICE_NOT_CONFIGURED",
+                "Fixed seasonal price must be greater than zero.",
+            ));
+        }
 
         // Atomic row-level lock on inventory_balances prevents overselling under concurrency
         let bal_row = sqlx::query(

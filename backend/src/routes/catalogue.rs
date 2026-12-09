@@ -14,6 +14,62 @@ pub struct PlantQuery {
     pub q: Option<String>,
 }
 
+fn compute_availability(
+    season_status: Option<&str>,
+    price: Option<i64>,
+    sellable_qty: i64,
+) -> (bool, Option<&'static str>, i64, Option<String>) {
+    let valid_price = price.filter(|&p| p > 0);
+    match season_status {
+        Some("OPEN") => {
+            if valid_price.is_none() {
+                (false, Some("PRICE_NOT_SET"), 0, None)
+            } else if sellable_qty <= 0 {
+                (false, Some("SOLD_OUT"), 0, valid_price.map(|p| p.to_string()))
+            } else {
+                (true, None, sellable_qty, valid_price.map(|p| p.to_string()))
+            }
+        }
+        Some("PAUSED") => (false, Some("SEASON_PAUSED"), 0, valid_price.map(|p| p.to_string())),
+        Some("UPCOMING") => (false, Some("SEASON_UPCOMING"), 0, valid_price.map(|p| p.to_string())),
+        _ => (false, Some("SEASON_CLOSED"), 0, valid_price.map(|p| p.to_string())),
+    }
+}
+
+fn map_plant_row(r: &sqlx::postgres::PgRow) -> Value {
+    let price: Option<i64> = r.try_get("unit_price_paise").ok().flatten();
+    let season_status: Option<String> = r.try_get("season_status").ok().flatten();
+    let sellable_qty: i64 = r.try_get::<i64, _>("sellable_qty").unwrap_or(0);
+    let (bookable, unbookable_reason, available_qty, price_str) =
+        compute_availability(season_status.as_deref(), price, sellable_qty);
+
+    json!({
+        "id": r.try_get::<uuid::Uuid, _>("id").ok(),
+        "slug": r.try_get::<String, _>("slug").ok(),
+        "name": r.try_get::<String, _>("name").ok(),
+        "nameHi": r.try_get::<String, _>("name_hi").ok(),
+        "varietyCode": r.try_get::<String, _>("variety_code").ok(),
+        "botanicalName": r.try_get::<String, _>("botanical_name").ok(),
+        "category": r.try_get::<String, _>("category").ok(),
+        "description": r.try_get::<String, _>("description").ok(),
+        "descriptionHi": r.try_get::<String, _>("description_hi").ok(),
+        "plantAge": r.try_get::<String, _>("plant_age").ok(),
+        "rootstockInfo": r.try_get::<String, _>("rootstock_info").ok(),
+        "climaticConditions": r.try_get::<String, _>("climatic_conditions").ok(),
+        "plantingGuide": r.try_get::<String, _>("planting_guide").ok(),
+        "plantingGuideHi": r.try_get::<String, _>("planting_guide_hi").ok(),
+        "minBookingQty": r.try_get::<i32, _>("min_booking_qty").ok(),
+        "maxBookingQty": r.try_get::<i32, _>("max_booking_qty").ok(),
+        "currentSeasonId": r.try_get::<Option<uuid::Uuid>, _>("season_id").ok().flatten(),
+        "currentSeasonName": r.try_get::<Option<String>, _>("season_name").ok().flatten(),
+        "currentSeasonStatus": season_status,
+        "unitPricePaise": price_str,
+        "availableQty": available_qty,
+        "bookable": bookable,
+        "unbookableReason": unbookable_reason
+    })
+}
+
 pub async fn list_plants(
     State(state): State<AppState>,
     Query(query): Query<PlantQuery>,
@@ -27,15 +83,22 @@ pub async fn list_plants(
                pv.category, pv.description, pv.description_hi, pv.plant_age, pv.rootstock_info,
                pv.climatic_conditions, pv.planting_guide, pv.planting_guide_hi,
                pv.min_booking_qty, pv.max_booking_qty,
-               s.id AS season_id, s.name AS season_name,
+               s.id AS season_id, s.name AS season_name, s.status::text AS season_status,
                sp.unit_price_paise,
                COALESCE((
                    SELECT SUM(GREATEST(0, ib.quality_approved_qty + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - ib.allocated_qty))
                    FROM inventory_balances ib
                    WHERE ib.plant_variety_id = pv.id AND ib.season_id = s.id
-               ), 0)::bigint AS available_qty
+               ), 0)::bigint AS sellable_qty
         FROM plant_varieties pv
-        LEFT JOIN seasons s ON s.status = 'OPEN' AND s.is_archived = false
+        LEFT JOIN LATERAL (
+            SELECT id, name, status
+            FROM seasons
+            WHERE is_archived = false
+            ORDER BY CASE status::text WHEN 'OPEN' THEN 0 WHEN 'PAUSED' THEN 1 WHEN 'UPCOMING' THEN 2 ELSE 3 END,
+                     booking_opens_at DESC
+            LIMIT 1
+        ) s ON true
         LEFT JOIN season_prices sp ON sp.plant_variety_id = pv.id AND sp.season_id = s.id AND sp.is_active = true
         WHERE pv.is_active = true
           AND ($1 = '' OR pv.name ILIKE $2 OR pv.name_hi ILIKE $2 OR pv.botanical_name ILIKE $2)
@@ -47,35 +110,7 @@ pub async fn list_plants(
     .fetch_all(&state.pool)
     .await?;
 
-    let list: Vec<Value> = rows
-        .into_iter()
-        .map(|r| {
-            let price: Option<i64> = r.try_get("unit_price_paise").ok().flatten();
-            json!({
-                "id": r.try_get::<uuid::Uuid, _>("id").ok(),
-                "slug": r.try_get::<String, _>("slug").ok(),
-                "name": r.try_get::<String, _>("name").ok(),
-                "nameHi": r.try_get::<String, _>("name_hi").ok(),
-                "varietyCode": r.try_get::<String, _>("variety_code").ok(),
-                "botanicalName": r.try_get::<String, _>("botanical_name").ok(),
-                "category": r.try_get::<String, _>("category").ok(),
-                "description": r.try_get::<String, _>("description").ok(),
-                "descriptionHi": r.try_get::<String, _>("description_hi").ok(),
-                "plantAge": r.try_get::<String, _>("plant_age").ok(),
-                "rootstockInfo": r.try_get::<String, _>("rootstock_info").ok(),
-                "climaticConditions": r.try_get::<String, _>("climatic_conditions").ok(),
-                "plantingGuide": r.try_get::<String, _>("planting_guide").ok(),
-                "plantingGuideHi": r.try_get::<String, _>("planting_guide_hi").ok(),
-                "minBookingQty": r.try_get::<i32, _>("min_booking_qty").ok(),
-                "maxBookingQty": r.try_get::<i32, _>("max_booking_qty").ok(),
-                "currentSeasonId": r.try_get::<Option<uuid::Uuid>, _>("season_id").ok().flatten(),
-                "currentSeasonName": r.try_get::<Option<String>, _>("season_name").ok().flatten(),
-                "unitPricePaise": price.map(|p| p.to_string()),
-                "availableQty": r.try_get::<i64, _>("available_qty").unwrap_or(0)
-            })
-        })
-        .collect();
-
+    let list: Vec<Value> = rows.iter().map(map_plant_row).collect();
     Ok(Json(json!({ "ok": true, "data": list })))
 }
 
@@ -89,15 +124,22 @@ pub async fn get_plant_by_slug(
                pv.category, pv.description, pv.description_hi, pv.plant_age, pv.rootstock_info,
                pv.climatic_conditions, pv.planting_guide, pv.planting_guide_hi,
                pv.min_booking_qty, pv.max_booking_qty,
-               s.id AS season_id, s.name AS season_name,
+               s.id AS season_id, s.name AS season_name, s.status::text AS season_status,
                sp.unit_price_paise,
                COALESCE((
                    SELECT SUM(GREATEST(0, ib.quality_approved_qty + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - ib.allocated_qty))
                    FROM inventory_balances ib
                    WHERE ib.plant_variety_id = pv.id AND ib.season_id = s.id
-               ), 0)::bigint AS available_qty
+               ), 0)::bigint AS sellable_qty
         FROM plant_varieties pv
-        LEFT JOIN seasons s ON s.status = 'OPEN' AND s.is_archived = false
+        LEFT JOIN LATERAL (
+            SELECT id, name, status
+            FROM seasons
+            WHERE is_archived = false
+            ORDER BY CASE status::text WHEN 'OPEN' THEN 0 WHEN 'PAUSED' THEN 1 WHEN 'UPCOMING' THEN 2 ELSE 3 END,
+                     booking_opens_at DESC
+            LIMIT 1
+        ) s ON true
         LEFT JOIN season_prices sp ON sp.plant_variety_id = pv.id AND sp.season_id = s.id AND sp.is_active = true
         WHERE pv.slug = $1 AND pv.is_active = true
         "#,
@@ -107,32 +149,7 @@ pub async fn get_plant_by_slug(
     .await?
     .ok_or_else(|| AppError::not_found("VARIETY_NOT_FOUND", "Plant variety not found."))?;
 
-    let price: Option<i64> = r.try_get("unit_price_paise").ok().flatten();
-    Ok(Json(json!({
-        "ok": true,
-        "data": {
-            "id": r.try_get::<uuid::Uuid, _>("id")?,
-            "slug": r.try_get::<String, _>("slug")?,
-            "name": r.try_get::<String, _>("name")?,
-            "nameHi": r.try_get::<String, _>("name_hi")?,
-            "varietyCode": r.try_get::<String, _>("variety_code")?,
-            "botanicalName": r.try_get::<String, _>("botanical_name")?,
-            "category": r.try_get::<String, _>("category")?,
-            "description": r.try_get::<String, _>("description")?,
-            "descriptionHi": r.try_get::<String, _>("description_hi")?,
-            "plantAge": r.try_get::<String, _>("plant_age")?,
-            "rootstockInfo": r.try_get::<String, _>("rootstock_info")?,
-            "climaticConditions": r.try_get::<String, _>("climatic_conditions")?,
-            "plantingGuide": r.try_get::<String, _>("planting_guide")?,
-            "plantingGuideHi": r.try_get::<String, _>("planting_guide_hi")?,
-            "minBookingQty": r.try_get::<i32, _>("min_booking_qty")?,
-            "maxBookingQty": r.try_get::<i32, _>("max_booking_qty")?,
-            "currentSeasonId": r.try_get::<Option<uuid::Uuid>, _>("season_id").ok().flatten(),
-            "currentSeasonName": r.try_get::<Option<String>, _>("season_name").ok().flatten(),
-            "unitPricePaise": price.map(|p| p.to_string()),
-            "availableQty": r.try_get::<i64, _>("available_qty").unwrap_or(0)
-        }
-    })))
+    Ok(Json(json!({ "ok": true, "data": map_plant_row(&r) })))
 }
 
 pub async fn get_company(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
@@ -206,8 +223,8 @@ pub async fn list_seasons(State(state): State<AppState>) -> Result<Json<Value>, 
                booking_opens_at, booking_closes_at, final_payment_opens_at, final_payment_deadline,
                expected_dispatch_start, expected_dispatch_end, public_announcement_en, public_announcement_hi
         FROM seasons
-        WHERE status IN ('OPEN', 'UPCOMING') AND is_archived = false
-        ORDER BY booking_opens_at ASC
+        WHERE status IN ('OPEN', 'PAUSED', 'UPCOMING') AND is_archived = false
+        ORDER BY CASE status::text WHEN 'OPEN' THEN 0 WHEN 'PAUSED' THEN 1 ELSE 2 END, booking_opens_at ASC
         "#,
     )
     .fetch_all(&state.pool)

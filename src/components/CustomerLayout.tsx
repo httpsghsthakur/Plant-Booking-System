@@ -68,14 +68,14 @@ export function CustomerLayout() {
       </div>
 
       <header className="sticky top-0 z-30 bg-[#0E3320]/95 backdrop-blur-md text-white border-b border-white/10 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <Link to={brandHref} className="flex items-center gap-3 group shrink-0">
-            <WalnutCrest className="w-9 h-9 transition-transform duration-200 group-hover:scale-[1.03]" />
-            <div className="leading-tight">
-              <span className="block font-display font-bold text-base sm:text-lg tracking-tight text-[#FDFCF8]">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
+          <Link to={brandHref} className="flex items-center gap-2 sm:gap-3 group min-w-0">
+            <WalnutCrest className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 transition-transform duration-200 group-hover:scale-[1.03]" />
+            <div className="leading-tight min-w-0">
+              <span className="block font-display font-bold text-xs sm:text-lg tracking-tight text-[#FDFCF8] truncate">
                 {t('brand')}
               </span>
-              <span className="hidden sm:block text-[11px] text-[#C69D58] font-medium tracking-wide">
+              <span className="hidden sm:block text-[11px] text-[#C69D58] font-medium tracking-wide truncate">
                 {t('brandSub')}
               </span>
             </div>
@@ -103,7 +103,7 @@ export function CustomerLayout() {
             })}
           </nav>
 
-          <div className="flex items-center gap-2 sm:gap-2.5">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <LanguageSwitcher />
 
             {user ? (
@@ -111,7 +111,7 @@ export function CustomerLayout() {
                 {user.isStaff && (
                   <Link
                     to="/admin"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C69D58] text-[#0B2618] text-xs font-bold hover:bg-[#d6b273] transition-colors active:scale-[0.98]"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#C69D58] text-[#0B2618] text-xs font-bold hover:bg-[#d6b273] transition-colors active:scale-[0.98]"
                   >
                     <ShieldCheck className="w-3.5 h-3.5" />
                     <span className="hidden sm:inline">{t('nav.admin')}</span>
@@ -119,7 +119,7 @@ export function CustomerLayout() {
                 )}
                 <Link
                   to="/account/profile"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 text-xs sm:text-sm font-semibold transition-colors"
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 text-xs sm:text-sm font-semibold transition-colors"
                 >
                   <User className="w-4 h-4" />
                   <span className="hidden sm:inline">My Profile</span>
@@ -127,23 +127,23 @@ export function CustomerLayout() {
                 <button
                   type="button"
                   onClick={logout}
-                  className="p-2 rounded-lg hover:bg-white/15 text-white/80 hover:text-white transition-colors"
+                  className="p-1.5 sm:p-2 rounded-lg hover:bg-white/15 text-white/80 hover:text-white transition-colors"
                   title={t('nav.logout')}
                 >
                   <LogOut className="w-4 h-4" />
                 </button>
               </>
             ) : (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2">
                 <Link
                   to="/login"
-                  className="px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-white/90 hover:bg-white/10 transition-colors"
+                  className="px-2 sm:px-3.5 py-1.5 rounded-lg text-[11px] sm:text-sm font-medium text-white/90 hover:bg-white/10 transition-colors whitespace-nowrap"
                 >
                   {t('nav.login')}
                 </Link>
                 <Link
                   to="/register"
-                  className="px-3.5 py-1.5 rounded-lg bg-[#C69D58] text-[#0B2618] text-xs sm:text-sm font-bold hover:bg-[#d6b273] transition-colors shadow-xs active:scale-[0.98]"
+                  className="px-2.5 sm:px-3.5 py-1.5 rounded-lg bg-[#C69D58] text-[#0B2618] text-[11px] sm:text-sm font-bold hover:bg-[#d6b273] transition-colors shadow-xs active:scale-[0.98] whitespace-nowrap"
                 >
                   {t('nav.register')}
                 </Link>

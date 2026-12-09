@@ -458,6 +458,11 @@ export function AccountBookingDetailPage() {
             <p className="text-[11px] font-semibold text-[#14452B]">
               {paymentSummary.paidPercent}% paid — {remainingPct}% remaining
             </p>
+            {BigInt(paymentSummary.outstandingPaise) === 0n && booking.fulfilmentStatus !== 'DISPATCHED' && booking.fulfilmentStatus !== 'DELIVERED' && (
+              <p className="text-[11px] text-[#123B26] bg-[#EBF2ED] border border-[#D4E2D8] rounded-lg px-2.5 py-1.5">
+                Full payment verified. We&apos;ll notify you when your plants are ready and dispatch or pickup is authorized.
+              </p>
+            )}
             {BigInt(paymentSummary.outstandingPaise) > 0n && (
               <Link
                 to={`/booking/payment/${booking.id}`}
@@ -765,11 +770,13 @@ export function AccountProfilePage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <div>
-                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                  <label htmlFor="profile-fullname" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
                     Full Name
                   </label>
                   <input
+                    id="profile-fullname"
                     type="text"
+                    autoComplete="name"
                     required
                     value={form.fullName}
                     onChange={(e) => setForm((f) => ({ ...f, fullName: e.target.value }))}
@@ -777,22 +784,27 @@ export function AccountProfilePage() {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                  <label htmlFor="profile-email" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
                     Email Address
                   </label>
                   <input
+                    id="profile-email"
                     type="email"
+                    autoComplete="email"
                     disabled
                     value={profile?.email ?? ''}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-stone-100 border border-[#E2DDD0] text-sm text-[#17231C]/60 cursor-not-allowed"
                   />
                 </div>
                 <div>
-                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                  <label htmlFor="profile-mobile" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
                     Mobile Number
                   </label>
                   <input
+                    id="profile-mobile"
                     type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
                     required
                     value={form.mobile}
                     onChange={(e) => setForm((f) => ({ ...f, mobile: e.target.value }))}
@@ -800,11 +812,13 @@ export function AccountProfilePage() {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                  <label htmlFor="profile-whatsapp" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
                     WhatsApp Number
                   </label>
                   <input
+                    id="profile-whatsapp"
                     type="tel"
+                    inputMode="tel"
                     placeholder="Same as mobile if blank"
                     value={form.whatsapp}
                     onChange={(e) => setForm((f) => ({ ...f, whatsapp: e.target.value }))}
@@ -812,10 +826,11 @@ export function AccountProfilePage() {
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                  <label htmlFor="profile-language" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
                     Preferred Language
                   </label>
                   <select
+                    id="profile-language"
                     value={form.preferredLang}
                     onChange={(e) => setForm((f) => ({ ...f, preferredLang: e.target.value }))}
                     className="w-full sm:w-64 px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#123B26]"
@@ -836,11 +851,13 @@ export function AccountProfilePage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <div className="sm:col-span-2">
-                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                  <label htmlFor="profile-address-line" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
                     Address / Orchard Landmark
                   </label>
                   <input
+                    id="profile-address-line"
                     type="text"
+                    autoComplete="street-address"
                     placeholder="House / Orchard name, road or landmark"
                     value={form.addressLine}
                     onChange={(e) => setForm((f) => ({ ...f, addressLine: e.target.value }))}
@@ -848,10 +865,11 @@ export function AccountProfilePage() {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                  <label htmlFor="profile-village" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
                     Village / Town
                   </label>
                   <input
+                    id="profile-village"
                     type="text"
                     value={form.village}
                     onChange={(e) => setForm((f) => ({ ...f, village: e.target.value }))}
@@ -859,10 +877,11 @@ export function AccountProfilePage() {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                  <label htmlFor="profile-tehsil" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
                     Tehsil / Block
                   </label>
                   <input
+                    id="profile-tehsil"
                     type="text"
                     value={form.tehsil}
                     onChange={(e) => setForm((f) => ({ ...f, tehsil: e.target.value }))}
@@ -870,11 +889,13 @@ export function AccountProfilePage() {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                  <label htmlFor="profile-district" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
                     District
                   </label>
                   <input
+                    id="profile-district"
                     type="text"
+                    autoComplete="address-level2"
                     placeholder="e.g. Kishtwar, Doda, Anantnag"
                     value={form.district}
                     onChange={(e) => setForm((f) => ({ ...f, district: e.target.value }))}
@@ -883,22 +904,27 @@ export function AccountProfilePage() {
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                    <label htmlFor="profile-state" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
                       State / UT
                     </label>
                     <input
+                      id="profile-state"
                       type="text"
+                      autoComplete="address-level1"
                       value={form.state}
                       onChange={(e) => setForm((f) => ({ ...f, state: e.target.value }))}
                       className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm focus:outline-none focus:ring-2 focus:ring-[#123B26]"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                    <label htmlFor="profile-pincode" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
                       PIN Code
                     </label>
                     <input
+                      id="profile-pincode"
                       type="text"
+                      inputMode="numeric"
+                      autoComplete="postal-code"
                       maxLength={10}
                       value={form.pincode}
                       onChange={(e) => setForm((f) => ({ ...f, pincode: e.target.value }))}

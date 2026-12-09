@@ -832,14 +832,32 @@ export function AdminImportsPage() {
   return (
     <div className="space-y-5 max-w-3xl">
       <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
-        <FileSpreadsheet className="w-6 h-6 text-[#14452B]" /> Bulk CSV / Excel Import Wizard
+        <FileSpreadsheet className="w-6 h-6 text-[#14452B]" /> Historical CSV Import Wizard
       </h1>
       {msg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">{msg}</div>}
       {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm">{err}</div>}
       <form onSubmit={handleStage} className="bg-white rounded-2xl border border-stone-200 p-6 space-y-4 shadow-xs">
-        <p className="text-xs text-[#17231C]/75">
-          Upload a CSV file (columns: customer_name, mobile, season, variety, quantity, amount). Dry-run validation runs before any database records are created.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-[#17231C]/75">
+            Upload a UTF-8 CSV file (columns: <code>customer_name,mobile,season,variety,quantity,amount</code>). Dry-run validation runs before any historical records are written.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              const csv = 'customer_name,mobile,season,variety,quantity,amount\nSample Grower,9876543210,Autumn 2025,Chandler,50,22500\n';
+              const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = 'kgn-historical-import-template.csv';
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+            className="px-3 py-1.5 rounded-lg border border-[#14452B]/30 text-[#14452B] text-xs font-semibold hover:bg-[#E7F2EA]"
+          >
+            Download Sample CSV Template
+          </button>
+        </div>
         <input type="file" accept=".csv" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="text-sm" />
         <button
           type="submit"

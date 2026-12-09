@@ -249,7 +249,12 @@ pub async fn verify_payment(
         let new_pay_status = derive_payment_status(total_paise, req_adv, net).as_str();
 
         let mut next_b_status = b_status.clone();
-        if net >= req_adv && (b_status == "AWAITING_ADVANCE" || b_status == "ADVANCE_UNDER_REVIEW") {
+        if verified_paise > 0
+            && net > 0
+            && req_adv > 0
+            && net >= req_adv
+            && (b_status == "AWAITING_ADVANCE" || b_status == "ADVANCE_UNDER_REVIEW")
+        {
             assert_booking_transition(&b_status, "CONFIRMED")?;
             next_b_status = "CONFIRMED".to_string();
             sqlx::query("UPDATE bookings SET confirmed_at = NOW() WHERE id = $1")

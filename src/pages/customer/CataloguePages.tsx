@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, Search, Sprout } from 'lucide-react';
-import { apiFetch, formatInrFromPaise } from '../../lib/api';
+import { apiFetch } from '../../lib/api';
+import { formatOfferPrice, getSeasonBadge, getUnbookableMessage, isVarietyBookable } from '../../lib/availability';
 
 interface Variety {
   id: string;
@@ -25,6 +26,9 @@ interface Variety {
   unitPricePaise: string | null;
   availableQty: number;
   currentSeasonName: string | null;
+  currentSeasonStatus?: string | null;
+  bookable?: boolean;
+  unbookableReason?: string | null;
 }
 
 export function CataloguePage() {
@@ -78,7 +82,8 @@ export function CataloguePage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {plants.map((p) => {
-            const inStock = p.availableQty > 0;
+            const bookable = isVarietyBookable(p);
+            const unbookableMsg = getUnbookableMessage(p);
             return (
               <div
                 key={p.id}
@@ -90,8 +95,8 @@ export function CataloguePage() {
                       {p.varietyCode}
                     </span>
                     <span className="inline-flex items-center gap-1.5 font-semibold text-[#123B26] tabular-nums">
-                      <span className={`w-2 h-2 rounded-full ${inStock ? 'bg-emerald-600' : 'bg-stone-400'}`} />
-                      {p.availableQty.toLocaleString()} {t('catalogue.inStock')}
+                      <span className={`w-2 h-2 rounded-full ${bookable ? 'bg-emerald-600' : 'bg-amber-500'}`} />
+                      {bookable ? `${p.availableQty.toLocaleString()} ${t('catalogue.inStock')}` : getSeasonBadge(p.currentSeasonStatus).label}
                     </span>
                   </div>
                   <div className="p-6">
@@ -102,12 +107,17 @@ export function CataloguePage() {
                     <p className="text-sm text-[#17231C]/80 line-clamp-3 leading-relaxed">
                       {isHi ? p.descriptionHi : p.description}
                     </p>
+                    {unbookableMsg && (
+                      <p className="mt-3 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1.5">
+                        {unbookableMsg}
+                      </p>
+                    )}
                   </div>
                 </div>
                 <div className="px-6 py-4 bg-[#FAF8F2] border-t border-[#E5E0D3] flex items-center justify-between">
                   <div>
                     <p className="text-xl font-extrabold text-[#123B26] tabular-nums">
-                      {p.unitPricePaise ? formatInrFromPaise(p.unitPricePaise) : '—'}
+                      {formatOfferPrice(p.unitPricePaise)}
                     </p>
                     <p className="text-[11px] text-[#17231C]/60">
                       {t('catalogue.minQty')} {p.minBookingQty}
@@ -120,12 +130,21 @@ export function CataloguePage() {
                     >
                       {t('catalogue.specs')}
                     </Link>
-                    <Link
-                      to={`/booking/checkout?variety=${p.id}`}
-                      className="px-4 py-2 rounded-xl bg-[#123B26] text-white text-xs font-bold hover:bg-[#0B2618] transition-colors active:scale-[0.98]"
-                    >
-                      {t('catalogue.book')}
-                    </Link>
+                    {bookable ? (
+                      <Link
+                        to={`/booking/checkout?variety=${p.id}`}
+                        className="px-4 py-2 rounded-xl bg-[#123B26] text-white text-xs font-bold hover:bg-[#0B2618] transition-colors active:scale-[0.98]"
+                      >
+                        {t('catalogue.book')}
+                      </Link>
+                    ) : (
+                      <Link
+                        to={`/plants/${p.slug}`}
+                        className="px-3.5 py-2 rounded-xl bg-stone-200 text-stone-700 text-xs font-semibold hover:bg-stone-300 transition-colors"
+                      >
+                        Unavailable
+                      </Link>
+                    )}
                   </div>
                 </div>
               </div>
@@ -170,13 +189,19 @@ export function PlantDetailPage() {
           </div>
           <div className="bg-[#F6F4EC] rounded-xl p-4 text-right border border-stone-200/80">
             <p className="text-3xl font-extrabold text-[#14452B] tabular-nums">
-              {plant.unitPricePaise ? formatInrFromPaise(plant.unitPricePaise) : '—'}
+              {formatOfferPrice(plant.unitPricePaise)}
             </p>
             <p className="text-xs text-[#17231C]/70 mt-0.5">
-              {t('catalogue.fixedPricePer')} • {plant.currentSeasonName}
+              {t('catalogue.fixedPricePer')} • {plant.currentSeasonName ?? 'Current Season'}
             </p>
           </div>
         </div>
+
+        {!isVarietyBookable(plant) && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+            {getUnbookableMessage(plant)}
+          </div>
+        )}
 
         <p className="text-base text-[#17231C]/85 leading-relaxed">
           {isHi ? plant.descriptionHi : plant.description}
@@ -215,12 +240,23 @@ export function PlantDetailPage() {
             <CheckCircle2 className="w-4 h-4" />
             <span>{t('checkout.badge')}</span>
           </div>
-          <Link
-            to={`/booking/checkout?variety=${plant.id}`}
-            className="inline-flex items-center px-6 py-3 rounded-xl bg-[#14452B] text-white text-sm font-bold hover:bg-[#0F3822] transition-colors"
-          >
-            {t('catalogue.prebookVariety')}
-          </Link>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="px-3 py-1.5 rounded-full bg-[#F3EFE4] border border-[#E2DDD0] text-xs font-semibold text-[#5C3D24]">
+              {getSeasonBadge(plant.currentSeasonStatus).label}
+            </span>
+            {isVarietyBookable(plant) ? (
+              <Link
+                to={`/booking/checkout?variety=${plant.id}`}
+                className="inline-flex items-center px-6 py-3 rounded-xl bg-[#14452B] text-white text-sm font-bold hover:bg-[#0F3822] transition-colors"
+              >
+                {t('catalogue.prebookVariety')}
+              </Link>
+            ) : (
+              <span className="inline-flex items-center px-6 py-3 rounded-xl bg-stone-200 text-stone-600 text-sm font-bold cursor-not-allowed">
+                Booking Currently Unavailable
+              </span>
+            )}
+          </div>
         </div>
       </div>
     </div>

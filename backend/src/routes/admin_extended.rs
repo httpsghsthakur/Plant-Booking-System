@@ -301,6 +301,12 @@ pub async fn create_manual_booking(
     .ok_or_else(|| AppError::bad_request("PRICE_NOT_CONFIGURED", "Fixed seasonal price not configured."))?;
     let price_id: Uuid = price_row.try_get("id")?;
     let unit_price_paise: i64 = price_row.try_get("unit_price_paise")?;
+    if unit_price_paise <= 0 {
+        return Err(AppError::bad_request(
+            "PRICE_NOT_CONFIGURED",
+            "Fixed seasonal price must be greater than zero.",
+        ));
+    }
 
     let bal_row = sqlx::query(
         r#"

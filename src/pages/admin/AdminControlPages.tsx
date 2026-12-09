@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Globe, Send, UserPlus, Users } from 'lucide-react';
-import { apiFetch } from '../../lib/api';
+import { BarChart3, Bell, Download, Globe, Send, UserPlus, Users } from 'lucide-react';
+import { apiFetch, formatInrFromPaise } from '../../lib/api';
 import { Modal, StatusBadge } from '../../components/Modal';
 
 export function AdminNotificationsPage() {
@@ -273,6 +273,123 @@ export function AdminLanguagesPage() {
           </div>
         </form>
       </Modal>
+    </div>
+  );
+}
+
+export function AdminAnalyticsPage() {
+  const [summary, setSummary] = useState<{
+    totalBookings: number;
+    confirmedBookings: number;
+    totalBookingValuePaise: string;
+    netVerifiedPaise: string;
+    outstandingPaise: string;
+    refundsCompletedPaise: string;
+    plantsBooked: number;
+    plantsAvailable: number;
+    plantsDispatched: number;
+  } | null>(null);
+  const [varieties, setVarieties] = useState<Array<{ variety: string; totalPlants: number }>>([]);
+  const [seasons, setSeasons] = useState<Array<{ id: string; name: string }>>([]);
+  const [seasonFilter, setSeasonFilter] = useState('ALL');
+
+  useEffect(() => {
+    apiFetch<typeof summary>('/admin/dashboard').then(setSummary).catch(() => {});
+    apiFetch<typeof varieties>('/admin/analytics/varieties').then(setVarieties).catch(() => {});
+    apiFetch<typeof seasons>('/admin/seasons').then(setSeasons).catch(() => {});
+  }, []);
+
+  const exportUrl =
+    seasonFilter === 'ALL'
+      ? '/api/v1/admin/reports/export'
+      : `/api/v1/admin/reports/export?seasonId=${encodeURIComponent(seasonFilter)}`;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
+            <BarChart3 className="w-6 h-6 text-[#14452B]" /> Reports &amp; Analytics
+          </h1>
+          <p className="text-xs text-[#17231C]/65">
+            Financial collections, outstanding receivables, variety demand, and CSV exports.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter report by season"
+            value={seasonFilter}
+            onChange={(e) => setSeasonFilter(e.target.value)}
+            className="px-3 py-2 rounded-xl bg-white border border-stone-200 text-xs font-semibold"
+          >
+            <option value="ALL">All Seasons</option>
+            {seasons.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+          <a
+            href={exportUrl}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold hover:bg-[#0F3822]"
+          >
+            <Download className="w-3.5 h-3.5" /> Export Bookings CSV
+          </a>
+        </div>
+      </div>
+
+      {summary && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white rounded-2xl border border-stone-200 p-5">
+            <p className="text-xs text-[#17231C]/60 font-semibold">Total Booking Value</p>
+            <p className="text-2xl font-extrabold text-[#17231C] mt-1 tabular-nums">
+              {formatInrFromPaise(summary.totalBookingValuePaise)}
+            </p>
+            <p className="text-[11px] text-[#17231C]/60 mt-1">
+              {summary.confirmedBookings} confirmed / {summary.totalBookings} total
+            </p>
+          </div>
+          <div className="bg-white rounded-2xl border border-stone-200 p-5">
+            <p className="text-xs text-[#17231C]/60 font-semibold">Verified Collections</p>
+            <p className="text-2xl font-extrabold text-[#14452B] mt-1 tabular-nums">
+              {formatInrFromPaise(summary.netVerifiedPaise)}
+            </p>
+            <p className="text-[11px] text-[#17231C]/60 mt-1">Net verified ledger receipts</p>
+          </div>
+          <div className="bg-white rounded-2xl border border-stone-200 p-5">
+            <p className="text-xs text-[#17231C]/60 font-semibold">Outstanding Balance</p>
+            <p className="text-2xl font-extrabold text-amber-800 mt-1 tabular-nums">
+              {formatInrFromPaise(summary.outstandingPaise)}
+            </p>
+            <p className="text-[11px] text-[#17231C]/60 mt-1">Due before dispatch</p>
+          </div>
+          <div className="bg-white rounded-2xl border border-stone-200 p-5">
+            <p className="text-xs text-[#17231C]/60 font-semibold">Plants Booked / Dispatched</p>
+            <p className="text-2xl font-extrabold text-[#17231C] mt-1 tabular-nums">
+              {summary.plantsBooked.toLocaleString()} / {summary.plantsDispatched.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-[#17231C]/60 mt-1">
+              {summary.plantsAvailable.toLocaleString()} currently available
+            </p>
+          </div>
+        </div>
+      )}
+
+      <div className="bg-white rounded-2xl border border-stone-200 p-6 space-y-4">
+        <h2 className="font-bold text-base text-[#17231C]">Variety Demand Breakdown</h2>
+        {varieties.length === 0 ? (
+          <p className="text-xs text-[#17231C]/60">No variety demand data recorded yet.</p>
+        ) : (
+          <div className="space-y-3">
+            {varieties.map((v) => (
+              <div key={v.variety} className="flex items-center justify-between text-sm border-b border-stone-100 pb-2">
+                <span className="font-semibold text-[#17231C]">{v.variety}</span>
+                <span className="font-bold text-[#14452B] tabular-nums">{v.totalPlants.toLocaleString()} plants</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

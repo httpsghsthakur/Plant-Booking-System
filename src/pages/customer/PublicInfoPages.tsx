@@ -18,19 +18,34 @@ export function PoliciesPage() {
   }, []);
 
   return (
-    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10">
-      <div className="bg-white rounded-2xl border border-[#214B35]/15 p-6 sm:p-8 space-y-4">
-        <h1 className="text-2xl font-bold text-[#214B35]">
+    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 space-y-6">
+      <div className="kgn-card rounded-2xl p-6 sm:p-8 space-y-4">
+        <h1 className="font-display text-2xl font-bold text-[#123B26]">
           {policy ? (i18n.language === 'hi' ? policy.titleHi : policy.title) : 'Company Policies'}
         </h1>
         {policy && (
           <>
-            <p className="text-xs text-[#17231C]/60">Policy Version: {policy.versionCode}</p>
+            <p className="text-xs font-semibold text-[#5C3D24]">Policy Version: {policy.versionCode}</p>
             <div className="whitespace-pre-line text-sm leading-relaxed text-[#17231C]/85">
               {i18n.language === 'hi' ? policy.contentHi : policy.contentEn}
             </div>
           </>
         )}
+      </div>
+
+      <div className="kgn-card rounded-2xl p-6 sm:p-8 space-y-3">
+        <h2 className="font-display text-xl font-bold text-[#123B26]">Cancellation &amp; Refund Procedure</h2>
+        <ol className="list-decimal pl-5 space-y-2 text-sm text-[#17231C]/85 leading-relaxed">
+          <li>
+            <strong>Unpaid Reservations:</strong> Unpaid reservations automatically expire after 24 hours and reserved stock is released.
+          </li>
+          <li>
+            <strong>Requesting Cancellation:</strong> Sign in to your Booking Portal, open the booking detail page, and submit a cancellation request with your reason.
+          </li>
+          <li>
+            <strong>Review &amp; Refund Decision:</strong> Nursery administration reviews the cancellation request against verified payments and plant allocation status, then records the approved refund or reversal decision in the ledger.
+          </li>
+        </ol>
       </div>
     </div>
   );
@@ -45,14 +60,48 @@ export function ContactPage() {
     apiFetch<typeof company>('/company').then(setCompany);
   }, []);
 
+  const rawEmail = company?.profile?.email?.trim() ?? '';
+  const rawPhone = company?.profile?.phone?.trim() ?? '';
+  const hasRealEmail = Boolean(rawEmail) && !rawEmail.toLowerCase().includes('admin settings');
+  const hasRealPhone = Boolean(rawPhone) && !rawPhone.toLowerCase().includes('admin settings');
+
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10">
-      <div className="bg-white rounded-2xl border border-[#214B35]/15 p-6 sm:p-8 space-y-3">
-        <h1 className="text-2xl font-bold text-[#214B35]">Contact Kishtwar Gold Nuts LLP</h1>
-        <p className="text-sm"><strong>Entity:</strong> {company?.profile?.legalName ?? 'Kishtwar Gold Nuts LLP'}</p>
-        <p className="text-sm"><strong>Address:</strong> {company?.profile?.address ?? 'Kishtwar, Jammu & Kashmir 182204, India'}</p>
-        <p className="text-sm"><strong>Email:</strong> {company?.profile?.email ?? 'Configured in Admin Settings'}</p>
-        <p className="text-sm"><strong>Phone:</strong> {company?.profile?.phone ?? 'Configured in Admin Settings'}</p>
+      <div className="kgn-card rounded-2xl p-6 sm:p-8 space-y-4">
+        <h1 className="font-display text-2xl font-bold text-[#123B26]">Contact Kishtwar Gold Nuts LLP</h1>
+        <div className="space-y-2 text-sm text-[#17231C]/85">
+          <p>
+            <strong>Entity:</strong> {company?.profile?.legalName ?? 'Kishtwar Gold Nuts LLP'}
+          </p>
+          <p>
+            <strong>Nursery Address:</strong>{' '}
+            {company?.profile?.address ?? 'Kishtwar, Jammu & Kashmir 182204, India'}
+          </p>
+          <p>
+            <strong>Email:</strong>{' '}
+            {hasRealEmail ? (
+              <a href={`mailto:${rawEmail}`} className="text-[#123B26] font-semibold underline">
+                {rawEmail}
+              </a>
+            ) : (
+              <span className="text-[#17231C]/65">
+                Official email support is being updated — please check your Booking Portal for order inquiries.
+              </span>
+            )}
+          </p>
+          <p>
+            <strong>Phone:</strong>{' '}
+            {hasRealPhone ? (
+              <a href={`tel:${rawPhone}`} className="text-[#123B26] font-semibold underline tabular-nums">
+                {rawPhone}
+              </a>
+            ) : (
+              <span className="text-[#17231C]/65">
+                Official phone support is being updated — please check your Booking Portal for order inquiries.
+              </span>
+            )}
+          </p>
+        </div>
       </div>
     </div>
   );
