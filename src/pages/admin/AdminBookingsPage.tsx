@@ -34,8 +34,43 @@ export function AdminBookingsPage() {
     remarks: '',
   });
   const [manualErr, setManualErr] = useState('');
+  const [showNewCustomer, setShowNewCustomer] = useState(false);
+  const [newCustomer, setNewCustomer] = useState({ fullName: '', mobile: '', email: '' });
+  const [savingCustomer, setSavingCustomer] = useState(false);
   const [q, setQ] = useState('');
   const [loading, setLoading] = useState(true);
+
+  const handleCreateCustomer = async () => {
+    if (!newCustomer.fullName.trim() || !newCustomer.mobile.trim()) {
+      setManualErr('Customer full name and mobile number are required.');
+      return;
+    }
+    setManualErr('');
+    setSavingCustomer(true);
+    try {
+      const created = await apiFetch<{ id: string; publicReference: string }>('/admin/customers', {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: newCustomer.fullName.trim(),
+          mobile: newCustomer.mobile.trim(),
+          email: newCustomer.email.trim() || null,
+        }),
+      });
+      const added = {
+        id: created.id,
+        fullName: newCustomer.fullName.trim(),
+        mobile: newCustomer.mobile.trim(),
+      };
+      setCustomers((prev) => [added, ...prev]);
+      setManualForm((prev) => ({ ...prev, customerId: created.id }));
+      setNewCustomer({ fullName: '', mobile: '', email: '' });
+      setShowNewCustomer(false);
+    } catch (err) {
+      setManualErr(err instanceof Error ? err.message : 'Failed to add new customer.');
+    } finally {
+      setSavingCustomer(false);
+    }
+  };
 
   const load = () => {
     setLoading(true);
@@ -188,12 +223,71 @@ export function AdminBookingsPage() {
         <form onSubmit={submitManual} className="space-y-3.5 text-xs">
           {manualErr && <div className="p-2.5 rounded-lg bg-red-50 text-red-800">{manualErr}</div>}
           <div>
-            <label className="block font-semibold mb-1">Customer</label>
-            <select required value={manualForm.customerId} onChange={(e) => setManualForm({ ...manualForm, customerId: e.target.value })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200">
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>{c.fullName} ({c.mobile})</option>
-              ))}
-            </select>
+            <div className="flex items-center justify-between mb-1">
+              <label htmlFor="manual-customer-select" className="font-semibold">
+                Customer
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowNewCustomer((v) => !v)}
+                className="text-[11px] font-bold text-[#14452B] hover:underline"
+              >
+                {showNewCustomer ? 'Cancel New Customer' : '+ Add New Customer'}
+              </button>
+            </div>
+            {showNewCustomer ? (
+              <div className="p-3 rounded-xl bg-[#F6F4EC] border border-[#14452B]/25 space-y-2.5">
+                <p className="font-bold text-[#14452B]">New Customer Details</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Full Name *"
+                    value={newCustomer.fullName}
+                    onChange={(e) => setNewCustomer((c) => ({ ...c, fullName: e.target.value }))}
+                    className="px-3 py-2 rounded-lg bg-white border border-stone-200"
+                  />
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    placeholder="Mobile Number *"
+                    value={newCustomer.mobile}
+                    onChange={(e) => setNewCustomer((c) => ({ ...c, mobile: e.target.value }))}
+                    className="px-3 py-2 rounded-lg bg-white border border-stone-200"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="email"
+                    placeholder="Email (optional)"
+                    value={newCustomer.email}
+                    onChange={(e) => setNewCustomer((c) => ({ ...c, email: e.target.value }))}
+                    className="flex-1 min-w-[180px] px-3 py-2 rounded-lg bg-white border border-stone-200"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingCustomer}
+                    onClick={handleCreateCustomer}
+                    className="px-3.5 py-2 rounded-lg bg-[#14452B] text-white font-bold hover:bg-[#0F3822] disabled:opacity-60"
+                  >
+                    {savingCustomer ? 'Saving...' : 'Save & Select'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <select
+                id="manual-customer-select"
+                required
+                value={manualForm.customerId}
+                onChange={(e) => setManualForm({ ...manualForm, customerId: e.target.value })}
+                className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200"
+              >
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.fullName} ({c.mobile})
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
