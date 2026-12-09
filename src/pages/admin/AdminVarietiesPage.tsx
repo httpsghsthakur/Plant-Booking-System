@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Edit2, Plus, Sprout } from 'lucide-react';
+import { Edit2, Plus, Sprout, Trash2 } from 'lucide-react';
 import { apiFetch, formatInrFromPaise } from '../../lib/api';
 import { Modal, StatusBadge } from '../../components/Modal';
 
@@ -10,39 +10,49 @@ interface VarietyRow {
   varietyCode: string;
   botanicalName: string;
   category: string;
+  description: string;
+  descriptionHi: string;
   plantAge: string;
+  rootstockInfo: string;
+  climaticConditions: string;
+  plantingGuide: string;
+  plantingGuideHi: string;
   minBookingQty: number;
   maxBookingQty: number;
   isActive: boolean;
   unitPricePaise: string | null;
 }
 
+const EMPTY_FORM = {
+  name: '',
+  nameHi: '',
+  varietyCode: '',
+  botanicalName: 'Juglans regia',
+  category: 'Grafted Walnut',
+  description: '',
+  descriptionHi: '',
+  plantAge: '1 Year Grafted',
+  rootstockInfo: 'Kishtwar Juglans regia seedling',
+  climaticConditions: '1,200m – 2,500m ASL',
+  plantingGuide: 'Dig 3x3x3 ft pits 4 weeks before planting.',
+  plantingGuideHi: 'रोपण से 4 सप्ताह पहले 3x3x3 फीट के गड्ढे खोदें।',
+  minBookingQty: 10,
+  maxBookingQty: 5000,
+  unitPriceInr: 700,
+  initialStockQty: 5000,
+  isActive: true,
+};
+
 export function AdminVarietiesPage() {
   const [varieties, setVarieties] = useState<VarietyRow[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [editTarget, setEditTarget] = useState<VarietyRow | null>(null);
-  const [editPriceInr, setEditPriceInr] = useState('');
-  const [editActive, setEditActive] = useState(true);
+  const [deleteTarget, setDeleteTarget] = useState<VarietyRow | null>(null);
+  const [editForm, setEditForm] = useState({ ...EMPTY_FORM });
+  const [form, setForm] = useState({ ...EMPTY_FORM });
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
-  const [form, setForm] = useState({
-    name: '',
-    nameHi: '',
-    varietyCode: '',
-    botanicalName: 'Juglans regia',
-    category: 'Grafted Walnut',
-    description: '',
-    descriptionHi: '',
-    plantAge: '1 Year Grafted',
-    rootstockInfo: 'Kishtwar Juglans regia seedling',
-    climaticConditions: '1,200m – 2,500m ASL',
-    plantingGuide: 'Dig 3x3x3 ft pits 4 weeks before planting.',
-    plantingGuideHi: 'रोपण से 4 सप्ताह पहले 3x3x3 फीट के गड्ढे खोदें।',
-    minBookingQty: 10,
-    maxBookingQty: 5000,
-    unitPriceInr: 700,
-    initialStockQty: 5000,
-  });
 
   const load = () => apiFetch<VarietyRow[]>('/admin/varieties').then(setVarieties);
   useEffect(() => {
@@ -52,6 +62,7 @@ export function AdminVarietiesPage() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr('');
+    setBusy(true);
     try {
       await apiFetch('/admin/varieties', {
         method: 'POST',
@@ -61,26 +72,92 @@ export function AdminVarietiesPage() {
         }),
       });
       setShowCreate(false);
+      setForm({ ...EMPTY_FORM });
       setMsg(`Added plant variety ${form.name} with fixed price ₹${form.unitPriceInr}.`);
       load();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to create variety');
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handleUpdatePrice = async (e: React.FormEvent) => {
+  const openEdit = (v: VarietyRow) => {
+    setEditTarget(v);
+    setErr('');
+    setEditForm({
+      name: v.name ?? '',
+      nameHi: v.nameHi ?? '',
+      varietyCode: v.varietyCode ?? '',
+      botanicalName: v.botanicalName ?? '',
+      category: v.category ?? '',
+      description: v.description ?? '',
+      descriptionHi: v.descriptionHi ?? '',
+      plantAge: v.plantAge ?? '',
+      rootstockInfo: v.rootstockInfo ?? '',
+      climaticConditions: v.climaticConditions ?? '',
+      plantingGuide: v.plantingGuide ?? '',
+      plantingGuideHi: v.plantingGuideHi ?? '',
+      minBookingQty: v.minBookingQty ?? 10,
+      maxBookingQty: v.maxBookingQty ?? 5000,
+      unitPriceInr: v.unitPricePaise ? Number(v.unitPricePaise) / 100 : 700,
+      initialStockQty: 0,
+      isActive: v.isActive,
+    });
+  };
+
+  const handleUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editTarget) return;
-    await apiFetch(`/admin/varieties/${editTarget.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        unitPricePaise: Math.round(Number(editPriceInr) * 100),
-        isActive: editActive,
-      }),
-    });
-    setMsg(`Updated ${editTarget.name} price to ₹${editPriceInr}.`);
-    setEditTarget(null);
-    load();
+    setErr('');
+    setBusy(true);
+    try {
+      await apiFetch(`/admin/varieties/${editTarget.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: editForm.name,
+          nameHi: editForm.nameHi,
+          varietyCode: editForm.varietyCode,
+          botanicalName: editForm.botanicalName,
+          category: editForm.category,
+          description: editForm.description,
+          descriptionHi: editForm.descriptionHi,
+          plantAge: editForm.plantAge,
+          rootstockInfo: editForm.rootstockInfo,
+          climaticConditions: editForm.climaticConditions,
+          plantingGuide: editForm.plantingGuide,
+          plantingGuideHi: editForm.plantingGuideHi,
+          minBookingQty: Number(editForm.minBookingQty),
+          maxBookingQty: Number(editForm.maxBookingQty),
+          unitPricePaise: Math.round(Number(editForm.unitPriceInr) * 100),
+          isActive: editForm.isActive,
+        }),
+      });
+      setMsg(`Updated ${editForm.name} details and fixed price (₹${editForm.unitPriceInr}).`);
+      setEditTarget(null);
+      load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to update variety');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setErr('');
+    setBusy(true);
+    try {
+      await apiFetch(`/admin/varieties/${deleteTarget.id}`, { method: 'DELETE' });
+      setMsg(`Deleted variety ${deleteTarget.name} (${deleteTarget.varietyCode}).`);
+      setDeleteTarget(null);
+      load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to delete variety');
+      setDeleteTarget(null);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -91,12 +168,15 @@ export function AdminVarietiesPage() {
             <Sprout className="w-6 h-6 text-[#14452B]" /> Plant Varieties &amp; Fixed Pricing
           </h1>
           <p className="text-xs text-[#17231C]/65">
-            Add walnut varieties, configure fixed seasonal prices, and set initial nursery stock.
+            Add, edit full botanical/nursery details, configure fixed seasonal prices, or delete unused varieties.
           </p>
         </div>
         <button
           type="button"
-          onClick={() => setShowCreate(true)}
+          onClick={() => {
+            setErr('');
+            setShowCreate(true);
+          }}
           className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#14452B] text-white text-xs font-bold hover:bg-[#0F3822]"
         >
           <Plus className="w-4 h-4" /> Add Plant Variety
@@ -111,12 +191,12 @@ export function AdminVarietiesPage() {
           <thead className="bg-[#F6F4EC] text-[#14452B] uppercase border-b border-stone-200">
             <tr>
               <th className="p-3.5">Code</th>
-              <th className="p-3.5">Variety Name (EN / HI)</th>
-              <th className="p-3.5">Category</th>
+              <th className="p-3.5">Variety Name &amp; Botanical</th>
+              <th className="p-3.5">Category &amp; Age</th>
               <th className="p-3.5">Fixed Price</th>
               <th className="p-3.5">Qty Limits</th>
               <th className="p-3.5">Status</th>
-              <th className="p-3.5 text-right">Edit</th>
+              <th className="p-3.5 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-200/70">
@@ -126,25 +206,38 @@ export function AdminVarietiesPage() {
                 <td className="p-3.5">
                   <div className="font-bold">{v.name}</div>
                   <div className="text-[#17231C]/65">{v.nameHi}</div>
+                  <div className="text-[11px] italic text-[#17231C]/55">{v.botanicalName}</div>
                 </td>
-                <td className="p-3.5">{v.category}</td>
+                <td className="p-3.5">
+                  <div className="font-medium">{v.category}</div>
+                  <div className="text-[11px] text-[#17231C]/60">{v.plantAge}</div>
+                </td>
                 <td className="p-3.5 font-extrabold text-[#14452B] tabular-nums">
                   {v.unitPricePaise ? formatInrFromPaise(v.unitPricePaise) : 'Not set'}
                 </td>
                 <td className="p-3.5 tabular-nums">{v.minBookingQty} – {v.maxBookingQty}</td>
                 <td className="p-3.5"><StatusBadge status={v.isActive ? 'OPEN' : 'CLOSED'} /></td>
                 <td className="p-3.5 text-right">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditTarget(v);
-                      setEditPriceInr(v.unitPricePaise ? (Number(v.unitPricePaise) / 100).toString() : '700');
-                      setEditActive(v.isActive);
-                    }}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F4EC] border border-stone-200 font-semibold"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" /> Price / Status
-                  </button>
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openEdit(v)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F4EC] border border-stone-200 font-semibold hover:bg-stone-200/60"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" /> Edit Details
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErr('');
+                        setDeleteTarget(v);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 font-semibold hover:bg-red-50"
+                      title="Delete variety"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -152,44 +245,187 @@ export function AdminVarietiesPage() {
         </table>
       </div>
 
+      {/* Add Variety Modal */}
       <Modal open={showCreate} onClose={() => setShowCreate(false)} title="Add New Plant Variety" maxWidthClass="max-w-2xl">
         <form onSubmit={handleCreate} className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <input required placeholder="Name (English)" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
-          <input required placeholder="Name (Hindi)" value={form.nameHi} onChange={(e) => setForm({ ...form, nameHi: e.target.value })} className="px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
-          <input required placeholder="Code (e.g. WAL-HOWARD)" value={form.varietyCode} onChange={(e) => setForm({ ...form, varietyCode: e.target.value })} className="px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
-          <input required placeholder="Category" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className="px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
-          <input required placeholder="Description (English)" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="sm:col-span-2 px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
-          <input required placeholder="Description (Hindi)" value={form.descriptionHi} onChange={(e) => setForm({ ...form, descriptionHi: e.target.value })} className="sm:col-span-2 px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          <div>
+            <label className="block font-semibold mb-1">Name (English)</label>
+            <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Name (Hindi)</label>
+            <input required value={form.nameHi} onChange={(e) => setForm({ ...form, nameHi: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Variety Code</label>
+            <input required placeholder="e.g. WAL-HOWARD" value={form.varietyCode} onChange={(e) => setForm({ ...form, varietyCode: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Botanical Name</label>
+            <input required value={form.botanicalName} onChange={(e) => setForm({ ...form, botanicalName: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Category</label>
+            <input required value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Plant Age</label>
+            <input required value={form.plantAge} onChange={(e) => setForm({ ...form, plantAge: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Rootstock Info</label>
+            <input required value={form.rootstockInfo} onChange={(e) => setForm({ ...form, rootstockInfo: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Climatic Conditions</label>
+            <input required value={form.climaticConditions} onChange={(e) => setForm({ ...form, climaticConditions: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-semibold mb-1">Description (English)</label>
+            <textarea required rows={2} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-semibold mb-1">Description (Hindi)</label>
+            <textarea required rows={2} value={form.descriptionHi} onChange={(e) => setForm({ ...form, descriptionHi: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-semibold mb-1">Planting Guide (English)</label>
+            <textarea required rows={2} value={form.plantingGuide} onChange={(e) => setForm({ ...form, plantingGuide: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-semibold mb-1">Planting Guide (Hindi)</label>
+            <textarea required rows={2} value={form.plantingGuideHi} onChange={(e) => setForm({ ...form, plantingGuideHi: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Min Booking Qty</label>
+            <input required type="number" min={1} value={form.minBookingQty} onChange={(e) => setForm({ ...form, minBookingQty: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Max Booking Qty</label>
+            <input required type="number" min={1} value={form.maxBookingQty} onChange={(e) => setForm({ ...form, maxBookingQty: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
           <div>
             <label className="block font-semibold mb-1">Fixed Price (₹ / plant)</label>
-            <input required type="number" min={1} value={form.unitPriceInr} onChange={(e) => setForm({ ...form, unitPriceInr: Number(e.target.value) })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+            <input required type="number" min={1} value={form.unitPriceInr} onChange={(e) => setForm({ ...form, unitPriceInr: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
           </div>
           <div>
             <label className="block font-semibold mb-1">Initial Stock Qty</label>
-            <input required type="number" min={0} value={form.initialStockQty} onChange={(e) => setForm({ ...form, initialStockQty: Number(e.target.value) })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+            <input required type="number" min={0} value={form.initialStockQty} onChange={(e) => setForm({ ...form, initialStockQty: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
           </div>
-          <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
+          <div className="sm:col-span-2 flex justify-end gap-2 pt-2 border-t border-stone-200">
             <button type="button" onClick={() => setShowCreate(false)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">Cancel</button>
-            <button type="submit" className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">Create Variety</button>
+            <button type="submit" disabled={busy} className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold disabled:opacity-60">
+              {busy ? 'Creating...' : 'Create Variety'}
+            </button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={Boolean(editTarget)} onClose={() => setEditTarget(null)} title={`Edit ${editTarget?.name ?? ''}`}>
-        <form onSubmit={handleUpdatePrice} className="space-y-4 text-xs">
+      {/* Edit All Plant Details & Fixed Price Modal */}
+      <Modal open={Boolean(editTarget)} onClose={() => setEditTarget(null)} title={`Edit Plant Details — ${editTarget?.name ?? ''}`} maxWidthClass="max-w-2xl">
+        <form onSubmit={handleUpdate} className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div>
-            <label className="block font-semibold mb-1">Fixed Seasonal Price (₹ / plant)</label>
-            <input required type="number" min={1} value={editPriceInr} onChange={(e) => setEditPriceInr(e.target.value)} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm font-bold" />
+            <label className="block font-semibold mb-1">Name (English)</label>
+            <input required value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
           </div>
-          <label className="flex items-center gap-2 font-semibold">
-            <input type="checkbox" checked={editActive} onChange={(e) => setEditActive(e.target.checked)} />
-            Active in Public Catalogue
-          </label>
-          <div className="flex justify-end gap-2">
+          <div>
+            <label className="block font-semibold mb-1">Name (Hindi)</label>
+            <input required value={editForm.nameHi} onChange={(e) => setEditForm({ ...editForm, nameHi: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Variety Code</label>
+            <input required value={editForm.varietyCode} onChange={(e) => setEditForm({ ...editForm, varietyCode: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Botanical Name</label>
+            <input required value={editForm.botanicalName} onChange={(e) => setEditForm({ ...editForm, botanicalName: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Category</label>
+            <input required value={editForm.category} onChange={(e) => setEditForm({ ...editForm, category: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Plant Age</label>
+            <input required value={editForm.plantAge} onChange={(e) => setEditForm({ ...editForm, plantAge: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Rootstock Info</label>
+            <input value={editForm.rootstockInfo} onChange={(e) => setEditForm({ ...editForm, rootstockInfo: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Climatic Conditions</label>
+            <input value={editForm.climaticConditions} onChange={(e) => setEditForm({ ...editForm, climaticConditions: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-semibold mb-1">Description (English)</label>
+            <textarea rows={2} value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-semibold mb-1">Description (Hindi)</label>
+            <textarea rows={2} value={editForm.descriptionHi} onChange={(e) => setEditForm({ ...editForm, descriptionHi: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-semibold mb-1">Planting Guide (English)</label>
+            <textarea rows={2} value={editForm.plantingGuide} onChange={(e) => setEditForm({ ...editForm, plantingGuide: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-semibold mb-1">Planting Guide (Hindi)</label>
+            <textarea rows={2} value={editForm.plantingGuideHi} onChange={(e) => setEditForm({ ...editForm, plantingGuideHi: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Min Booking Qty</label>
+            <input required type="number" min={1} value={editForm.minBookingQty} onChange={(e) => setEditForm({ ...editForm, minBookingQty: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Max Booking Qty</label>
+            <input required type="number" min={1} value={editForm.maxBookingQty} onChange={(e) => setEditForm({ ...editForm, maxBookingQty: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Fixed Price (₹ / plant)</label>
+            <input required type="number" min={1} value={editForm.unitPriceInr} onChange={(e) => setEditForm({ ...editForm, unitPriceInr: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200 font-bold" />
+          </div>
+          <div className="flex items-end pb-2">
+            <label className="flex items-center gap-2 font-semibold cursor-pointer">
+              <input type="checkbox" checked={editForm.isActive} onChange={(e) => setEditForm({ ...editForm, isActive: e.target.checked })} className="accent-[#14452B]" />
+              <span>Active in Storefront Catalogue</span>
+            </label>
+          </div>
+          <div className="sm:col-span-2 flex justify-end gap-2 pt-2 border-t border-stone-200">
             <button type="button" onClick={() => setEditTarget(null)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">Cancel</button>
-            <button type="submit" className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">Save Changes</button>
+            <button type="submit" disabled={busy} className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold disabled:opacity-60">
+              {busy ? 'Saving...' : 'Save Plant Details'}
+            </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Delete Variety Confirmation Modal */}
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title={`Delete Variety — ${deleteTarget?.name ?? ''}`}
+      >
+        {deleteTarget && (
+          <div className="space-y-4 text-xs">
+            <p className="text-[#17231C]/80 leading-relaxed">
+              Are you sure you want to permanently delete <strong>{deleteTarget.name}</strong> ({deleteTarget.varietyCode})?
+              If this variety has any existing bookings, deletion will be blocked to preserve booking history (mark it Inactive instead).
+            </p>
+            <div className="flex justify-end gap-2 pt-2 border-t border-stone-200">
+              <button type="button" onClick={() => setDeleteTarget(null)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleDelete}
+                className="px-5 py-2 rounded-xl bg-red-700 text-white font-bold hover:bg-red-800 disabled:opacity-60"
+              >
+                {busy ? 'Deleting...' : 'Confirm Delete'}
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

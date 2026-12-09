@@ -158,7 +158,7 @@ async fn main() {
         .route("/admin/dashboard", get(routes::admin::dashboard))
         .route("/admin/bookings", get(routes::admin::list_bookings).post(routes::admin_extended::create_manual_booking))
         .route("/admin/varieties", get(routes::admin_extended::list_varieties).post(routes::admin_extended::create_variety))
-        .route("/admin/varieties/:id", put(routes::admin_extended::update_variety_price))
+        .route("/admin/varieties/:id", put(routes::admin_extended::update_variety_price).delete(routes::admin_extended::delete_variety))
         .route("/admin/payments", get(routes::admin::list_payments))
         .route("/admin/payments/:id/verify", post(routes::admin::verify_payment))
         .route("/admin/payments/:id/reject", post(routes::admin::reject_payment))

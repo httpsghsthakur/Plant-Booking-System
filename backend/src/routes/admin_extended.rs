@@ -52,8 +52,15 @@ pub async fn list_varieties(State(state): State<AppState>, headers: HeaderMap) -
                pv.category, pv.description, pv.description_hi, pv.plant_age, pv.rootstock_info,
                pv.climatic_conditions, pv.planting_guide, pv.planting_guide_hi,
                pv.min_booking_qty, pv.max_booking_qty, pv.is_active,
-               (SELECT sp.unit_price_paise FROM season_prices sp JOIN seasons s ON s.id = sp.season_id
-                WHERE sp.plant_variety_id = pv.id AND sp.is_active = true AND s.status = 'OPEN' LIMIT 1) AS active_price_paise
+               (
+                 SELECT sp.unit_price_paise
+                 FROM season_prices sp
+                 JOIN seasons s ON s.id = sp.season_id
+                 WHERE sp.plant_variety_id = pv.id AND sp.is_active = true AND s.is_archived = false
+                 ORDER BY CASE s.status::text WHEN 'OPEN' THEN 0 WHEN 'PAUSED' THEN 1 WHEN 'UPCOMING' THEN 2 ELSE 3 END,
+                          s.booking_opens_at DESC
+                 LIMIT 1
+               ) AS active_price_paise
         FROM plant_varieties pv
         ORDER BY pv.name ASC
         "#,
@@ -158,9 +165,9 @@ pub async fn create_variety(
     .execute(&mut *tx)
     .await?;
 
-    // Set fixed price & initial inventory for the current OPEN season if one exists
+    // Set fixed price & initial inventory for the active/upcoming season if one exists
     if let Some(season_id) = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM seasons WHERE status = 'OPEN' AND is_archived = false ORDER BY booking_opens_at DESC LIMIT 1",
+        "SELECT id FROM seasons WHERE is_archived = false ORDER BY CASE status::text WHEN 'OPEN' THEN 0 WHEN 'PAUSED' THEN 1 WHEN 'UPCOMING' THEN 2 ELSE 3 END, booking_opens_at DESC LIMIT 1",
     )
     .fetch_optional(&mut *tx)
     .await?
@@ -205,6 +212,20 @@ pub async fn create_variety(
 pub struct UpdateVarietyPriceReq {
     pub unit_price_paise: i64,
     pub is_active: Option<bool>,
+    pub name: Option<String>,
+    pub name_hi: Option<String>,
+    pub variety_code: Option<String>,
+    pub botanical_name: Option<String>,
+    pub category: Option<String>,
+    pub description: Option<String>,
+    pub description_hi: Option<String>,
+    pub plant_age: Option<String>,
+    pub rootstock_info: Option<String>,
+    pub climatic_conditions: Option<String>,
+    pub planting_guide: Option<String>,
+    pub planting_guide_hi: Option<String>,
+    pub min_booking_qty: Option<i32>,
+    pub max_booking_qty: Option<i32>,
 }
 
 pub async fn update_variety_price(
@@ -216,18 +237,53 @@ pub async fn update_variety_price(
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("inventory:manage")?;
 
-    if let Some(active) = req.is_active {
-        sqlx::query("UPDATE plant_varieties SET is_active = $1, updated_at = NOW() WHERE id = $2")
-            .bind(active)
-            .bind(variety_id)
-            .execute(&state.pool)
-            .await?;
-    }
+    let mut tx = state.pool.begin().await?;
+
+    sqlx::query(
+        r#"
+        UPDATE plant_varieties
+        SET name = COALESCE(NULLIF($1, ''), name),
+            name_hi = COALESCE(NULLIF($2, ''), name_hi),
+            variety_code = COALESCE(NULLIF(UPPER($3), ''), variety_code),
+            botanical_name = COALESCE(NULLIF($4, ''), botanical_name),
+            category = COALESCE(NULLIF($5, ''), category),
+            description = COALESCE($6, description),
+            description_hi = COALESCE($7, description_hi),
+            plant_age = COALESCE(NULLIF($8, ''), plant_age),
+            rootstock_info = COALESCE($9, rootstock_info),
+            climatic_conditions = COALESCE($10, climatic_conditions),
+            planting_guide = COALESCE($11, planting_guide),
+            planting_guide_hi = COALESCE($12, planting_guide_hi),
+            min_booking_qty = COALESCE($13, min_booking_qty),
+            max_booking_qty = COALESCE($14, max_booking_qty),
+            is_active = COALESCE($15, is_active),
+            updated_at = NOW()
+        WHERE id = $16
+        "#,
+    )
+    .bind(req.name.as_deref().map(str::trim))
+    .bind(req.name_hi.as_deref().map(str::trim))
+    .bind(req.variety_code.as_deref().map(str::trim))
+    .bind(req.botanical_name.as_deref().map(str::trim))
+    .bind(req.category.as_deref().map(str::trim))
+    .bind(req.description.as_deref().map(str::trim))
+    .bind(req.description_hi.as_deref().map(str::trim))
+    .bind(req.plant_age.as_deref().map(str::trim))
+    .bind(req.rootstock_info.as_deref().map(str::trim))
+    .bind(req.climatic_conditions.as_deref().map(str::trim))
+    .bind(req.planting_guide.as_deref().map(str::trim))
+    .bind(req.planting_guide_hi.as_deref().map(str::trim))
+    .bind(req.min_booking_qty.map(|v| v.max(1)))
+    .bind(req.max_booking_qty.map(|v| v.max(1)))
+    .bind(req.is_active)
+    .bind(variety_id)
+    .execute(&mut *tx)
+    .await?;
 
     if let Some(season_id) = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM seasons WHERE status = 'OPEN' AND is_archived = false ORDER BY booking_opens_at DESC LIMIT 1",
+        "SELECT id FROM seasons WHERE is_archived = false ORDER BY CASE status::text WHEN 'OPEN' THEN 0 WHEN 'PAUSED' THEN 1 WHEN 'UPCOMING' THEN 2 ELSE 3 END, booking_opens_at DESC LIMIT 1",
     )
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await?
     {
         sqlx::query(
@@ -243,12 +299,60 @@ pub async fn update_variety_price(
         .bind(variety_id)
         .bind(req.unit_price_paise)
         .bind(auth.user_id.to_string())
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
     }
 
-    write_audit(&state.pool, auth.user_id, &auth.roles.join(","), "VARIETY_PRICE_UPDATED", "PlantVariety", &variety_id.to_string(), None).await;
+    tx.commit().await?;
+    write_audit(&state.pool, auth.user_id, &auth.roles.join(","), "VARIETY_UPDATED", "PlantVariety", &variety_id.to_string(), None).await;
     Ok(Json(json!({ "ok": true, "data": { "updated": true } })))
+}
+
+pub async fn delete_variety(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(variety_id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("inventory:manage")?;
+
+    let booking_refs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM booking_items WHERE plant_variety_id = $1")
+        .bind(variety_id)
+        .fetch_one(&state.pool)
+        .await?;
+
+    if booking_refs > 0 {
+        return Err(AppError::conflict(
+            "VARIETY_IN_USE",
+            "Cannot delete a variety that has existing bookings. Mark it Inactive instead to preserve booking history.",
+        ));
+    }
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("DELETE FROM availability_alerts WHERE plant_variety_id = $1")
+        .bind(variety_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM season_prices WHERE plant_variety_id = $1")
+        .bind(variety_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM inventory_balances WHERE plant_variety_id = $1")
+        .bind(variety_id)
+        .execute(&mut *tx)
+        .await?;
+    let res = sqlx::query("DELETE FROM plant_varieties WHERE id = $1")
+        .bind(variety_id)
+        .execute(&mut *tx)
+        .await?;
+
+    if res.rows_affected() == 0 {
+        return Err(AppError::not_found("VARIETY_NOT_FOUND", "Plant variety not found."));
+    }
+
+    tx.commit().await?;
+    write_audit(&state.pool, auth.user_id, &auth.roles.join(","), "VARIETY_DELETED", "PlantVariety", &variety_id.to_string(), None).await;
+    Ok(Json(json!({ "ok": true, "data": { "deleted": true } })))
 }
 
 // ============================================================================
