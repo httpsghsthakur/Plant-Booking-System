@@ -403,6 +403,10 @@ interface ContactInquiryRow {
   subject: string;
   message: string;
   status: 'NEW' | 'IN_PROGRESS' | 'RESOLVED';
+  adminReply?: string | null;
+  repliedBy?: string | null;
+  repliedAt?: string | null;
+  deliveryStatus?: string | null;
   createdAt: string;
 }
 
@@ -411,6 +415,11 @@ export function AdminInquiriesPage() {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'ALL' | 'NEW' | 'IN_PROGRESS' | 'RESOLVED'>('ALL');
   const [query, setQuery] = useState('');
+  const [replyTarget, setReplyTarget] = useState<ContactInquiryRow | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [replyStatus, setReplyStatus] = useState<'RESOLVED' | 'IN_PROGRESS'>('RESOLVED');
+  const [sendingReply, setSendingReply] = useState(false);
+  const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
 
   const load = () => {
@@ -432,6 +441,38 @@ export function AdminInquiriesPage() {
     });
     setMsg(`Inquiry marked ${status}.`);
     load();
+  };
+
+  const submitReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!replyTarget) return;
+    setErr('');
+    setSendingReply(true);
+    try {
+      const res = await apiFetch<{ deliveryStatus: string; status: string }>(
+        `/admin/inquiries/${replyTarget.id}/reply`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ replyMessage: replyText, status: replyStatus }),
+        },
+      );
+      const deliveryLabel =
+        res.deliveryStatus === 'EMAIL_SENT'
+          ? 'Reply emailed to customer and saved.'
+          : res.deliveryStatus === 'NO_EMAIL_ON_FILE'
+            ? 'Reply saved (customer did not provide an email — use WhatsApp/Call below).'
+            : res.deliveryStatus === 'AWAITING_CONFIGURATION'
+              ? 'Reply saved (email provider AWAITING_CONFIGURATION — use Email/WhatsApp link if needed).'
+              : `Reply saved (${res.deliveryStatus}).`;
+      setMsg(deliveryLabel);
+      setReplyTarget(null);
+      setReplyText('');
+      load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to send reply.');
+    } finally {
+      setSendingReply(false);
+    }
   };
 
   const filtered = items.filter((item) => {
@@ -519,38 +560,141 @@ export function AdminInquiriesPage() {
 
               <p className="text-sm text-[#17231C]/85 whitespace-pre-line leading-relaxed">{inq.message}</p>
 
-              <div className="flex flex-wrap justify-end gap-2 pt-1">
-                {inq.status !== 'IN_PROGRESS' && (
+              {inq.adminReply && (
+                <div className="p-3.5 rounded-xl bg-[#F6F4EC] border border-[#14452B]/20 space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-[#14452B]">
+                      Official Reply {inq.repliedBy ? `(${inq.repliedBy})` : ''}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-white border border-stone-200 font-semibold text-[#17231C]/75">
+                      {inq.deliveryStatus ?? 'RECORDED'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#17231C]/85 whitespace-pre-line">{inq.adminReply}</p>
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-between items-center gap-2 pt-1">
+                <div className="flex flex-wrap gap-2 text-[11px]">
+                  {inq.email && (
+                    <a
+                      href={`mailto:${inq.email}?subject=${encodeURIComponent(`Re: [${inq.publicReference}] ${inq.subject}`)}&body=${encodeURIComponent(inq.adminReply ?? '')}`}
+                      className="px-2.5 py-1 rounded-lg border border-stone-200 bg-stone-50 font-semibold hover:bg-stone-100"
+                    >
+                      Open in Email
+                    </a>
+                  )}
+                  <a
+                    href={`https://wa.me/${inq.mobile.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hello ${inq.fullName}, regarding your inquiry ${inq.publicReference}: ${inq.adminReply ?? ''}`)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-900 font-semibold hover:bg-emerald-100"
+                  >
+                    WhatsApp
+                  </a>
+                </div>
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => updateStatus(inq.id, 'IN_PROGRESS')}
-                    className="px-3 py-1.5 rounded-lg border border-amber-300 text-amber-900 font-semibold hover:bg-amber-50"
+                    onClick={() => {
+                      setReplyTarget(inq);
+                      setReplyText(inq.adminReply ?? '');
+                      setReplyStatus('RESOLVED');
+                      setErr('');
+                    }}
+                    className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-[#14452B] text-white font-semibold hover:bg-[#0F3822]"
                   >
-                    Mark In Progress
+                    <Send className="w-3.5 h-3.5" /> {inq.adminReply ? 'Update Reply' : 'Reply'}
                   </button>
-                )}
-                {inq.status !== 'RESOLVED' ? (
-                  <button
-                    type="button"
-                    onClick={() => updateStatus(inq.id, 'RESOLVED')}
-                    className="px-3.5 py-1.5 rounded-lg bg-[#14452B] text-white font-semibold hover:bg-[#0F3822]"
-                  >
-                    Mark Resolved
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => updateStatus(inq.id, 'NEW')}
-                    className="px-3 py-1.5 rounded-lg border border-stone-300 text-[#17231C] font-semibold hover:bg-stone-50"
-                  >
-                    Reopen
-                  </button>
-                )}
+                  {inq.status !== 'IN_PROGRESS' && (
+                    <button
+                      type="button"
+                      onClick={() => updateStatus(inq.id, 'IN_PROGRESS')}
+                      className="px-3 py-1.5 rounded-lg border border-amber-300 text-amber-900 font-semibold hover:bg-amber-50"
+                    >
+                      Mark In Progress
+                    </button>
+                  )}
+                  {inq.status !== 'RESOLVED' ? (
+                    <button
+                      type="button"
+                      onClick={() => updateStatus(inq.id, 'RESOLVED')}
+                      className="px-3 py-1.5 rounded-lg border border-stone-300 text-[#17231C] font-semibold hover:bg-stone-50"
+                    >
+                      Mark Resolved
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => updateStatus(inq.id, 'NEW')}
+                      className="px-3 py-1.5 rounded-lg border border-stone-300 text-[#17231C] font-semibold hover:bg-stone-50"
+                    >
+                      Reopen
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           ))}
         </div>
       )}
+
+      <Modal
+        open={Boolean(replyTarget)}
+        onClose={() => setReplyTarget(null)}
+        title={replyTarget ? `Reply to ${replyTarget.fullName} (${replyTarget.publicReference})` : 'Reply'}
+      >
+        {replyTarget && (
+          <form onSubmit={submitReply} className="space-y-4 text-xs">
+            {err && <div className="p-2.5 rounded-lg bg-red-50 text-red-800">{err}</div>}
+            <div className="p-3 rounded-xl bg-[#F6F4EC] border border-stone-200 space-y-1">
+              <p className="font-bold text-[#14452B]">{replyTarget.subject}</p>
+              <p className="text-[#17231C]/80">{replyTarget.message}</p>
+              <p className="text-[11px] text-[#17231C]/60">
+                Contact: {replyTarget.mobile} {replyTarget.email ? `• ${replyTarget.email}` : '(No email provided)'}
+              </p>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Your Reply</label>
+              <textarea
+                required
+                rows={4}
+                placeholder="Write your reply to the customer..."
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Status After Reply</label>
+              <select
+                value={replyStatus}
+                onChange={(e) => setReplyStatus(e.target.value as 'RESOLVED' | 'IN_PROGRESS')}
+                className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200"
+              >
+                <option value="RESOLVED">Resolved</option>
+                <option value="IN_PROGRESS">In Progress</option>
+              </select>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-stone-200">
+              <button
+                type="button"
+                onClick={() => setReplyTarget(null)}
+                className="px-4 py-2 rounded-xl border border-stone-300 font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={sendingReply}
+                className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold disabled:opacity-60"
+              >
+                {sendingReply ? 'Sending...' : 'Save & Send Reply'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </div>
   );
 }

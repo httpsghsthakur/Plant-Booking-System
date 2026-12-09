@@ -1050,7 +1050,8 @@ pub async fn list_contact_inquiries(
 
     let rows = sqlx::query(
         r#"
-        SELECT id, public_reference, full_name, mobile, email, subject, message, status, created_at
+        SELECT id, public_reference, full_name, mobile, email, subject, message, status,
+               admin_reply, replied_by, replied_at, delivery_status, created_at
         FROM contact_inquiries
         ORDER BY created_at DESC
         LIMIT 200
@@ -1071,6 +1072,10 @@ pub async fn list_contact_inquiries(
                 "subject": r.try_get::<String, _>("subject").ok(),
                 "message": r.try_get::<String, _>("message").ok(),
                 "status": r.try_get::<String, _>("status").ok(),
+                "adminReply": r.try_get::<Option<String>, _>("admin_reply").ok().flatten(),
+                "repliedBy": r.try_get::<Option<String>, _>("replied_by").ok().flatten(),
+                "repliedAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("replied_at").ok().flatten(),
+                "deliveryStatus": r.try_get::<Option<String>, _>("delivery_status").ok().flatten(),
                 "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
             })
         })
@@ -1107,4 +1112,117 @@ pub async fn update_contact_inquiry_status(
 
     write_audit(&state.pool, auth.user_id, &auth.roles.join(","), "INQUIRY_STATUS_UPDATED", "ContactInquiry", &id.to_string(), Some(&status)).await;
     Ok(Json(json!({ "ok": true, "data": { "status": status } })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyInquiryReq {
+    pub reply_message: String,
+    pub status: Option<String>,
+}
+
+pub async fn reply_to_contact_inquiry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<ReplyInquiryReq>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("dashboard:view")?;
+
+    let reply_msg = req.reply_message.trim();
+    if reply_msg.is_empty() || reply_msg.len() > 2000 {
+        return Err(AppError::bad_request(
+            "INVALID_REPLY",
+            "Reply message is required and must be at most 2,000 characters.",
+        ));
+    }
+
+    let inq = sqlx::query(
+        "SELECT public_reference, full_name, mobile, email, subject FROM contact_inquiries WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("INQUIRY_NOT_FOUND", "Contact inquiry not found."))?;
+
+    let public_ref: String = inq.try_get("public_reference")?;
+    let full_name: String = inq.try_get("full_name")?;
+    let email: Option<String> = inq.try_get("email")?;
+    let subject: String = inq.try_get("subject")?;
+
+    let next_status = match req.status.as_deref().unwrap_or("RESOLVED").trim().to_uppercase().as_str() {
+        "IN_PROGRESS" => "IN_PROGRESS",
+        _ => "RESOLVED",
+    };
+
+    // Attempt real email delivery via Resend if RESEND_API_KEY and customer email are configured.
+    let mut delivery_status = if email.is_none() {
+        "NO_EMAIL_ON_FILE".to_string()
+    } else {
+        "AWAITING_CONFIGURATION".to_string()
+    };
+
+    if let (Some(to_email), Ok(resend_key)) = (
+        email.as_deref().filter(|s| !s.trim().is_empty()),
+        std::env::var("RESEND_API_KEY").map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
+    ) {
+        let from_addr = std::env::var("MAIL_FROM")
+            .unwrap_or_else(|_| "Kishtwar Gold Nuts LLP <onboarding@resend.dev>".to_string());
+        let client = reqwest::Client::new();
+        let resp = client
+            .post("https://api.resend.com/emails")
+            .bearer_auth(resend_key)
+            .json(&json!({
+                "from": from_addr,
+                "to": [to_email],
+                "subject": format!("Re: [{public_ref}] {subject}"),
+                "text": format!("Hello {full_name},\n\n{reply_msg}\n\n— Kishtwar Gold Nuts LLP\nReference: {public_ref}")
+            }))
+            .send()
+            .await;
+        delivery_status = match resp {
+            Ok(r) if r.status().is_success() => "EMAIL_SENT".to_string(),
+            _ => "EMAIL_FAILED".to_string(),
+        };
+    }
+
+    sqlx::query(
+        r#"
+        UPDATE contact_inquiries
+        SET admin_reply = $1,
+            replied_by = $2,
+            replied_at = NOW(),
+            delivery_status = $3,
+            status = $4
+        WHERE id = $5
+        "#,
+    )
+    .bind(reply_msg)
+    .bind(&auth.email)
+    .bind(&delivery_status)
+    .bind(next_status)
+    .bind(id)
+    .execute(&state.pool)
+    .await?;
+
+    write_audit(
+        &state.pool,
+        auth.user_id,
+        &auth.roles.join(","),
+        "INQUIRY_REPLIED",
+        "ContactInquiry",
+        &id.to_string(),
+        Some(&delivery_status),
+    )
+    .await;
+
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "replied": true,
+            "status": next_status,
+            "deliveryStatus": delivery_status
+        }
+    })))
 }

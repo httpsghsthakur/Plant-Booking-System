@@ -483,6 +483,11 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );"#,
         r#"ALTER TABLE plant_varieties ADD COLUMN IF NOT EXISTS image_url TEXT;"#,
+        r#"ALTER TABLE contact_inquiries
+            ADD COLUMN IF NOT EXISTS admin_reply TEXT,
+            ADD COLUMN IF NOT EXISTS replied_by TEXT,
+            ADD COLUMN IF NOT EXISTS replied_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS delivery_status TEXT;"#,
     ];
 
     for sql in statements {

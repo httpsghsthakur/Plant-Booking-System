@@ -178,6 +178,7 @@ async fn main() {
         .route("/admin/notifications/broadcast", post(routes::admin_extended::send_broadcast_notification))
         .route("/admin/inquiries", get(routes::admin_extended::list_contact_inquiries))
         .route("/admin/inquiries/:id", axum::routing::patch(routes::admin_extended::update_contact_inquiry_status))
+        .route("/admin/inquiries/:id/reply", post(routes::admin_extended::reply_to_contact_inquiry))
         .route("/admin/team", get(routes::admin_extended::list_team))
         .route("/admin/team/role", post(routes::admin_extended::assign_team_role))
         .route("/admin/i18n/translations", get(routes::admin_extended::list_translation_overrides).put(routes::admin_extended::update_translation_override))
