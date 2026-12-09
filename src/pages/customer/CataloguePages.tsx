@@ -45,10 +45,10 @@ export function CataloguePage() {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-8">
-      <div className="bg-white rounded-2xl border border-stone-200/80 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+      <div className="kgn-card rounded-2xl p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-bold uppercase tracking-wider text-[#14452B]">{t('catalogue.eyebrow')}</p>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#17231C] mt-0.5">{t('catalogue.title')}</h1>
+          <p className="text-[11px] font-bold uppercase tracking-widest text-[#5C3D24]">{t('catalogue.eyebrow')}</p>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#17231C] mt-1">{t('catalogue.title')}</h1>
           <p className="text-sm text-[#17231C]/70 mt-1">{t('catalogue.subtitle')}</p>
         </div>
         <div className="relative w-full sm:w-80">
@@ -58,7 +58,7 @@ export function CataloguePage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('catalogue.searchPlaceholder')}
-            className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+            className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm focus:outline-none focus:ring-2 focus:ring-[#123B26]"
           />
         </div>
       </div>
@@ -66,63 +66,71 @@ export function CataloguePage() {
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {[1, 2, 3].map((n) => (
-            <div key={n} className="h-64 rounded-2xl bg-white/80 animate-pulse border border-stone-200" />
+            <div key={n} className="h-64 rounded-2xl bg-[#FDFCF8] animate-pulse border border-[#E2DDD0]" />
           ))}
         </div>
       ) : plants.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-stone-200 p-12 text-center space-y-3">
-          <Sprout className="w-8 h-8 mx-auto text-[#14452B]" />
+        <div className="kgn-card rounded-2xl p-12 text-center space-y-3">
+          <Sprout className="w-8 h-8 mx-auto text-[#123B26]" />
           <p className="font-bold text-[#17231C]">{t('catalogue.noResults')}</p>
           <p className="text-sm text-[#17231C]/65">{t('catalogue.noResultsDesc')}</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {plants.map((p) => (
-            <div
-              key={p.id}
-              className="bg-white rounded-2xl border border-stone-200/90 p-6 flex flex-col justify-between shadow-xs hover:shadow-md transition-shadow"
-            >
-              <div>
-                <div className="flex items-center justify-between text-xs mb-3">
-                  <span className="px-2.5 py-1 rounded-md bg-[#E7F2EA] text-[#14452B] font-bold">
-                    {p.varietyCode}
-                  </span>
-                  <span className="font-semibold text-[#14452B] tabular-nums">
-                    {p.availableQty.toLocaleString()} {t('catalogue.inStock')}
-                  </span>
-                </div>
-                <h2 className="text-lg font-bold text-[#17231C]">{isHi ? p.nameHi : p.name}</h2>
-                <p className="text-xs italic text-[#17231C]/60 mb-3">{p.botanicalName}</p>
-                <p className="text-sm text-[#17231C]/80 line-clamp-3 leading-relaxed">
-                  {isHi ? p.descriptionHi : p.description}
-                </p>
-              </div>
-              <div className="mt-6 pt-4 border-t border-stone-200/80 flex items-center justify-between">
+          {plants.map((p) => {
+            const inStock = p.availableQty > 0;
+            return (
+              <div
+                key={p.id}
+                className="kgn-card-interactive rounded-2xl overflow-hidden flex flex-col justify-between"
+              >
                 <div>
-                  <p className="text-xl font-extrabold text-[#14452B] tabular-nums">
-                    {p.unitPricePaise ? formatInrFromPaise(p.unitPricePaise) : '—'}
-                  </p>
-                  <p className="text-[11px] text-[#17231C]/60">
-                    {t('catalogue.minQty')} {p.minBookingQty}
-                  </p>
+                  <div className="px-5 py-3 bg-[#F3EFE4] border-b border-[#E2DDD0] flex items-center justify-between text-xs">
+                    <span className="px-2.5 py-0.5 rounded-md bg-[#123B26] text-[#FDFCF8] font-bold tracking-wide">
+                      {p.varietyCode}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#123B26] tabular-nums">
+                      <span className={`w-2 h-2 rounded-full ${inStock ? 'bg-emerald-600' : 'bg-stone-400'}`} />
+                      {p.availableQty.toLocaleString()} {t('catalogue.inStock')}
+                    </span>
+                  </div>
+                  <div className="p-6">
+                    <h2 className="font-display text-xl font-bold text-[#17231C] leading-snug">
+                      {isHi ? p.nameHi : p.name}
+                    </h2>
+                    <p className="text-xs italic text-[#5C3D24]/85 mt-0.5 mb-3">{p.botanicalName}</p>
+                    <p className="text-sm text-[#17231C]/80 line-clamp-3 leading-relaxed">
+                      {isHi ? p.descriptionHi : p.description}
+                    </p>
+                  </div>
                 </div>
-                <div className="flex gap-2">
-                  <Link
-                    to={`/plants/${p.slug}`}
-                    className="px-3.5 py-2 rounded-xl border border-stone-300 text-xs font-semibold hover:bg-[#F6F4EC]"
-                  >
-                    {t('catalogue.specs')}
-                  </Link>
-                  <Link
-                    to={`/booking/checkout?variety=${p.id}`}
-                    className="px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold hover:bg-[#0F3822]"
-                  >
-                    {t('catalogue.book')}
-                  </Link>
+                <div className="px-6 py-4 bg-[#FAF8F2] border-t border-[#E5E0D3] flex items-center justify-between">
+                  <div>
+                    <p className="text-xl font-extrabold text-[#123B26] tabular-nums">
+                      {p.unitPricePaise ? formatInrFromPaise(p.unitPricePaise) : '—'}
+                    </p>
+                    <p className="text-[11px] text-[#17231C]/60">
+                      {t('catalogue.minQty')} {p.minBookingQty}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <Link
+                      to={`/plants/${p.slug}`}
+                      className="px-3.5 py-2 rounded-xl border border-[#D4CEC0] bg-white text-xs font-semibold hover:bg-[#F3EFE4] transition-colors"
+                    >
+                      {t('catalogue.specs')}
+                    </Link>
+                    <Link
+                      to={`/booking/checkout?variety=${p.id}`}
+                      className="px-4 py-2 rounded-xl bg-[#123B26] text-white text-xs font-bold hover:bg-[#0B2618] transition-colors active:scale-[0.98]"
+                    >
+                      {t('catalogue.book')}
+                    </Link>
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

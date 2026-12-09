@@ -8,10 +8,12 @@ import {
   CalendarRange,
   CheckSquare,
   ClipboardList,
+  ExternalLink,
   FileSpreadsheet,
   Globe,
   LayoutDashboard,
   Leaf,
+  LogOut,
   Menu,
   RotateCcw,
   Settings,
@@ -24,23 +26,8 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { LanguageSwitcher } from './LanguageSwitcher';
 
-const ADMIN_LINKS = [
-  { to: '/admin', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/admin/seasons', label: 'Seasons & Booking', icon: CalendarRange },
-  { to: '/admin/bookings', label: 'Bookings', icon: ClipboardList },
-  { to: '/admin/payments/verification', label: 'Payments', icon: CheckSquare },
-  { to: '/admin/inventory', label: 'Inventory', icon: Boxes },
-  { to: '/admin/dispatch', label: 'Dispatch & Delivery', icon: Truck },
-  { to: '/admin/refunds', label: 'Cancellations & Refunds', icon: RotateCcw },
-  { to: '/admin/customers', label: 'Customers (CRM)', icon: Users },
-  { to: '/admin/analytics', label: 'Reports & Analytics', icon: BarChart3 },
-  { to: '/admin/imports', label: 'Imports (CSV/Excel)', icon: FileSpreadsheet },
-  { to: '/admin/audit-logs', label: 'Audit Logs', icon: ShieldAlert },
-  { to: '/admin/settings', label: 'Settings', icon: Settings },
-];
-
 export function AdminLayout() {
-  const { user, loading } = useAuth();
+  const { user, loading, logout } = useAuth();
   const { t } = useTranslation();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -50,91 +37,157 @@ export function AdminLayout() {
     return <Navigate to="/login" replace />;
   }
 
-  const adminLinks = [
-    { to: '/admin', label: t('admin.dashboard'), icon: LayoutDashboard },
-    { to: '/admin/seasons', label: t('admin.seasons'), icon: CalendarRange },
-    { to: '/admin/bookings', label: t('admin.bookings'), icon: ClipboardList },
-    { to: '/admin/varieties', label: 'Plant Varieties', icon: Sprout },
-    { to: '/admin/payments/verification', label: t('admin.payments'), icon: CheckSquare },
-    { to: '/admin/inventory', label: t('admin.inventory'), icon: Boxes },
-    { to: '/admin/dispatch', label: t('admin.dispatch'), icon: Truck },
-    { to: '/admin/refunds', label: t('admin.refunds'), icon: RotateCcw },
-    { to: '/admin/customers', label: t('admin.customers'), icon: Users },
-    { to: '/admin/notifications', label: 'Notifications', icon: Bell },
-    { to: '/admin/languages', label: 'Languages', icon: Globe },
-    { to: '/admin/team', label: 'Team & Roles', icon: UserCheck },
-    { to: '/admin/analytics', label: t('admin.analytics'), icon: BarChart3 },
-    { to: '/admin/imports', label: t('admin.imports'), icon: FileSpreadsheet },
-    { to: '/admin/audit-logs', label: t('admin.auditLogs'), icon: ShieldAlert },
-    { to: '/admin/settings', label: t('admin.settings'), icon: Settings },
+  const navGroups = [
+    {
+      title: 'Operations',
+      items: [
+        { to: '/admin', label: t('admin.dashboard'), icon: LayoutDashboard },
+        { to: '/admin/seasons', label: t('admin.seasons'), icon: CalendarRange },
+        { to: '/admin/bookings', label: t('admin.bookings'), icon: ClipboardList },
+        { to: '/admin/payments/verification', label: t('admin.payments'), icon: CheckSquare },
+        { to: '/admin/dispatch', label: t('admin.dispatch'), icon: Truck },
+        { to: '/admin/refunds', label: t('admin.refunds'), icon: RotateCcw },
+      ],
+    },
+    {
+      title: 'Catalogue & Stock',
+      items: [
+        { to: '/admin/varieties', label: 'Plant Varieties', icon: Sprout },
+        { to: '/admin/inventory', label: t('admin.inventory'), icon: Boxes },
+      ],
+    },
+    {
+      title: 'Customers & Comms',
+      items: [
+        { to: '/admin/customers', label: t('admin.customers'), icon: Users },
+        { to: '/admin/notifications', label: 'Notifications', icon: Bell },
+        { to: '/admin/analytics', label: t('admin.analytics'), icon: BarChart3 },
+      ],
+    },
+    {
+      title: 'System & Access',
+      items: [
+        { to: '/admin/imports', label: t('admin.imports'), icon: FileSpreadsheet },
+        { to: '/admin/languages', label: 'Languages', icon: Globe },
+        { to: '/admin/team', label: 'Team & Roles', icon: UserCheck },
+        { to: '/admin/audit-logs', label: t('admin.auditLogs'), icon: ShieldAlert },
+        { to: '/admin/settings', label: t('admin.settings'), icon: Settings },
+      ],
+    },
   ];
 
+  const allItems = navGroups.flatMap((g) => g.items);
+  const currentItem = allItems.find((item) => item.to === location.pathname);
+
   return (
-    <div className="min-h-screen flex bg-[#F5F7F5] text-[#17231C] pb-20 md:pb-0">
+    <div className="min-h-screen flex bg-[#F4F2EA] text-[#17231C] pb-20 md:pb-0">
       {/* Desktop Deep Forest Green Sidebar */}
       <aside
         className={`hidden md:flex ${
           sidebarOpen ? 'w-64' : 'w-16'
-        } bg-[#0F3822] text-white flex-col transition-all shrink-0`}
+        } bg-[#0B2618] text-white flex-col transition-all duration-200 shrink-0 border-r border-white/10`}
       >
         <div className="h-16 px-4 flex items-center justify-between border-b border-white/10">
           {sidebarOpen && (
-            <div className="flex items-center gap-2">
-              <span className="w-7 h-7 rounded bg-[#C5A46B] text-[#0F3822] flex items-center justify-center">
+            <div className="flex items-center gap-2.5">
+              <span className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#DFC085] to-[#B88E46] text-[#0B2618] flex items-center justify-center shadow-xs">
                 <Leaf className="w-4 h-4" />
               </span>
               <div className="leading-tight">
-                <span className="block font-bold text-xs text-white">{t('brand')}</span>
-                <span className="block text-[10px] text-[#C5A46B]">{t('admin.portal')}</span>
+                <span className="block font-display font-bold text-sm text-white">{t('brand')}</span>
+                <span className="block text-[10px] text-[#C69D58] font-medium tracking-wide">
+                  {t('admin.portal')}
+                </span>
               </div>
             </div>
           )}
           <button
             type="button"
             onClick={() => setSidebarOpen(!sidebarOpen)}
-            className="p-1.5 rounded hover:bg-white/10"
+            className="p-1.5 rounded-lg hover:bg-white/10 transition-colors"
             aria-label="Toggle sidebar"
           >
             <Menu className="w-4 h-4" />
           </button>
         </div>
 
-        <nav className="flex-1 py-4 space-y-1 px-2">
-          {adminLinks.map((item) => {
-            const Icon = item.icon;
-            const active = location.pathname === item.to;
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
-                  active ? 'bg-white/15 text-white' : 'text-white/75 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                {sidebarOpen && <span>{item.label}</span>}
-              </Link>
-            );
-          })}
+        <nav className="flex-1 py-4 space-y-5 px-2.5 overflow-y-auto">
+          {navGroups.map((group) => (
+            <div key={group.title} className="space-y-1">
+              {sidebarOpen && (
+                <p className="px-3 text-[10px] font-bold uppercase tracking-widest text-white/40 mb-1.5">
+                  {group.title}
+                </p>
+              )}
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = location.pathname === item.to;
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    title={item.label}
+                    className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-[#17482E] text-[#DFC085] font-semibold border-l-2 border-[#C69D58]'
+                        : 'text-white/75 hover:bg-white/[0.07] hover:text-white'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    {sidebarOpen && <span className="truncate">{item.label}</span>}
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         <div className="p-3 border-t border-white/10 text-xs text-white/70 space-y-2">
           {sidebarOpen && (
             <>
               <LanguageSwitcher className="w-full justify-between" />
-              <p className="font-semibold text-white truncate">{user.fullName}</p>
-              <p className="truncate text-[11px]">{user.roles.join(', ')}</p>
-              <Link to="/" className="inline-block mt-1 text-[#C5A46B] hover:underline">
-                ← Customer Storefront
-              </Link>
+              <div className="pt-1">
+                <p className="font-semibold text-white truncate">{user.fullName}</p>
+                <p className="truncate text-[11px] text-[#C69D58]/90">{user.roles.join(', ')}</p>
+              </div>
             </>
           )}
         </div>
       </aside>
 
-      <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-x-auto max-w-[1440px] mx-auto w-full">
-        <Outlet />
-      </main>
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Sticky Admin Workspace Topbar */}
+        <header className="sticky top-0 z-20 h-14 bg-[#FDFCF8]/95 backdrop-blur-md border-b border-[#E2DDD0] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-[#17231C]/50 font-medium hidden sm:inline">{t('admin.portal')}</span>
+            <span className="text-[#17231C]/35 hidden sm:inline">/</span>
+            <span className="font-bold text-sm text-[#123B26] truncate">
+              {currentItem?.label ?? t('admin.dashboard')}
+            </span>
+          </div>
+          <div className="flex items-center gap-2.5 text-xs">
+            <Link
+              to="/plants"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4CEC0] bg-white font-semibold text-[#17231C] hover:bg-[#F3EFE4] transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-[#123B26]" />
+              <span className="hidden sm:inline">Storefront</span>
+            </Link>
+            <button
+              type="button"
+              onClick={logout}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#123B26] text-white font-semibold hover:bg-[#0B2618] transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{t('nav.logout')}</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-x-auto max-w-[1440px] mx-auto w-full">
+          <Outlet />
+        </main>
+      </div>
 
       {/* Fixed Mobile Bottom Navigation */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0F3822] text-white border-t border-white/10 grid grid-cols-5 text-[10px] py-2 z-40">

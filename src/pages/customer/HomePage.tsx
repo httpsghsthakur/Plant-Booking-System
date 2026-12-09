@@ -5,8 +5,10 @@ import {
   ArrowRight,
   Calendar,
   CheckCircle2,
+  ChevronDown,
   Clock,
   HelpCircle,
+  Mountain,
   ShieldCheck,
   Sprout,
   Truck,
@@ -43,6 +45,7 @@ export function HomePage() {
   const [plants, setPlants] = useState<PlantItem[]>([]);
   const [season, setSeason] = useState<SeasonInfo | null>(null);
   const [loading, setLoading] = useState(true);
+  const [openFaq, setOpenFaq] = useState<number>(0);
 
   useEffect(() => {
     Promise.all([
@@ -66,13 +69,13 @@ export function HomePage() {
   ];
 
   return (
-    <div className="space-y-16 pb-12">
-      {/* Hero Section */}
-      <section className="bg-[#0F3822] text-white">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-14 sm:py-20 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-          <div className="lg:col-span-7 space-y-5">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-[#D7B77B] text-xs font-semibold">
-              <Sprout className="w-4 h-4" />
+    <div className="space-y-20 pb-14">
+      {/* Editorial Orchard Hero */}
+      <section className="kgn-contour-bg text-white border-b border-[#081F13]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-14 sm:py-20 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+          <div className="lg:col-span-7 space-y-6">
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 border border-white/15 text-[#DFC085] text-xs font-semibold tracking-wide">
+              <Sprout className="w-3.5 h-3.5" />
               <span>
                 {season
                   ? `${isHi && season.nameHi ? season.nameHi : season.name} • ${t('hero.prebooking')} ${season.status}`
@@ -80,62 +83,94 @@ export function HomePage() {
               </span>
             </div>
 
-            <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-tight">
+            <h1 className="font-display text-3xl sm:text-5xl lg:text-[3.35rem] font-bold tracking-tight leading-[1.12] text-[#FDFCF8]">
               {t('hero.title')}
             </h1>
 
-            <p className="text-base sm:text-lg text-white/85 max-w-2xl leading-relaxed">
+            <p className="text-base sm:text-lg text-[#E8E2D0]/85 max-w-2xl leading-relaxed">
               {t('hero.subtitle')}
             </p>
 
-            <div className="flex flex-wrap gap-3 pt-2">
+            <div className="flex flex-wrap items-center gap-3 pt-1">
               <Link
                 to="/plants"
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#D7B77B] text-[#0F3822] font-bold text-sm hover:bg-[#e1c692] transition-colors"
+                className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#C69D58] text-[#0B2618] font-bold text-sm hover:bg-[#d6b273] transition-colors shadow-sm active:scale-[0.98]"
               >
                 {t('hero.cta')}
                 <ArrowRight className="w-4 h-4" />
               </Link>
               <Link
                 to="/booking/checkout"
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-white/10 border border-white/25 text-white font-semibold text-sm hover:bg-white/20 transition-colors"
+                className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-white/10 border border-white/25 text-white font-semibold text-sm hover:bg-white/18 transition-colors active:scale-[0.98]"
               >
                 {t('hero.ctaSecondary')}
               </Link>
             </div>
+
+            {/* Grounded Nursery Trust Strip */}
+            <div className="pt-6 border-t border-white/15 grid grid-cols-3 gap-4 max-w-xl text-xs">
+              <div>
+                <p className="text-[#C69D58] font-semibold flex items-center gap-1">
+                  <Mountain className="w-3.5 h-3.5" /> Kishtwar, J&amp;K
+                </p>
+                <p className="text-white/70 mt-0.5">Himalayan rootstock</p>
+              </div>
+              <div>
+                <p className="text-[#C69D58] font-semibold">10% Advance</p>
+                <p className="text-white/70 mt-0.5">Locks nursery lot</p>
+              </div>
+              <div>
+                <p className="text-[#C69D58] font-semibold">Dec – Jan</p>
+                <p className="text-white/70 mt-0.5">Dormant-season dispatch</p>
+              </div>
+            </div>
           </div>
 
-          <div className="lg:col-span-5 bg-white text-[#17231C] rounded-2xl p-6 shadow-lg space-y-4">
-            <h2 className="font-bold text-lg text-[#0F3822]">{t('hero.rulesTitle')}</h2>
-            <div className="space-y-3 text-sm">
-              <div className="flex items-start gap-3">
-                <Clock className="w-5 h-5 text-[#14452B] shrink-0 mt-0.5" />
+          {/* Booking Charter Card */}
+          <div className="lg:col-span-5 bg-[#FDFCF8] text-[#17231C] rounded-2xl border border-[#DFD9C8] p-6 sm:p-7 shadow-xl space-y-5">
+            <div className="flex items-center justify-between border-b border-[#E5E0D3] pb-3.5">
+              <h2 className="font-display font-bold text-xl text-[#0E3320]">{t('hero.rulesTitle')}</h2>
+              <span className="text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded bg-[#E7EFE9] text-[#123B26]">
+                Nursery Policy
+              </span>
+            </div>
+
+            <div className="space-y-4 text-sm">
+              <div className="flex items-start gap-3.5">
+                <span className="w-8 h-8 rounded-lg bg-[#F3EFE4] border border-[#E2DDD0] flex items-center justify-center shrink-0 mt-0.5">
+                  <Clock className="w-4 h-4 text-[#5C3D24]" />
+                </span>
                 <div>
-                  <p className="font-semibold">{t('rules.resTitle')}</p>
-                  <p className="text-xs text-[#17231C]/70">{t('rules.resDesc')}</p>
+                  <p className="font-bold text-[#17231C]">{t('rules.resTitle')}</p>
+                  <p className="text-xs text-[#17231C]/70 leading-relaxed mt-0.5">{t('rules.resDesc')}</p>
                 </div>
               </div>
-              <div className="flex items-start gap-3">
-                <CheckCircle2 className="w-5 h-5 text-[#14452B] shrink-0 mt-0.5" />
+              <div className="flex items-start gap-3.5">
+                <span className="w-8 h-8 rounded-lg bg-[#EBF2ED] border border-[#D4E2D8] flex items-center justify-center shrink-0 mt-0.5">
+                  <CheckCircle2 className="w-4 h-4 text-[#123B26]" />
+                </span>
                 <div>
-                  <p className="font-semibold">{t('rules.advTitle')}</p>
-                  <p className="text-xs text-[#17231C]/70">{t('rules.advDesc')}</p>
+                  <p className="font-bold text-[#17231C]">{t('rules.advTitle')}</p>
+                  <p className="text-xs text-[#17231C]/70 leading-relaxed mt-0.5">{t('rules.advDesc')}</p>
                 </div>
               </div>
-              <div className="flex items-start gap-3">
-                <Truck className="w-5 h-5 text-[#14452B] shrink-0 mt-0.5" />
+              <div className="flex items-start gap-3.5">
+                <span className="w-8 h-8 rounded-lg bg-[#F5EFE2] border border-[#E5D7BC] flex items-center justify-center shrink-0 mt-0.5">
+                  <Truck className="w-4 h-4 text-[#8C6220]" />
+                </span>
                 <div>
-                  <p className="font-semibold">{t('rules.fullTitle')}</p>
-                  <p className="text-xs text-[#17231C]/70">{t('rules.fullDesc')}</p>
+                  <p className="font-bold text-[#17231C]">{t('rules.fullTitle')}</p>
+                  <p className="text-xs text-[#17231C]/70 leading-relaxed mt-0.5">{t('rules.fullDesc')}</p>
                 </div>
               </div>
             </div>
+
             {season && (
-              <div className="pt-3 border-t border-stone-200 flex items-center justify-between text-xs text-[#17231C]/75">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-[#14452B]">
-                  <Calendar className="w-4 h-4" /> {t('hero.dispatchWindow')}
+              <div className="pt-4 border-t border-[#E5E0D3] flex items-center justify-between text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[#123B26]">
+                  <Calendar className="w-4 h-4 text-[#C69D58]" /> {t('hero.dispatchWindow')}
                 </span>
-                <span className="font-semibold">
+                <span className="font-bold text-[#17231C] tabular-nums">
                   {new Date(season.expectedDispatchStart).toLocaleDateString(locale, { month: 'short', day: 'numeric' })} –{' '}
                   {new Date(season.expectedDispatchEnd).toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' })}
                 </span>
@@ -146,102 +181,129 @@ export function HomePage() {
       </section>
 
       {/* Available Walnut Plants */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 space-y-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 space-y-7">
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E2DDD0] pb-4">
           <div>
-            <h2 className="text-2xl sm:text-3xl font-bold text-[#17231C]">{t('nav.plants')}</h2>
+            <p className="text-[11px] font-bold uppercase tracking-widest text-[#5C3D24]">
+              Certified Nursery Stock
+            </p>
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#17231C] mt-1">{t('nav.plants')}</h2>
             <p className="text-sm text-[#17231C]/70 mt-1">{t('home.availableSub')}</p>
           </div>
-          <Link to="/plants" className="text-sm font-bold text-[#14452B] hover:underline">
-            {t('home.viewCatalogue')}
+          <Link
+            to="/plants"
+            className="inline-flex items-center gap-1.5 text-sm font-bold text-[#123B26] hover:text-[#5C3D24] transition-colors"
+          >
+            <span>{t('home.viewCatalogue')}</span>
+            <ArrowRight className="w-4 h-4" />
           </Link>
         </div>
 
         {loading ? (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {[1, 2, 3].map((n) => (
-              <div key={n} className="h-52 rounded-2xl bg-white animate-pulse border border-stone-200" />
+              <div key={n} className="h-56 rounded-2xl bg-[#FDFCF8] animate-pulse border border-[#E2DDD0]" />
             ))}
           </div>
         ) : plants.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-stone-200 p-10 text-center space-y-2">
-            <Sprout className="w-8 h-8 mx-auto text-[#14452B]" />
+          <div className="kgn-card rounded-2xl p-10 text-center space-y-2">
+            <Sprout className="w-8 h-8 mx-auto text-[#123B26]" />
             <p className="font-bold text-[#17231C]">{t('home.noVarieties')}</p>
             <p className="text-sm text-[#17231C]/65">{t('home.noVarietiesDesc')}</p>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {plants.map((p) => (
-              <div
-                key={p.id}
-                className="bg-white rounded-2xl border border-stone-200 p-6 flex flex-col justify-between shadow-xs hover:shadow-md transition-shadow"
-              >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="px-2.5 py-0.5 rounded bg-[#E7F2EA] text-[#14452B] font-bold">
+            {plants.map((p) => {
+              const inStock = p.availableQty > 0;
+              return (
+                <div
+                  key={p.id}
+                  className="kgn-card-interactive rounded-2xl overflow-hidden flex flex-col justify-between"
+                >
+                  {/* Specimen Header Bar */}
+                  <div className="px-5 py-3 bg-[#F3EFE4] border-b border-[#E2DDD0] flex items-center justify-between text-xs">
+                    <span className="px-2.5 py-0.5 rounded-md bg-[#123B26] text-[#FDFCF8] font-bold tracking-wide">
                       {p.varietyCode}
                     </span>
-                    <span className="text-[#17231C]/70 font-medium tabular-nums">
+                    <span className="inline-flex items-center gap-1.5 font-semibold tabular-nums text-[#17231C]/80">
+                      <span
+                        className={`w-2 h-2 rounded-full ${inStock ? 'bg-emerald-600' : 'bg-stone-400'}`}
+                      />
                       {p.availableQty.toLocaleString(locale)} {t('home.available')}
                     </span>
                   </div>
-                  <h3 className="text-lg font-bold text-[#17231C]">{isHi ? p.nameHi : p.name}</h3>
-                  <p className="text-xs italic text-[#17231C]/60">{p.botanicalName}</p>
-                  <p className="text-xs text-[#17231C]/75">
-                    {p.plantAge} • {p.category}
-                  </p>
-                </div>
 
-                <div className="pt-5 mt-5 border-t border-stone-200 flex items-center justify-between">
-                  <div>
-                    <p className="text-xl font-extrabold text-[#14452B] tabular-nums">
-                      {p.unitPricePaise ? formatInrFromPaise(p.unitPricePaise) : '—'}
+                  <div className="p-6 space-y-2 flex-1">
+                    <h3 className="font-display text-xl font-bold text-[#17231C] leading-snug">
+                      {isHi ? p.nameHi : p.name}
+                    </h3>
+                    <p className="text-xs italic text-[#5C3D24]/85">{p.botanicalName}</p>
+                    <p className="text-xs text-[#17231C]/75 pt-1">
+                      {p.plantAge} • {p.category}
                     </p>
-                    <p className="text-[11px] text-[#17231C]/60">{t('home.perPlant')}</p>
                   </div>
-                  <div className="flex gap-2">
-                    <Link
-                      to={`/plants/${p.slug}`}
-                      className="px-3.5 py-2 rounded-xl border border-stone-300 text-xs font-semibold hover:bg-[#F6F4EC]"
-                    >
-                      {t('home.details')}
-                    </Link>
-                    <Link
-                      to={`/booking/checkout?variety=${p.id}`}
-                      className="px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold hover:bg-[#0F3822]"
-                    >
-                      {t('home.bookNow')}
-                    </Link>
+
+                  <div className="px-6 py-4 bg-[#FAF8F2] border-t border-[#E5E0D3] flex items-center justify-between">
+                    <div>
+                      <p className="text-xl font-extrabold text-[#123B26] tabular-nums">
+                        {p.unitPricePaise ? formatInrFromPaise(p.unitPricePaise) : '—'}
+                      </p>
+                      <p className="text-[11px] text-[#17231C]/60">{t('home.perPlant')}</p>
+                    </div>
+                    <div className="flex gap-2">
+                      <Link
+                        to={`/plants/${p.slug}`}
+                        className="px-3.5 py-2 rounded-xl border border-[#D4CEC0] bg-white text-xs font-semibold hover:bg-[#F3EFE4] transition-colors"
+                      >
+                        {t('home.details')}
+                      </Link>
+                      <Link
+                        to={`/booking/checkout?variety=${p.id}`}
+                        className="px-4 py-2 rounded-xl bg-[#123B26] text-white text-xs font-bold hover:bg-[#0B2618] transition-colors active:scale-[0.98]"
+                      >
+                        {t('home.bookNow')}
+                      </Link>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
 
-      {/* Simple 3-Step How It Works */}
+      {/* Editorial 3-Step Orchard Booking Rhythm */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6">
-        <div className="bg-white rounded-2xl border border-stone-200 p-6 sm:p-10 space-y-6">
-          <h2 className="text-2xl font-bold text-[#17231C]">{t('home.howTitle')}</h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
-            <div className="p-5 rounded-xl bg-[#F6F4EC] space-y-2">
-              <span className="inline-flex w-7 h-7 rounded-full bg-[#14452B] text-white text-xs font-bold items-center justify-center">
-                1
+        <div className="kgn-card rounded-2xl p-6 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          <div className="lg:col-span-4 space-y-3">
+            <p className="text-[11px] font-bold uppercase tracking-widest text-[#5C3D24]">
+              How Allotment Works
+            </p>
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#17231C] leading-tight">
+              {t('home.howTitle')}
+            </h2>
+            <p className="text-xs text-[#17231C]/70 leading-relaxed">
+              Every reservation is tracked from advance verification through dormant-season lifting and dispatch.
+            </p>
+          </div>
+          <div className="lg:col-span-8 grid grid-cols-1 md:grid-cols-3 gap-5 text-sm">
+            <div className="p-5 rounded-xl bg-[#F6F3EA] border border-[#E2DDD0] space-y-2.5">
+              <span className="inline-flex w-7 h-7 rounded-lg bg-[#123B26] text-[#DFC085] text-xs font-bold items-center justify-center">
+                01
               </span>
               <h3 className="font-bold text-[#17231C]">{t('home.step1Title')}</h3>
               <p className="text-xs text-[#17231C]/75 leading-relaxed">{t('home.step1Desc')}</p>
             </div>
-            <div className="p-5 rounded-xl bg-[#F6F4EC] space-y-2">
-              <span className="inline-flex w-7 h-7 rounded-full bg-[#14452B] text-white text-xs font-bold items-center justify-center">
-                2
+            <div className="p-5 rounded-xl bg-[#F6F3EA] border border-[#E2DDD0] space-y-2.5">
+              <span className="inline-flex w-7 h-7 rounded-lg bg-[#123B26] text-[#DFC085] text-xs font-bold items-center justify-center">
+                02
               </span>
               <h3 className="font-bold text-[#17231C]">{t('home.step2Title')}</h3>
               <p className="text-xs text-[#17231C]/75 leading-relaxed">{t('home.step2Desc')}</p>
             </div>
-            <div className="p-5 rounded-xl bg-[#F6F4EC] space-y-2">
-              <span className="inline-flex w-7 h-7 rounded-full bg-[#14452B] text-white text-xs font-bold items-center justify-center">
-                3
+            <div className="p-5 rounded-xl bg-[#F6F3EA] border border-[#E2DDD0] space-y-2.5">
+              <span className="inline-flex w-7 h-7 rounded-lg bg-[#123B26] text-[#DFC085] text-xs font-bold items-center justify-center">
+                03
               </span>
               <h3 className="font-bold text-[#17231C]">{t('home.step3Title')}</h3>
               <p className="text-xs text-[#17231C]/75 leading-relaxed">{t('home.step3Desc')}</p>
@@ -250,22 +312,40 @@ export function HomePage() {
         </div>
       </section>
 
-      {/* FAQs */}
-      <section className="max-w-4xl mx-auto px-4 sm:px-6 space-y-4">
-        <h2 className="text-xl font-bold text-[#17231C] flex items-center gap-2">
-          <HelpCircle className="w-5 h-5 text-[#14452B]" />
-          {t('home.faqTitle')}
-        </h2>
+      {/* Interactive FAQ Accordion */}
+      <section className="max-w-4xl mx-auto px-4 sm:px-6 space-y-5">
+        <div className="flex items-center gap-2.5">
+          <HelpCircle className="w-5 h-5 text-[#123B26]" />
+          <h2 className="font-display text-2xl font-bold text-[#17231C]">{t('home.faqTitle')}</h2>
+        </div>
         <div className="space-y-3">
-          {faqs.map((item) => (
-            <div key={item.q} className="bg-white rounded-xl border border-stone-200 p-5 space-y-1.5">
-              <p className="font-bold text-sm text-[#17231C] flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-[#14452B] shrink-0" />
-                {item.q}
-              </p>
-              <p className="text-xs text-[#17231C]/75 leading-relaxed pl-6">{item.a}</p>
-            </div>
-          ))}
+          {faqs.map((item, idx) => {
+            const isOpen = openFaq === idx;
+            return (
+              <div key={item.q} className="kgn-card rounded-xl overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setOpenFaq(isOpen ? -1 : idx)}
+                  className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left hover:bg-[#FAF8F2] transition-colors"
+                >
+                  <span className="font-bold text-sm text-[#17231C] flex items-center gap-2.5">
+                    <ShieldCheck className="w-4 h-4 text-[#123B26] shrink-0" />
+                    {item.q}
+                  </span>
+                  <ChevronDown
+                    className={`w-4 h-4 text-[#17231C]/60 shrink-0 transition-transform duration-200 ${
+                      isOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                {isOpen && (
+                  <div className="px-5 pb-4 pt-1 text-xs text-[#17231C]/75 leading-relaxed pl-11 border-t border-[#ECE7DA]">
+                    {item.a}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       </section>
     </div>
