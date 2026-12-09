@@ -186,15 +186,19 @@ pub async fn login(
     let session_hash = sha256_hex(raw_session.as_bytes());
     let expires_at = Utc::now() + Duration::hours(state.config.session_ttl_hours);
 
+    let require_mfa = std::env::var("REQUIRE_STAFF_MFA").as_deref() == Ok("true");
+    let session_mfa_verified = !(is_staff && require_mfa);
+
     sqlx::query(
         r#"
         INSERT INTO sessions (id, user_id, token_hash, mfa_verified, expires_at, created_at)
-        VALUES ($1, $2, $3, true, $4, NOW())
+        VALUES ($1, $2, $3, $4, $5, NOW())
         "#,
     )
     .bind(Uuid::new_v4())
     .bind(user_id)
     .bind(&session_hash)
+    .bind(session_mfa_verified)
     .bind(expires_at)
     .execute(&state.pool)
     .await?;

@@ -695,7 +695,7 @@ pub async fn get_proof_url(
     .ok_or_else(|| AppError::not_found("PROOF_NOT_FOUND", "Payment proof not found."))?;
 
     let cust_id: Uuid = row.try_get("customer_id")?;
-    auth.require_customer_owner(cust_id)?;
+    auth.require_payment_proof_viewer(cust_id)?;
     let key: String = row.try_get("storage_object_key")?;
     let url = create_signed_download_url(&state.config.auth_secret, &key, 300)?;
     Ok(Json(json!({ "ok": true, "data": { "url": url } })))
@@ -710,11 +710,28 @@ pub struct DownloadQuery {
 
 pub async fn download_signed_file(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<DownloadQuery>,
 ) -> Result<impl IntoResponse, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    let cust_id: Uuid = sqlx::query_scalar(
+        "SELECT p.customer_id FROM payment_proofs pp JOIN payments p ON p.id = pp.payment_id WHERE pp.storage_object_key = $1 LIMIT 1",
+    )
+    .bind(&q.key)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("PROOF_NOT_FOUND", "Payment proof not found."))?;
+
+    auth.require_payment_proof_viewer(cust_id)?;
     verify_signed_download_params(&state.config.auth_secret, &q.key, q.exp, &q.sig)?;
     let bytes = read_private_local(&q.key).await?;
-    Ok(([(header::CONTENT_DISPOSITION, "inline")], bytes))
+    Ok((
+        [
+            (header::CONTENT_DISPOSITION, "inline"),
+            (header::CACHE_CONTROL, "no-store, private"),
+        ],
+        bytes,
+    ))
 }
 
 #[derive(Deserialize)]

@@ -759,19 +759,40 @@ pub struct PaymentAccountReq {
     pub ifsc_code: Option<String>,
 }
 
+fn mask_acct(val: Option<&str>) -> String {
+    let s = val.unwrap_or("").trim();
+    if s.len() <= 4 {
+        return "****".to_string();
+    }
+    format!("****{}", &s[s.len() - 4..])
+}
+
 pub async fn upsert_payment_account(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<PaymentAccountReq>,
 ) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
-    auth.require_permission("settings:manage")?;
+    auth.require_permission("payment_account:manage")?;
 
-    let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM payment_accounts WHERE is_active = true LIMIT 1")
-        .fetch_optional(&state.pool)
-        .await?;
+    let mut tx = state.pool.begin().await?;
 
-    if let Some(id) = existing {
+    let existing = sqlx::query(
+        "SELECT id, upi_id, account_number FROM payment_accounts WHERE is_active = true LIMIT 1 FOR UPDATE",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (old_upi_masked, old_acct_masked) = match &existing {
+        Some(row) => (
+            mask_acct(row.try_get::<Option<String>, _>("upi_id").ok().flatten().as_deref()),
+            mask_acct(row.try_get::<Option<String>, _>("account_number").ok().flatten().as_deref()),
+        ),
+        None => ("NONE".to_string(), "NONE".to_string()),
+    };
+
+    if let Some(row) = existing {
+        let id: Uuid = row.try_get("id")?;
         sqlx::query(
             "UPDATE payment_accounts SET label = $1, upi_id = $2, bank_name = $3, account_name = $4, account_number = $5, ifsc_code = $6, updated_by = $7, updated_at = NOW() WHERE id = $8",
         )
@@ -783,7 +804,7 @@ pub async fn upsert_payment_account(
         .bind(&req.ifsc_code)
         .bind(auth.user_id.to_string())
         .bind(id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
     } else {
         sqlx::query(
@@ -797,11 +818,37 @@ pub async fn upsert_payment_account(
         .bind(&req.account_number)
         .bind(&req.ifsc_code)
         .bind(auth.user_id.to_string())
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
     }
 
-    write_audit(&state.pool, auth.user_id, &auth.roles.join(","), "PAYMENT_ACCOUNT_UPDATED", "PaymentAccount", "PRIMARY", None).await;
+    // Atomic audit log & owner alert inside the same transaction; if audit fails, payout change rolls back.
+    sqlx::query(
+        "INSERT INTO audit_logs (id, actor_user_id, actor_type, action, entity_type, entity_id, metadata_json, created_at) VALUES ($1, $2, 'ADMIN', 'PAYMENT_ACCOUNT_UPDATED', 'PAYMENT_ACCOUNT', 'PRIMARY', $3, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(auth.user_id)
+    .bind(json!({
+        "oldUpiMasked": old_upi_masked,
+        "newUpiMasked": mask_acct(req.upi_id.as_deref()),
+        "oldAccountMasked": old_acct_masked,
+        "newAccountMasked": mask_acct(req.account_number.as_deref()),
+        "approverEmail": auth.email,
+    }))
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO notifications (id, title, body, channel, language, status, recipients_count, created_by, created_at) VALUES ($1, $2, $3, 'IN_APP', 'en', 'RECORDED', 1, $4, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind("Security Alert: Official Payout Details Changed")
+    .bind(format!("Official UPI/bank payout account was updated by {}.", auth.email))
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
     Ok(Json(json!({ "ok": true, "data": { "saved": true } })))
 }
 
@@ -820,7 +867,7 @@ pub async fn stage_import(
 ) -> Result<Json<Value>, AppError> {
     use base64::Engine;
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
-    auth.require_permission("bookings:view")?;
+    auth.require_permission("import:preview")?;
 
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(req.base64_data.trim())
@@ -914,7 +961,7 @@ pub async fn confirm_import(
     axum::extract::Path(job_id): axum::extract::Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
-    auth.require_permission("bookings:view")?;
+    auth.require_permission("import:commit")?;
 
     let mut tx = state.pool.begin().await?;
     let job = sqlx::query("SELECT status, payload_json FROM import_jobs WHERE id = $1 FOR UPDATE")

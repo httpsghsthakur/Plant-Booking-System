@@ -23,7 +23,7 @@ pub struct AuthContext {
 
 impl AuthContext {
     pub fn has_permission(&self, permission: &str) -> bool {
-        if !self.is_staff {
+        if !self.is_staff || !self.mfa_verified {
             return false;
         }
         if self.roles.iter().any(|r| r == "SUPER_ADMIN") {
@@ -36,7 +36,7 @@ impl AuthContext {
         if !self.has_permission(permission) {
             return Err(AppError::forbidden(
                 "FORBIDDEN",
-                format!("Missing required permission: {permission}"),
+                format!("Missing required permission or MFA verification: {permission}"),
             ));
         }
         Ok(())
@@ -51,6 +51,20 @@ impl AuthContext {
             _ => Err(AppError::forbidden(
                 "FORBIDDEN",
                 "You do not have permission to access this resource.",
+            )),
+        }
+    }
+
+    /// Narrower access check for private payment proofs: only booking owner or designated finance staff.
+    pub fn require_payment_proof_viewer(&self, resource_customer_id: Uuid) -> Result<(), AppError> {
+        if self.has_permission("payment:verify") || self.has_permission("payment:view") {
+            return Ok(());
+        }
+        match self.customer_id {
+            Some(cid) if cid == resource_customer_id => Ok(()),
+            _ => Err(AppError::forbidden(
+                "FORBIDDEN",
+                "Only the booking owner or authorized finance staff may access payment proofs.",
             )),
         }
     }
@@ -315,6 +329,14 @@ async fn resolve_supabase_bearer(pool: &PgPool, token: &str) -> Result<Option<Au
         None => None,
     };
 
+    let require_mfa = std::env::var("REQUIRE_STAFF_MFA").as_deref() == Ok("true");
+    let has_verified_aal2 = body
+        .get("aal")
+        .and_then(|v| v.as_str())
+        .map(|s| s == "aal2")
+        .unwrap_or(false);
+    let mfa_verified = !(is_staff && require_mfa && !has_verified_aal2);
+
     Ok(Some(AuthContext {
         user_id,
         email,
@@ -323,7 +345,7 @@ async fn resolve_supabase_bearer(pool: &PgPool, token: &str) -> Result<Option<Au
         roles,
         permissions,
         customer_id,
-        mfa_verified: true,
+        mfa_verified,
         preferred_lang,
     }))
 }

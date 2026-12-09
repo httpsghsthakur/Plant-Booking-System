@@ -227,24 +227,35 @@ export function ForgotPasswordPage() {
   const { t } = useTranslation();
   const [email, setEmail] = useState('');
   const [done, setDone] = useState(false);
+  const [err, setErr] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await supabaseRecoverPassword(email);
-    setDone(true);
+    setErr('');
+    setSubmitting(true);
+    try {
+      await supabaseRecoverPassword(email);
+      setDone(true);
+    } catch {
+      setErr('Password recovery service is temporarily unavailable. Please try again shortly.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <div className="max-w-md mx-auto px-4 py-14">
       <form onSubmit={submit} className="bg-white rounded-2xl border border-stone-200/90 shadow-sm p-7 space-y-4">
         <h1 className="text-xl font-bold text-[#17231C]">{t('auth.forgotTitle')}</h1>
+        {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs">{err}</div>}
         {done ? (
           <p className="text-sm text-emerald-800">{t('auth.resetSent')}</p>
         ) : (
           <>
-            <input type="email" required placeholder={t('auth.email')} value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm" />
-            <button type="submit" className="w-full py-2.5 rounded-xl bg-[#14452B] text-white font-bold text-sm">
-              {t('auth.sendReset')}
+            <input type="email" required aria-label={t('auth.email')} placeholder={t('auth.email')} value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm" />
+            <button type="submit" disabled={submitting} className="w-full py-2.5 rounded-xl bg-[#14452B] text-white font-bold text-sm disabled:opacity-60">
+              {submitting ? 'Sending...' : t('auth.sendReset')}
             </button>
           </>
         )}

@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiFetch, invalidateApiCache } from '../lib/api';
+import { apiFetch, bumpSessionGeneration, invalidateApiCache } from '../lib/api';
 import { supabaseSignOut } from '../lib/supabase';
 
 export interface SessionUser {
@@ -44,6 +44,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshSession = useCallback(async () => {
     try {
+      bumpSessionGeneration();
       invalidateApiCache('/auth/session');
       const data = await apiFetch<{ authenticated: boolean; user: SessionUser | null }>('/auth/session');
       const nextUser = data.authenticated ? data.user : null;
@@ -70,7 +71,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore
     }
-    invalidateApiCache();
+    bumpSessionGeneration();
     await supabaseSignOut();
     await apiFetch('/auth/logout', { method: 'POST' }).catch(() => {});
     setUser(null);

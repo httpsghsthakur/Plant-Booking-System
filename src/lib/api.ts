@@ -18,10 +18,23 @@ interface CacheEntry {
   ts: number;
 }
 
+const PUBLIC_CACHE_PREFIXES = ['/plants', '/seasons', '/company', '/policies/', '/i18n/'];
+
 const getCache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<unknown>>();
 const CACHE_TTL_MS = 45_000;
 const STALE_MS = 5_000;
+let sessionGeneration = 0;
+
+function isPublicCacheable(path: string): boolean {
+  return PUBLIC_CACHE_PREFIXES.some((p) => path.startsWith(p));
+}
+
+export function bumpSessionGeneration() {
+  sessionGeneration += 1;
+  getCache.clear();
+  inFlight.clear();
+}
 
 export function invalidateApiCache(prefix?: string) {
   if (!prefix) {
@@ -29,7 +42,7 @@ export function invalidateApiCache(prefix?: string) {
     return;
   }
   for (const key of getCache.keys()) {
-    if (key.startsWith(prefix)) getCache.delete(key);
+    if (key.includes(prefix)) getCache.delete(key);
   }
 }
 
@@ -60,40 +73,50 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     return result;
   }
 
+  const gen = sessionGeneration;
+  const publicOnly = isPublicCacheable(path);
+  const cacheKey = publicOnly ? `pub:${path}` : `s${gen}:${path}`;
+
+  // Protected routes are only cached within the active sessionGeneration and never across sessions.
   const now = Date.now();
-  const cached = getCache.get(path);
+  const cached = getCache.get(cacheKey);
   if (cached && now - cached.ts < CACHE_TTL_MS) {
-    if (now - cached.ts > STALE_MS && !inFlight.has(path)) {
+    if (now - cached.ts > STALE_MS && !inFlight.has(cacheKey)) {
       const bg = rawFetch<T>(path, init)
         .then((fresh) => {
-          getCache.set(path, { data: fresh, ts: Date.now() });
+          if (sessionGeneration === gen) {
+            getCache.set(cacheKey, { data: fresh, ts: Date.now() });
+          }
           return fresh;
         })
         .catch(() => cached.data as T)
-        .finally(() => inFlight.delete(path));
-      inFlight.set(path, bg);
+        .finally(() => inFlight.delete(cacheKey));
+      inFlight.set(cacheKey, bg);
     }
     return cached.data as T;
   }
 
-  const existing = inFlight.get(path);
+  const existing = inFlight.get(cacheKey);
   if (existing) {
     return existing as Promise<T>;
   }
 
   const req = rawFetch<T>(path, init)
     .then((fresh) => {
-      getCache.set(path, { data: fresh, ts: Date.now() });
+      if (sessionGeneration === gen) {
+        getCache.set(cacheKey, { data: fresh, ts: Date.now() });
+      }
       return fresh;
     })
-    .finally(() => inFlight.delete(path));
+    .finally(() => inFlight.delete(cacheKey));
 
-  inFlight.set(path, req);
+  inFlight.set(cacheKey, req);
   return req;
 }
 
 export function prefetchApi(path: string) {
-  if (!getCache.has(path) && !inFlight.has(path)) {
+  const cacheKey = isPublicCacheable(path) ? `pub:${path}` : `s${sessionGeneration}:${path}`;
+  if (!getCache.has(cacheKey) && !inFlight.has(cacheKey)) {
     void apiFetch(path).catch(() => {});
   }
 }

@@ -383,6 +383,31 @@ pub async fn submit_contact_inquiry(
             "Name, mobile number, and message are required.",
         ));
     }
+    if full_name.len() > 120 || mobile.len() > 20 || message.len() > 2000 {
+        return Err(AppError::bad_request(
+            "FIELD_TOO_LONG",
+            "Name (max 120), mobile (max 20), or message (max 2000) exceeds allowed length.",
+        ));
+    }
+    if let Some(em) = req.email.as_deref().map(str::trim) {
+        if em.len() > 160 {
+            return Err(AppError::bad_request("FIELD_TOO_LONG", "Email exceeds maximum length."));
+        }
+    }
+
+    // Throttle: max 5 inquiries per mobile number within 15 minutes
+    let recent_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM contact_inquiries WHERE mobile = $1 AND created_at > NOW() - INTERVAL '15 minutes'",
+    )
+    .bind(mobile)
+    .fetch_one(&state.pool)
+    .await?;
+    if recent_count >= 5 {
+        return Err(AppError::conflict(
+            "TOO_MANY_REQUESTS",
+            "Too many inquiries submitted recently. Please wait 15 minutes before submitting again.",
+        ));
+    }
 
     let id = uuid::Uuid::new_v4();
     let suffix = id.to_string().split('-').next().unwrap_or("INQ").to_uppercase();
