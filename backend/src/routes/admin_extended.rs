@@ -694,3 +694,189 @@ pub async fn upsert_payment_account(
     write_audit(&state.pool, auth.user_id, &auth.roles.join(","), "PAYMENT_ACCOUNT_UPDATED", "PaymentAccount", "PRIMARY", None).await;
     Ok(Json(json!({ "ok": true, "data": { "saved": true } })))
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageImportReq {
+    pub import_type: String,
+    pub filename: String,
+    pub base64_data: String,
+}
+
+pub async fn stage_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<StageImportReq>,
+) -> Result<Json<Value>, AppError> {
+    use base64::Engine;
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("bookings:view")?;
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(req.base64_data.trim())
+        .map_err(|_| AppError::bad_request("INVALID_FILE", "Could not decode uploaded file."))?;
+    let text = String::from_utf8_lossy(&bytes);
+
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let header_line = lines
+        .next()
+        .ok_or_else(|| AppError::bad_request("EMPTY_FILE", "Uploaded CSV file is empty."))?;
+    let headers_vec: Vec<String> = header_line
+        .split(',')
+        .map(|h| h.trim().trim_matches('"').to_lowercase())
+        .collect();
+
+    let mut valid_payloads: Vec<Value> = Vec::new();
+    let mut errors: Vec<Value> = Vec::new();
+    let mut total_rows = 0i32;
+
+    for (idx, line) in lines.enumerate() {
+        total_rows += 1;
+        let row_num = (idx + 2) as i32;
+        let cols: Vec<String> = line
+            .split(',')
+            .map(|c| c.trim().trim_matches('"').to_string())
+            .collect();
+
+        let mut map = serde_json::Map::new();
+        for (i, h) in headers_vec.iter().enumerate() {
+            let val = cols.get(i).cloned().unwrap_or_default();
+            map.insert(h.clone(), Value::String(val));
+        }
+
+        let name = map
+            .get("customer_name")
+            .or_else(|| map.get("name"))
+            .or_else(|| map.get("customer"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        if name.is_empty() {
+            errors.push(json!({
+                "rowNumber": row_num,
+                "field": "customer_name",
+                "message": "Missing customer name"
+            }));
+        } else {
+            valid_payloads.push(Value::Object(map));
+        }
+    }
+
+    let valid_rows = valid_payloads.len() as i32;
+    let error_rows = errors.len() as i32;
+    let job_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"
+        INSERT INTO import_jobs (id, import_type, filename, status, total_rows, valid_rows, error_rows, payload_json, errors_json, created_by, created_at)
+        VALUES ($1, $2, $3, 'STAGED', $4, $5, $6, $7, $8, $9, NOW())
+        "#,
+    )
+    .bind(job_id)
+    .bind(&req.import_type)
+    .bind(&req.filename)
+    .bind(total_rows)
+    .bind(valid_rows)
+    .bind(error_rows)
+    .bind(Value::Array(valid_payloads))
+    .bind(Value::Array(errors.clone()))
+    .bind(auth.user_id)
+    .execute(&state.pool)
+    .await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "id": job_id,
+            "totalRows": total_rows,
+            "validRows": valid_rows,
+            "errorRows": error_rows,
+            "errors": errors
+        }
+    })))
+}
+
+pub async fn confirm_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(job_id): axum::extract::Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("bookings:view")?;
+
+    let mut tx = state.pool.begin().await?;
+    let job = sqlx::query("SELECT status, payload_json FROM import_jobs WHERE id = $1 FOR UPDATE")
+        .bind(job_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::not_found("IMPORT_NOT_FOUND", "Import job not found."))?;
+
+    let status: String = job.try_get("status")?;
+    if status == "CONFIRMED" {
+        return Err(AppError::conflict("ALREADY_CONFIRMED", "Import job has already been confirmed."));
+    }
+
+    let payload: Value = job.try_get("payload_json")?;
+    let rows = payload.as_array().cloned().unwrap_or_default();
+    let mut processed = 0i32;
+
+    for row in rows {
+        let obj = match row.as_object() {
+            Some(o) => o,
+            None => continue,
+        };
+        let customer_name = obj
+            .get("customer_name")
+            .or_else(|| obj.get("name"))
+            .or_else(|| obj.get("customer"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Historical Grower")
+            .to_string();
+        let mobile = obj.get("mobile").or_else(|| obj.get("phone")).and_then(|v| v.as_str()).map(str::to_string);
+        let season_label = obj.get("season").and_then(|v| v.as_str()).map(str::to_string);
+        let variety_name = obj.get("variety").and_then(|v| v.as_str()).map(str::to_string);
+        let quantity: i32 = obj
+            .get("quantity")
+            .or_else(|| obj.get("plants"))
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(0);
+        let total_rupees: i64 = obj
+            .get("amount")
+            .or_else(|| obj.get("total_inr"))
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+
+        sqlx::query(
+            r#"
+            INSERT INTO historical_records (id, import_job_id, season_label, customer_name, mobile, variety_name, quantity, total_amount_paise, raw_row_json, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(job_id)
+        .bind(season_label)
+        .bind(customer_name)
+        .bind(mobile)
+        .bind(variety_name)
+        .bind(quantity)
+        .bind(total_rupees * 100)
+        .bind(row)
+        .execute(&mut *tx)
+        .await?;
+        processed += 1;
+    }
+
+    sqlx::query("UPDATE import_jobs SET status = 'CONFIRMED', confirmed_at = NOW() WHERE id = $1")
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    write_audit(&state.pool, auth.user_id, &auth.roles.join(","), "HISTORICAL_IMPORT_CONFIRMED", "ImportJob", &job_id.to_string(), None).await;
+
+    Ok(Json(json!({ "ok": true, "data": { "processedRows": processed } })))
+}

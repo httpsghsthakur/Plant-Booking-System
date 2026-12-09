@@ -113,6 +113,7 @@ export function App() {
             <Route path="/policies" element={<PoliciesPage />} />
             <Route path="/contact" element={<ContactPage />} />
             <Route path="/verify-document/:token" element={<VerifyDocumentPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
 
           <Route path="/admin" element={<AdminLayout />}>
@@ -132,6 +133,7 @@ export function App() {
             <Route path="analytics" element={<AdminDashboardPage />} />
             <Route path="audit-logs" element={<AdminAuditLogsPage />} />
             <Route path="settings" element={<AdminSettingsPage />} />
+            <Route path="*" element={<Navigate to="/admin" replace />} />
           </Route>
         </Routes>
       </BrowserRouter>

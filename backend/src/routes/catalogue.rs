@@ -238,3 +238,59 @@ pub async fn list_seasons(State(state): State<AppState>) -> Result<Json<Value>, 
 
     Ok(Json(json!({ "ok": true, "data": list })))
 }
+
+pub async fn verify_document(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::bad_request("INVALID_TOKEN", "Verification token is required."));
+    }
+
+    if let Some(d) = sqlx::query(
+        r#"
+        SELECT d.dispatch_number, d.created_at, b.public_reference
+        FROM dispatches d
+        JOIN bookings b ON b.id = d.booking_id
+        WHERE d.dispatch_number = $1 OR d.id::text = $1
+        LIMIT 1
+        "#,
+    )
+    .bind(trimmed)
+    .fetch_optional(&state.pool)
+    .await?
+    {
+        return Ok(Json(json!({
+            "ok": true,
+            "data": {
+                "documentNumber": d.try_get::<String, _>("dispatch_number").ok(),
+                "documentType": "DISPATCH_NOTE",
+                "issuedAt": d.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
+                "version": 1,
+                "bookingReference": d.try_get::<String, _>("public_reference").ok(),
+            }
+        })));
+    }
+
+    if let Some(b) = sqlx::query(
+        "SELECT public_reference, created_at FROM bookings WHERE public_reference = $1 OR id::text = $1 LIMIT 1",
+    )
+    .bind(trimmed)
+    .fetch_optional(&state.pool)
+    .await?
+    {
+        return Ok(Json(json!({
+            "ok": true,
+            "data": {
+                "documentNumber": b.try_get::<String, _>("public_reference").ok(),
+                "documentType": "BOOKING_CONFIRMATION",
+                "issuedAt": b.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
+                "version": 1,
+                "bookingReference": b.try_get::<String, _>("public_reference").ok(),
+            }
+        })));
+    }
+
+    Err(AppError::not_found("DOCUMENT_NOT_FOUND", "No issued booking or dispatch document matches this verification token."))
+}

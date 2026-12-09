@@ -783,26 +783,50 @@ export function AdminImportsPage() {
     errors: Array<{ rowNumber: number; field: string; message: string }>;
   } | null>(null);
   const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
 
   const handleStage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!file) return;
-    const base64Data = await new Promise<string>((resolve) => {
-      const r = new FileReader();
-      r.onload = () => resolve(String(r.result ?? '').split(',')[1] ?? '');
-      r.readAsDataURL(file);
-    });
-    const res = await apiFetch<NonNullable<typeof job>>('/admin/imports/stage', {
-      method: 'POST',
-      body: JSON.stringify({ importType: 'HISTORICAL_BOOKINGS', filename: file.name, base64Data }),
-    });
-    setJob(res);
+    if (!file) {
+      setErr('Please choose a CSV file first.');
+      return;
+    }
+    setBusy(true);
+    setErr('');
+    setMsg('');
+    try {
+      const base64Data = await new Promise<string>((resolve) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result ?? '').split(',')[1] ?? '');
+        r.readAsDataURL(file);
+      });
+      const res = await apiFetch<NonNullable<typeof job>>('/admin/imports/stage', {
+        method: 'POST',
+        body: JSON.stringify({ importType: 'HISTORICAL_BOOKINGS', filename: file.name, base64Data }),
+      });
+      setJob(res);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to validate import file.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleConfirm = async () => {
     if (!job) return;
-    const res = await apiFetch<{ processedRows: number }>(`/admin/imports/${job.id}/confirm`, { method: 'POST' });
-    setMsg(`Imported ${res.processedRows} historical records without altering current-season inventory.`);
+    setBusy(true);
+    setErr('');
+    try {
+      const res = await apiFetch<{ processedRows: number }>(`/admin/imports/${job.id}/confirm`, { method: 'POST' });
+      setMsg(`Imported ${res.processedRows} historical records without altering current-season inventory.`);
+      setJob(null);
+      setFile(null);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to confirm historical import.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -811,13 +835,18 @@ export function AdminImportsPage() {
         <FileSpreadsheet className="w-6 h-6 text-[#14452B]" /> Bulk CSV / Excel Import Wizard
       </h1>
       {msg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">{msg}</div>}
+      {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm">{err}</div>}
       <form onSubmit={handleStage} className="bg-white rounded-2xl border border-stone-200 p-6 space-y-4 shadow-xs">
         <p className="text-xs text-[#17231C]/75">
-          Upload CSV or XLSX. Dry-run validation runs before any database records are created.
+          Upload a CSV file (columns: customer_name, mobile, season, variety, quantity, amount). Dry-run validation runs before any database records are created.
         </p>
-        <input type="file" accept=".csv,.xlsx" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="text-sm" />
-        <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white text-xs font-bold">
-          Upload &amp; Dry-Run Validate
+        <input type="file" accept=".csv" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="text-sm" />
+        <button
+          type="submit"
+          disabled={busy}
+          className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white text-xs font-bold disabled:opacity-60"
+        >
+          {busy ? 'Validating...' : 'Upload & Dry-Run Validate'}
         </button>
       </form>
       {job && (
@@ -825,13 +854,23 @@ export function AdminImportsPage() {
           <p className="font-bold">
             Validation Preview: {job.validRows} valid / {job.errorRows} errors (Total: {job.totalRows})
           </p>
+          {job.errors.length > 0 && (
+            <ul className="text-xs text-red-700 list-disc pl-5 space-y-1">
+              {job.errors.slice(0, 10).map((e) => (
+                <li key={`${e.rowNumber}-${e.field}`}>
+                  Row {e.rowNumber} ({e.field}): {e.message}
+                </li>
+              ))}
+            </ul>
+          )}
           {job.validRows > 0 && (
             <button
               type="button"
+              disabled={busy}
               onClick={handleConfirm}
-              className="px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold"
+              className="px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold disabled:opacity-60"
             >
-              Confirm Historical Import
+              {busy ? 'Importing...' : 'Confirm Historical Import'}
             </button>
           )}
         </div>

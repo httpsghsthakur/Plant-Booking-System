@@ -139,6 +139,7 @@ async fn main() {
         .route("/seasons", get(routes::catalogue::list_seasons))
         .route("/company", get(routes::catalogue::get_company))
         .route("/policies/current", get(routes::catalogue::get_current_policy))
+        .route("/verify-document/:token", get(routes::catalogue::verify_document))
         .route("/i18n/languages", get(routes::translation::list_languages))
         .route("/i18n/dictionary/:lang", get(routes::translation::get_dictionary))
         .route("/translate", post(routes::translation::translate_texts))
@@ -179,6 +180,8 @@ async fn main() {
         .route("/admin/settings/company", put(routes::admin::update_company_settings))
         .route("/admin/settings/payment-account", put(routes::admin_extended::upsert_payment_account))
         .route("/admin/reports/export", get(routes::admin::export_reports_csv))
+        .route("/admin/imports/stage", post(routes::admin_extended::stage_import))
+        .route("/admin/imports/:id/confirm", post(routes::admin_extended::confirm_import))
         .route("/admin/dispatch/:bookingId/ready", post(routes::admin::mark_plants_ready))
         .route("/admin/dispatch", post(routes::admin::create_dispatch))
         .layer(middleware::from_fn_with_state(state.clone(), csrf_origin_guard));

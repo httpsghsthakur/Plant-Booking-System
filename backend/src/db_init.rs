@@ -436,6 +436,32 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             ADD COLUMN IF NOT EXISTS district TEXT,
             ADD COLUMN IF NOT EXISTS state TEXT,
             ADD COLUMN IF NOT EXISTS pincode TEXT;"#,
+        r#"CREATE TABLE IF NOT EXISTS import_jobs (
+            id UUID PRIMARY KEY,
+            import_type TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'STAGED',
+            total_rows INT NOT NULL DEFAULT 0,
+            valid_rows INT NOT NULL DEFAULT 0,
+            error_rows INT NOT NULL DEFAULT 0,
+            payload_json JSONB NOT NULL,
+            errors_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            created_by UUID,
+            confirmed_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );"#,
+        r#"CREATE TABLE IF NOT EXISTS historical_records (
+            id UUID PRIMARY KEY,
+            import_job_id UUID REFERENCES import_jobs(id) ON DELETE SET NULL,
+            season_label TEXT,
+            customer_name TEXT NOT NULL,
+            mobile TEXT,
+            variety_name TEXT,
+            quantity INT NOT NULL DEFAULT 0,
+            total_amount_paise BIGINT NOT NULL DEFAULT 0,
+            raw_row_json JSONB NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );"#,
     ];
 
     for sql in statements {
@@ -451,6 +477,7 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         "bookings", "booking_items", "booking_status_events", "inventory_reservations",
         "payments", "payment_proofs", "payment_allocations", "financial_ledger_entries",
         "refund_requests", "dispatches", "company_profiles", "payment_accounts", "audit_logs", "translation_cache", "notifications",
+        "import_jobs", "historical_records",
         r#"ALTER TABLE customers
             ADD COLUMN IF NOT EXISTS address_line TEXT,
             ADD COLUMN IF NOT EXISTS village TEXT,
@@ -458,6 +485,32 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             ADD COLUMN IF NOT EXISTS district TEXT,
             ADD COLUMN IF NOT EXISTS state TEXT,
             ADD COLUMN IF NOT EXISTS pincode TEXT;"#,
+        r#"CREATE TABLE IF NOT EXISTS import_jobs (
+            id UUID PRIMARY KEY,
+            import_type TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'STAGED',
+            total_rows INT NOT NULL DEFAULT 0,
+            valid_rows INT NOT NULL DEFAULT 0,
+            error_rows INT NOT NULL DEFAULT 0,
+            payload_json JSONB NOT NULL,
+            errors_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            created_by UUID,
+            confirmed_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );"#,
+        r#"CREATE TABLE IF NOT EXISTS historical_records (
+            id UUID PRIMARY KEY,
+            import_job_id UUID REFERENCES import_jobs(id) ON DELETE SET NULL,
+            season_label TEXT,
+            customer_name TEXT NOT NULL,
+            mobile TEXT,
+            variety_name TEXT,
+            quantity INT NOT NULL DEFAULT 0,
+            total_amount_paise BIGINT NOT NULL DEFAULT 0,
+            raw_row_json JSONB NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );"#,
     ];
     for tbl in rls_tables {
         let stmt = format!("ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY;");
