@@ -1163,9 +1163,12 @@ pub async fn reply_to_contact_inquiry(
         "AWAITING_CONFIGURATION".to_string()
     };
 
-    if let (Some(to_email), Ok(resend_key)) = (
+    if let (Some(to_email), Some(resend_key)) = (
         email.as_deref().filter(|s| !s.trim().is_empty()),
-        std::env::var("RESEND_API_KEY").map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
+        std::env::var("RESEND_API_KEY")
+            .ok()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty()),
     ) {
         let from_addr = std::env::var("MAIL_FROM")
             .unwrap_or_else(|_| "Kishtwar Gold Nuts LLP <onboarding@resend.dev>".to_string());
