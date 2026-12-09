@@ -84,6 +84,10 @@ export function AdminSeasonsPage() {
       setExtendDate(target ? target.bookingClosesAt.slice(0, 10) : '');
       return;
     }
+    const targetName = seasons.find((s) => s.id === id)?.name ?? 'this season';
+    if (!closeIso && !window.confirm(`Confirm ${action} for ${targetName}? This immediately affects customer-facing booking availability.`)) {
+      return;
+    }
     try {
       await apiFetch(`/admin/seasons/${id}/booking-window`, {
         method: 'POST',
@@ -99,6 +103,10 @@ export function AdminSeasonsPage() {
   const transitionDispatch = async (id: string, dispatchStatus: string) => {
     setErr('');
     setMsg('');
+    const targetName = seasons.find((s) => s.id === id)?.name ?? 'this season';
+    if (!window.confirm(`Confirm setting dispatch operations to ${dispatchStatus} for ${targetName}?`)) {
+      return;
+    }
     try {
       await apiFetch(`/admin/seasons/${id}/dispatch-status`, {
         method: 'POST',

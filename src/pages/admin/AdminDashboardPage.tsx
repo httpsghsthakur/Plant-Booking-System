@@ -98,27 +98,6 @@ export function AdminDashboardPage() {
 
   const activeSeason = seasons[0];
 
-  const transitionBooking = async (action: 'OPEN' | 'PAUSE' | 'CLOSE') => {
-    if (!activeSeason) return;
-    await apiFetch(`/admin/seasons/${activeSeason.id}/booking-window`, {
-      method: 'POST',
-      body: JSON.stringify({ action }),
-    });
-    setMsg(`Pre-booking status updated to ${action}.`);
-    loadAll();
-  };
-
-  const toggleDispatch = async () => {
-    if (!activeSeason) return;
-    const next = activeSeason.dispatchStatus === 'OPEN' ? 'PAUSED' : 'OPEN';
-    await apiFetch(`/admin/seasons/${activeSeason.id}/dispatch-status`, {
-      method: 'POST',
-      body: JSON.stringify({ dispatchStatus: next }),
-    });
-    setMsg(`Season dispatch operations set to ${next}.`);
-    loadAll();
-  };
-
   if (!data) return <div className="text-sm">Loading operations dashboard...</div>;
 
   return (
@@ -255,37 +234,15 @@ export function AdminDashboardPage() {
 
           {activeSeason ? (
             <>
-              <div className="grid grid-cols-3 gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => transitionBooking('OPEN')}
-                  className={`py-2 rounded-lg font-semibold ${
-                    activeSeason.status === 'OPEN' ? 'bg-[#14452B] text-white' : 'bg-[#F5F7F5] text-[#17231C]'
-                  }`}
-                >
-                  ✓ Open
-                </button>
-                <button
-                  type="button"
-                  onClick={() => transitionBooking('PAUSE')}
-                  className={`py-2 rounded-lg font-semibold ${
-                    activeSeason.status === 'PAUSED' ? 'bg-amber-600 text-white' : 'bg-[#F5F7F5] text-[#17231C]'
-                  }`}
-                >
-                  || Pause
-                </button>
-                <button
-                  type="button"
-                  onClick={() => transitionBooking('CLOSE')}
-                  className={`py-2 rounded-lg font-semibold ${
-                    activeSeason.status === 'CLOSED' ? 'bg-red-700 text-white' : 'bg-[#F5F7F5] text-[#17231C]'
-                  }`}
-                >
-                  ■ Close
-                </button>
-              </div>
-
               <div className="grid grid-cols-2 gap-3 text-xs bg-[#F5F7F5] p-3 rounded-lg">
+                <div>
+                  <p className="text-[#17231C]/60">Booking Status</p>
+                  <p className="font-bold text-[#14452B]">{activeSeason.status}</p>
+                </div>
+                <div>
+                  <p className="text-[#17231C]/60">Dispatch Operations</p>
+                  <p className="font-bold text-[#17231C]">{activeSeason.dispatchStatus}</p>
+                </div>
                 <div>
                   <p className="text-[#17231C]/60">Booking Opens</p>
                   <p className="font-semibold">{new Date(activeSeason.bookingOpensAt).toLocaleDateString('en-IN')}</p>
@@ -305,21 +262,13 @@ export function AdminDashboardPage() {
               </div>
 
               <div className="flex items-center justify-between pt-1 text-xs">
-                <div>
-                  <p className="font-semibold">Dispatch Operations</p>
-                  <p className="text-[#17231C]/65">Status: {activeSeason.dispatchStatus}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={toggleDispatch}
-                  className={`px-3 py-1.5 rounded-lg font-semibold ${
-                    activeSeason.dispatchStatus === 'OPEN'
-                      ? 'bg-emerald-700 text-white'
-                      : 'bg-[#F5F7F5] border border-[#214B35]/20 text-[#17231C]'
-                  }`}
+                <p className="text-[#17231C]/65">Season &amp; dispatch changes require confirmation</p>
+                <Link
+                  to="/admin/seasons"
+                  className="px-3 py-1.5 rounded-lg font-semibold bg-[#14452B] text-white hover:bg-[#0F3822]"
                 >
-                  {activeSeason.dispatchStatus === 'OPEN' ? 'Dispatch Enabled' : 'Enable Dispatch'}
-                </button>
+                  Manage Season →
+                </Link>
               </div>
             </>
           ) : (
@@ -390,13 +339,13 @@ export function AdminDashboardPage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-7 bg-white rounded-xl border border-[#214B35]/10 p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex gap-3 text-xs font-semibold">
+            <div className="flex gap-3 text-xs font-semibold items-center">
               <button
                 type="button"
                 onClick={() => setActiveTab('BOOKINGS')}
                 className={activeTab === 'BOOKINGS' ? 'text-[#14452B] border-b-2 border-[#14452B] pb-1' : 'text-[#17231C]/60 pb-1'}
               >
-                Recent Bookings
+                Recent Bookings ({bookings.length})
               </button>
               <Link to="/admin/payments/verification" className="text-[#17231C]/60 hover:text-[#14452B] pb-1">
                 Payment Verification ({data.alerts.paymentsAwaitingVerification})

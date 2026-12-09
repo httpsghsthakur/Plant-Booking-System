@@ -494,24 +494,48 @@ pub async fn create_dispatch(
     Ok(Json(json!({ "ok": true, "data": { "id": dispatch_id } })))
 }
 
-pub async fn list_bookings(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+#[derive(Deserialize)]
+pub struct BookingFilterQuery {
+    pub q: Option<String>,
+    pub status: Option<String>,
+}
+
+pub async fn list_bookings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(params): axum::extract::Query<BookingFilterQuery>,
+) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("booking:view")?;
+
+    let q = params.q.unwrap_or_default().trim().to_string();
+    let like = format!("%{q}%");
+    let status_filter = params
+        .status
+        .unwrap_or_default()
+        .trim()
+        .to_uppercase();
 
     let rows = sqlx::query(
         r#"
         SELECT b.id, b.public_reference, b.booking_source::text, b.booking_status::text,
-               b.payment_status::text, b.fulfilment_status::text, b.total_paise, b.created_at,
-               c.full_name, c.mobile, c.public_reference AS cust_ref, s.name AS season_name,
+               b.payment_status::text, b.fulfilment_status::text, b.total_paise,
+               b.required_advance_paise, b.operational_hold_reason, b.delivery_preference::text,
+               b.created_at, c.full_name, c.mobile, c.public_reference AS cust_ref, s.name AS season_name,
                COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS qty
         FROM bookings b
         JOIN customers c ON c.id = b.customer_id
         JOIN seasons s ON s.id = b.season_id
         WHERE b.is_archived = false
+          AND ($1 = '' OR b.public_reference ILIKE $2 OR c.full_name ILIKE $2 OR c.mobile ILIKE $2 OR c.public_reference ILIKE $2)
+          AND ($3 = '' OR $3 = 'ALL' OR b.booking_status::text = $3)
         ORDER BY b.created_at DESC
         LIMIT 100
         "#,
     )
+    .bind(&q)
+    .bind(&like)
+    .bind(&status_filter)
     .fetch_all(&state.pool)
     .await?;
 
@@ -525,7 +549,10 @@ pub async fn list_bookings(State(state): State<AppState>, headers: HeaderMap) ->
                 "bookingStatus": r.try_get::<String, _>("booking_status").ok(),
                 "paymentStatus": r.try_get::<String, _>("payment_status").ok(),
                 "fulfilmentStatus": r.try_get::<String, _>("fulfilment_status").ok(),
+                "deliveryPreference": r.try_get::<String, _>("delivery_preference").ok(),
+                "operationalHoldReason": r.try_get::<Option<String>, _>("operational_hold_reason").ok().flatten(),
                 "totalPaise": r.try_get::<i64, _>("total_paise").unwrap_or(0).to_string(),
+                "requiredAdvancePaise": r.try_get::<i64, _>("required_advance_paise").unwrap_or(0).to_string(),
                 "createdAt": r.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
                 "customer": {
                     "fullName": r.try_get::<String, _>("full_name").ok(),

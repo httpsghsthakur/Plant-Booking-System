@@ -168,6 +168,14 @@ export function AdminInventoryPage() {
         </div>
       )}
 
+      <div className="p-3.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-xs text-[#17231C]/80 flex flex-wrap items-center justify-between gap-2">
+        <span>
+          <strong>Sellable Formula:</strong>{' '}
+          <code>Sellable Now = Quality Approved + Bookable Future − Safety Buffer − Reserved (24h) − Allocated</code>
+        </span>
+        <span className="text-[11px] text-[#17231C]/60">Physical stock is decremented only when dispatch/pickup is recorded.</span>
+      </div>
+
       <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
         <table className="w-full text-left text-xs">
           <thead className="bg-[#F6F4EC] text-[#14452B] uppercase border-b border-stone-200">
@@ -527,15 +535,29 @@ export function AdminDispatchPage() {
       bookingStatus: string;
       paymentStatus: string;
       fulfilmentStatus: string;
+      deliveryPreference?: string;
+      operationalHoldReason?: string | null;
       totalPaise: string;
       customer: { fullName: string };
     }>
   >([]);
+  const [seasonDispatchStatus, setSeasonDispatchStatus] = useState<string>('PAUSED');
+  const [tab, setTab] = useState<'ALL' | 'READY_TO_LOAD' | 'BLOCKED' | 'NEEDS_READY' | 'COMPLETED'>('ALL');
+  const [dispatchTarget, setDispatchTarget] = useState<(typeof bookings)[0] | null>(null);
+  const [vehicleNumber, setVehicleNumber] = useState('');
+  const [trackingRef, setTrackingRef] = useState('');
+  const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
   const load = () => {
-    apiFetch<{ items: typeof bookings }>('/admin/bookings?status=CONFIRMED').then((r) => setBookings(r.items));
+    setLoading(true);
+    Promise.all([
+      apiFetch<{ items: typeof bookings }>('/admin/bookings').then((r) => setBookings(r.items)),
+      apiFetch<Array<{ dispatchStatus: string }>>('/admin/seasons')
+        .then((s) => setSeasonDispatchStatus(s[0]?.dispatchStatus ?? 'PAUSED'))
+        .catch(() => {}),
+    ]).finally(() => setLoading(false));
   };
   useEffect(() => {
     load();
@@ -553,16 +575,103 @@ export function AdminDispatchPage() {
     }
   };
 
+  const getBlocker = (b: (typeof bookings)[0]): string | null => {
+    if (b.bookingStatus !== 'CONFIRMED') return `Booking ${b.bookingStatus} (not confirmed)`;
+    if (b.operationalHoldReason) return `Hold: ${b.operationalHoldReason}`;
+    if (b.paymentStatus !== 'FULLY_PAID' && b.paymentStatus !== 'PAID_IN_FULL') {
+      return `Payment not verified in full (${b.paymentStatus})`;
+    }
+    if (b.fulfilmentStatus !== 'READY' && b.fulfilmentStatus !== 'PARTIALLY_DISPATCHED') {
+      return `Plants not marked READY (${b.fulfilmentStatus})`;
+    }
+    if (seasonDispatchStatus !== 'OPEN') {
+      return `Season dispatch is ${seasonDispatchStatus}`;
+    }
+    return null;
+  };
+
+  const filtered = bookings.filter((b) => {
+    const isDone =
+      b.fulfilmentStatus === 'DISPATCHED' ||
+      b.fulfilmentStatus === 'COLLECTED' ||
+      b.fulfilmentStatus === 'DELIVERED' ||
+      b.fulfilmentStatus === 'COMPLETED';
+    const blocker = getBlocker(b);
+    if (tab === 'COMPLETED') return isDone;
+    if (tab === 'READY_TO_LOAD') return !isDone && blocker === null;
+    if (tab === 'BLOCKED') return !isDone && blocker !== null;
+    if (tab === 'NEEDS_READY') return !isDone && b.bookingStatus === 'CONFIRMED' && b.fulfilmentStatus === 'NOT_STARTED';
+    return true;
+  });
+
+  const submitDispatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dispatchTarget) return;
+    setErr('');
+    setMsg('');
+    try {
+      const inv = await apiFetch<Array<{ nurseryLocation?: { id?: string } }>>('/admin/inventory').catch(() => []);
+      const locId = inv[0]?.nurseryLocation?.id ?? '00000000-0000-0000-0000-000000000001';
+      await apiFetch('/admin/dispatch', {
+        method: 'POST',
+        body: JSON.stringify({
+          bookingId: dispatchTarget.id,
+          nurseryLocationId: locId,
+          deliveryMethod: dispatchTarget.deliveryPreference === 'SELF_PICKUP' ? 'SELF_PICKUP' : 'TRANSPORTER_DELIVERY',
+          vehicleNumber: vehicleNumber.trim() || null,
+          trackingReference: trackingRef.trim() || null,
+        }),
+      });
+      setMsg(
+        dispatchTarget.deliveryPreference === 'SELF_PICKUP'
+          ? `Recorded self-pickup (COLLECTED) for ${dispatchTarget.publicReference}.`
+          : `Dispatched ${dispatchTarget.publicReference} and decremented physical stock.`,
+      );
+      setDispatchTarget(null);
+      setVehicleNumber('');
+      setTrackingRef('');
+      load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Dispatch failed');
+    }
+  };
+
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
-          <Truck className="w-6 h-6 text-[#14452B]" /> Dispatch &amp; Fulfilment Gate
-        </h1>
-        <p className="text-xs text-[#17231C]/70 mt-0.5">
-          Enforces: Booking CONFIRMED + 100% Payment Verified + Plants READY + Physical Stock + Season Dispatch Open.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
+            <Truck className="w-6 h-6 text-[#14452B]" /> Dispatch &amp; Fulfilment Gate
+          </h1>
+          <p className="text-xs text-[#17231C]/70 mt-0.5">
+            Enforces: Booking CONFIRMED + 100% Payment Verified + Plants READY + Physical Stock + Season Dispatch Open ({seasonDispatchStatus}).
+          </p>
+        </div>
       </div>
+
+      <div className="flex flex-wrap gap-2 text-xs">
+        {(
+          [
+            ['ALL', 'All Active'],
+            ['READY_TO_LOAD', 'Ready to Load'],
+            ['BLOCKED', 'Blocked'],
+            ['NEEDS_READY', 'Needs Readiness'],
+            ['COMPLETED', 'Dispatched / Collected'],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setTab(key)}
+            className={`px-3 py-1.5 rounded-lg font-semibold border ${
+              tab === key ? 'bg-[#14452B] text-white border-[#14452B]' : 'bg-white text-[#17231C] border-stone-200'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       {msg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">{msg}</div>}
       {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">{err}</div>}
 
@@ -574,38 +683,120 @@ export function AdminDispatchPage() {
               <th className="p-3.5">Customer</th>
               <th className="p-3.5">Payment Status</th>
               <th className="p-3.5">Fulfilment</th>
-              <th className="p-3.5">Total</th>
+              <th className="p-3.5">Dispatch Gate / Blocker</th>
               <th className="p-3.5 text-right">Action</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-200/70">
-            {bookings.length === 0 ? (
-              <tr><td colSpan={6} className="p-8 text-center text-[#17231C]/60">No confirmed bookings awaiting dispatch.</td></tr>
+            {loading ? (
+              <tr><td colSpan={6} className="p-6 text-center text-[#17231C]/60">Loading dispatch queue...</td></tr>
+            ) : filtered.length === 0 ? (
+              <tr><td colSpan={6} className="p-8 text-center text-[#17231C]/60">No bookings match this dispatch filter.</td></tr>
             ) : (
-              bookings.map((b) => (
-                <tr key={b.id} className="hover:bg-[#F6F4EC]/50">
-                  <td className="p-3.5 font-bold text-[#14452B]">{b.publicReference}</td>
-                  <td className="p-3.5 font-medium">{b.customer.fullName}</td>
-                  <td className="p-3.5"><StatusBadge status={b.paymentStatus} /></td>
-                  <td className="p-3.5"><StatusBadge status={b.fulfilmentStatus} /></td>
-                  <td className="p-3.5 font-semibold tabular-nums">{formatInrFromPaise(b.totalPaise)}</td>
-                  <td className="p-3.5 text-right">
-                    {b.fulfilmentStatus === 'NOT_STARTED' && (
-                      <button
-                        type="button"
-                        onClick={() => markReady(b.id)}
-                        className="px-3.5 py-1.5 rounded-lg bg-[#14452B] text-white font-semibold hover:bg-[#0F3822]"
-                      >
-                        Mark Plants Ready
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))
+              filtered.map((b) => {
+                const blocker = getBlocker(b);
+                const isDone =
+                  b.fulfilmentStatus === 'DISPATCHED' ||
+                  b.fulfilmentStatus === 'COLLECTED' ||
+                  b.fulfilmentStatus === 'DELIVERED' ||
+                  b.fulfilmentStatus === 'COMPLETED';
+                return (
+                  <tr key={b.id} className="hover:bg-[#F6F4EC]/50">
+                    <td className="p-3.5">
+                      <p className="font-bold text-[#14452B]">{b.publicReference}</p>
+                      <p className="text-[11px] text-[#17231C]/60 tabular-nums">{formatInrFromPaise(b.totalPaise)}</p>
+                    </td>
+                    <td className="p-3.5 font-medium">{b.customer.fullName}</td>
+                    <td className="p-3.5"><StatusBadge status={b.paymentStatus} /></td>
+                    <td className="p-3.5"><StatusBadge status={b.fulfilmentStatus} /></td>
+                    <td className="p-3.5">
+                      {isDone ? (
+                        <span className="text-emerald-800 font-semibold">Completed ({b.fulfilmentStatus})</span>
+                      ) : blocker ? (
+                        <span className="px-2 py-1 rounded bg-amber-50 border border-amber-200 text-amber-900 font-semibold">
+                          Blocked: {blocker}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold">
+                          Eligible for {b.deliveryPreference === 'SELF_PICKUP' ? 'Self-Pickup' : 'Dispatch'}
+                        </span>
+                      )}
+                    </td>
+                    <td className="p-3.5 text-right">
+                      <div className="inline-flex gap-1.5">
+                        {b.bookingStatus === 'CONFIRMED' && b.fulfilmentStatus === 'NOT_STARTED' && (
+                          <button
+                            type="button"
+                            onClick={() => markReady(b.id)}
+                            className="px-3 py-1.5 rounded-lg border border-[#14452B] text-[#14452B] font-semibold hover:bg-[#E7F2EA]"
+                          >
+                            Mark Ready
+                          </button>
+                        )}
+                        {!isDone && blocker === null && (
+                          <button
+                            type="button"
+                            onClick={() => setDispatchTarget(b)}
+                            className="px-3 py-1.5 rounded-lg bg-[#14452B] text-white font-semibold hover:bg-[#0F3822]"
+                          >
+                            {b.deliveryPreference === 'SELF_PICKUP' ? 'Record Pickup' : 'Schedule Dispatch'}
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
+
+      <Modal
+        open={Boolean(dispatchTarget)}
+        onClose={() => setDispatchTarget(null)}
+        title={dispatchTarget ? `${dispatchTarget.deliveryPreference === 'SELF_PICKUP' ? 'Record Self-Pickup' : 'Schedule Dispatch'} — ${dispatchTarget.publicReference}` : 'Dispatch'}
+      >
+        {dispatchTarget && (
+          <form onSubmit={submitDispatch} className="space-y-4 text-xs">
+            <p className="text-[#17231C]/75">
+              This will verify physical stock, decrement inventory, and mark the booking{' '}
+              <strong>{dispatchTarget.deliveryPreference === 'SELF_PICKUP' ? 'COLLECTED' : 'DISPATCHED'}</strong>.
+            </p>
+            {dispatchTarget.deliveryPreference !== 'SELF_PICKUP' && (
+              <>
+                <div>
+                  <label className="block font-semibold mb-1">Vehicle Number (Optional)</label>
+                  <input
+                    type="text"
+                    value={vehicleNumber}
+                    onChange={(e) => setVehicleNumber(e.target.value)}
+                    placeholder="e.g. JK01AB1234"
+                    className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Tracking / Challan Reference (Optional)</label>
+                  <input
+                    type="text"
+                    value={trackingRef}
+                    onChange={(e) => setTrackingRef(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200"
+                  />
+                </div>
+              </>
+            )}
+            <div className="flex justify-end gap-2 pt-2 border-t border-stone-200">
+              <button type="button" onClick={() => setDispatchTarget(null)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
+                Cancel
+              </button>
+              <button type="submit" className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">
+                Confirm {dispatchTarget.deliveryPreference === 'SELF_PICKUP' ? 'Pickup' : 'Dispatch'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </div>
   );
 }
@@ -733,14 +924,74 @@ export function AdminCustomersPage() {
   const [customers, setCustomers] = useState<
     Array<{ id: string; publicReference: string; fullName: string; mobile: string; category: string; _count: { bookings: number } }>
   >([]);
+  const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState('');
+  const [showAdd, setShowAdd] = useState(false);
+  const [form, setForm] = useState({ fullName: '', mobile: '', email: '', category: 'INDIVIDUAL_FARMER' });
+  const [err, setErr] = useState('');
+
+  const load = () => {
+    setLoading(true);
+    apiFetch<typeof customers>('/admin/customers')
+      .then(setCustomers)
+      .finally(() => setLoading(false));
+  };
+
   useEffect(() => {
-    apiFetch<typeof customers>('/admin/customers').then(setCustomers);
+    load();
   }, []);
+
+  const filtered = customers.filter((c) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      c.fullName.toLowerCase().includes(q) ||
+      c.mobile.toLowerCase().includes(q) ||
+      c.publicReference.toLowerCase().includes(q)
+    );
+  });
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr('');
+    try {
+      await apiFetch('/admin/customers', {
+        method: 'POST',
+        body: JSON.stringify(form),
+      });
+      setShowAdd(false);
+      setForm({ fullName: '', mobile: '', email: '', category: 'INDIVIDUAL_FARMER' });
+      load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to create grower');
+    }
+  };
+
   return (
     <div className="space-y-5">
-      <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
-        <Users className="w-6 h-6 text-[#14452B]" /> Customer CRM
-      </h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
+          <Users className="w-6 h-6 text-[#14452B]" /> Customer CRM
+        </h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            aria-label="Search growers by name, mobile or ID"
+            placeholder="Search name, phone, ID..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="px-3.5 py-2 rounded-xl bg-white border border-stone-200 text-xs w-56"
+          />
+          <button
+            type="button"
+            onClick={() => setShowAdd(true)}
+            className="px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold hover:bg-[#0F3822]"
+          >
+            + Add Grower
+          </button>
+        </div>
+      </div>
+
       <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
         <table className="w-full text-left text-xs">
           <thead className="bg-[#F6F4EC] text-[#14452B] uppercase border-b border-stone-200">
@@ -753,10 +1004,12 @@ export function AdminCustomersPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-200/70">
-            {customers.length === 0 ? (
-              <tr><td colSpan={5} className="p-8 text-center text-[#17231C]/60">No customers found.</td></tr>
+            {loading ? (
+              <tr><td colSpan={5} className="p-6 text-center text-[#17231C]/60">Loading customers...</td></tr>
+            ) : filtered.length === 0 ? (
+              <tr><td colSpan={5} className="p-8 text-center text-[#17231C]/60">No matching growers found.</td></tr>
             ) : (
-              customers.map((c) => (
+              filtered.map((c) => (
                 <tr key={c.id} className="hover:bg-[#F6F4EC]/50">
                   <td className="p-3.5 font-bold text-[#14452B]">{c.publicReference}</td>
                   <td className="p-3.5 font-medium">{c.fullName}</td>
@@ -769,6 +1022,28 @@ export function AdminCustomersPage() {
           </tbody>
         </table>
       </div>
+
+      <Modal open={showAdd} onClose={() => setShowAdd(false)} title="Add New Grower">
+        <form onSubmit={handleAdd} className="space-y-3 text-xs">
+          {err && <div className="p-2.5 rounded-lg bg-red-50 text-red-800">{err}</div>}
+          <div>
+            <label className="block font-semibold mb-1">Full Name</label>
+            <input required value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Mobile Number</label>
+            <input required value={form.mobile} onChange={(e) => setForm({ ...form, mobile: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Email (Optional)</label>
+            <input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-stone-200">
+            <button type="button" onClick={() => setShowAdd(false)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">Cancel</button>
+            <button type="submit" className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">Save Grower</button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }
