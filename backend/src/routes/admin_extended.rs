@@ -830,27 +830,24 @@ pub async fn upsert_payment_account(
 
     // Atomic audit log & owner alert inside the same transaction; if audit fails, payout change rolls back.
     sqlx::query(
-        "INSERT INTO audit_logs (id, actor_user_id, actor_type, action, entity_type, entity_id, metadata_json, created_at) VALUES ($1, $2, 'ADMIN', 'PAYMENT_ACCOUNT_UPDATED', 'PAYMENT_ACCOUNT', 'PRIMARY', $3, NOW())",
+        "INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, previous_values, new_values, reason, created_at) VALUES ($1, $2, $3, 'PAYMENT_ACCOUNT_UPDATED', 'PAYMENT_ACCOUNT', 'PRIMARY', $4, $5, $6, NOW())",
     )
     .bind(Uuid::new_v4())
-    .bind(auth.user_id)
-    .bind(json!({
-        "oldUpiMasked": old_upi_masked,
-        "newUpiMasked": mask_acct(req.upi_id.as_deref()),
-        "oldAccountMasked": old_acct_masked,
-        "newAccountMasked": mask_acct(req.account_number.as_deref()),
-        "approverEmail": auth.email,
-    }))
+    .bind(auth.user_id.to_string())
+    .bind(auth.roles.join(","))
+    .bind(json!({ "upiMasked": old_upi_masked, "accountMasked": old_acct_masked }))
+    .bind(json!({ "upiMasked": mask_acct(req.upi_id.as_deref()), "accountMasked": mask_acct(req.account_number.as_deref()), "approverEmail": auth.email }))
+    .bind("Official UPI / bank account updated")
     .execute(&mut *tx)
     .await?;
 
     sqlx::query(
-        "INSERT INTO notifications (id, title, body, channel, language, status, recipients_count, created_by, created_at) VALUES ($1, $2, $3, 'IN_APP', 'en', 'RECORDED', 1, $4, NOW())",
+        "INSERT INTO notifications (id, recipient_id, event_key, channel, language, title, body, status, created_at) VALUES ($1, $2, 'SECURITY_PAYOUT_UPDATED', 'IN_APP', 'en', $3, $4, 'DELIVERED', NOW())",
     )
     .bind(Uuid::new_v4())
+    .bind(auth.user_id.to_string())
     .bind("Security Alert: Official Payout Details Changed")
     .bind(format!("Official UPI/bank payout account was updated by {}.", auth.email))
-    .bind(auth.user_id)
     .execute(&mut *tx)
     .await?;
 

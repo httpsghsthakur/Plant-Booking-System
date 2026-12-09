@@ -105,7 +105,7 @@ export async function supabaseSignOut() {
 }
 
 export async function supabaseRecoverPassword(email: string) {
-  await fetch(`${SUPABASE_URL}/auth/v1/recover`, {
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/recover`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -113,4 +113,7 @@ export async function supabaseRecoverPassword(email: string) {
     },
     body: JSON.stringify({ email: email.trim().toLowerCase() }),
   });
+  if (!res.ok) {
+    throw new Error('Password recovery service is temporarily unavailable.');
+  }
 }

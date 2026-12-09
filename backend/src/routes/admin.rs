@@ -285,15 +285,16 @@ pub async fn verify_payment(
         .execute(&mut *tx)
         .await?;
 
-        let _ = sqlx::query(
-            "INSERT INTO audit_logs (id, actor_user_id, actor_type, action, entity_type, entity_id, metadata_json, created_at) VALUES ($1, $2, 'ADMIN', 'PAYMENT_VERIFIED', 'BOOKING', $3, $4, NOW())",
+        sqlx::query(
+            "INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, new_values, created_at) VALUES ($1, $2, $3, 'PAYMENT_VERIFIED', 'BOOKING', $4, $5, NOW())",
         )
         .bind(Uuid::new_v4())
-        .bind(auth.user_id)
+        .bind(auth.user_id.to_string())
+        .bind(auth.roles.join(","))
         .bind(booking_id.to_string())
         .bind(json!({ "oldBookingStatus": b_status, "newBookingStatus": next_b_status, "newPaymentStatus": new_pay_status, "verifiedPaise": verified_paise }))
         .execute(&mut *tx)
-        .await;
+        .await?;
     }
 
     tx.commit().await?;
@@ -480,15 +481,16 @@ pub async fn create_dispatch(
     .execute(&mut *tx)
     .await?;
 
-    let _ = sqlx::query(
-        "INSERT INTO audit_logs (id, actor_user_id, actor_type, action, entity_type, entity_id, metadata_json, created_at) VALUES ($1, $2, 'ADMIN', 'DISPATCH_CREATED', 'BOOKING', $3, $4, NOW())",
+    sqlx::query(
+        "INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, new_values, created_at) VALUES ($1, $2, $3, 'DISPATCH_CREATED', 'BOOKING', $4, $5, NOW())",
     )
     .bind(Uuid::new_v4())
-    .bind(auth.user_id)
+    .bind(auth.user_id.to_string())
+    .bind(auth.roles.join(","))
     .bind(req.booking_id.to_string())
     .bind(json!({ "oldFulfilmentStatus": f_status, "newFulfilmentStatus": next_fulfilment, "deliveryMethod": method, "dispatchId": dispatch_id }))
     .execute(&mut *tx)
-    .await;
+    .await?;
 
     tx.commit().await?;
     Ok(Json(json!({ "ok": true, "data": { "id": dispatch_id } })))
@@ -1087,15 +1089,16 @@ pub async fn reverse_payment(
             .execute(&mut *tx)
             .await?;
 
-            let _ = sqlx::query(
-                "INSERT INTO audit_logs (id, actor_user_id, actor_type, action, entity_type, entity_id, metadata_json, created_at) VALUES ($1, $2, 'ADMIN', 'PAYMENT_REVERSED', 'BOOKING', $3, $4, NOW())",
+            sqlx::query(
+                "INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, new_values, created_at) VALUES ($1, $2, $3, 'PAYMENT_REVERSED', 'BOOKING', $4, $5, NOW())",
             )
             .bind(Uuid::new_v4())
-            .bind(auth.user_id)
+            .bind(auth.user_id.to_string())
+            .bind(auth.roles.join(","))
             .bind(booking_id.to_string())
             .bind(json!({ "oldBookingStatus": b_status, "newBookingStatus": "AWAITING_ADVANCE", "newPaymentStatus": new_pay_status, "holdReason": "PAYMENT_REVERSED_REVIEW_REQUIRED" }))
             .execute(&mut *tx)
-            .await;
+            .await?;
         } else {
             sqlx::query(
                 r#"UPDATE bookings SET payment_status = $1::"PaymentStatus", version = version + 1, updated_at = NOW() WHERE id = $2"#,
@@ -1263,15 +1266,17 @@ pub async fn adjust_inventory(
     }
 
     let note = req.reason.clone().unwrap_or_else(|| req.adjustment_type.clone());
-    let _ = sqlx::query(
-        "INSERT INTO audit_logs (id, actor_user_id, actor_type, action, entity_type, entity_id, metadata_json, created_at) VALUES ($1, $2, 'ADMIN', 'INVENTORY_ADJUSTED', 'INVENTORY_BALANCE', $3, $4, NOW())",
+    sqlx::query(
+        "INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, new_values, reason, created_at) VALUES ($1, $2, $3, 'INVENTORY_ADJUSTED', 'INVENTORY_BALANCE', $4, $5, $6, NOW())",
     )
     .bind(Uuid::new_v4())
-    .bind(auth.user_id)
+    .bind(auth.user_id.to_string())
+    .bind(auth.roles.join(","))
     .bind(req.inventory_balance_id.to_string())
-    .bind(json!({ "adjustmentType": req.adjustment_type, "quantity": req.quantity, "reason": note }))
+    .bind(json!({ "adjustmentType": req.adjustment_type, "quantity": req.quantity }))
+    .bind(&note)
     .execute(&mut *tx)
-    .await;
+    .await?;
 
     tx.commit().await?;
     Ok(Json(json!({ "ok": true, "data": { "adjusted": true } })))
@@ -1365,11 +1370,13 @@ pub async fn update_inventory_balance(
     .execute(&mut *tx)
     .await?;
 
-    let _ = sqlx::query(
-        "INSERT INTO audit_logs (id, actor_user_id, actor_type, action, entity_type, entity_id, metadata_json, created_at) VALUES ($1, $2, 'ADMIN', 'INVENTORY_EDITED', 'INVENTORY_BALANCE', $3, $4, NOW())",
+    let reason_str = req.reason.unwrap_or_else(|| "Direct inventory balance edit".to_string());
+    sqlx::query(
+        "INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, new_values, reason, created_at) VALUES ($1, $2, $3, 'INVENTORY_EDITED', 'INVENTORY_BALANCE', $4, $5, $6, NOW())",
     )
     .bind(Uuid::new_v4())
-    .bind(auth.user_id)
+    .bind(auth.user_id.to_string())
+    .bind(auth.roles.join(","))
     .bind(id.to_string())
     .bind(json!({
         "physicalQty": req.physical_qty,
@@ -1378,11 +1385,11 @@ pub async fn update_inventory_balance(
         "rejectedQty": rejected,
         "mortalityQty": mortality,
         "safetyBufferQty": safety_buffer,
-        "bookableFutureQty": bookable_future,
-        "reason": req.reason.unwrap_or_else(|| "Direct inventory balance edit".to_string())
+        "bookableFutureQty": bookable_future
     }))
+    .bind(&reason_str)
     .execute(&mut *tx)
-    .await;
+    .await?;
 
     tx.commit().await?;
     Ok(Json(json!({ "ok": true, "data": { "updated": true } })))

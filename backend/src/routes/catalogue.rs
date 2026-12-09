@@ -396,11 +396,20 @@ pub async fn submit_contact_inquiry(
         }
     }
 
-    // Throttle: max 5 inquiries per mobile number within 15 minutes
+    // Throttle: max 5 inquiries per normalized mobile number within 15 minutes
+    let digits_only: String = mobile.chars().filter(|c| c.is_ascii_digit()).collect();
+    let normalized_mobile = if digits_only.len() > 10 {
+        digits_only[digits_only.len() - 10..].to_string()
+    } else if !digits_only.is_empty() {
+        digits_only
+    } else {
+        mobile.to_lowercase()
+    };
+
     let recent_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM contact_inquiries WHERE mobile = $1 AND created_at > NOW() - INTERVAL '15 minutes'",
+        "SELECT COUNT(*) FROM contact_inquiries WHERE regexp_replace(mobile, '[^0-9]', '', 'g') LIKE '%' || $1 AND created_at > NOW() - INTERVAL '15 minutes'",
     )
-    .bind(mobile)
+    .bind(&normalized_mobile)
     .fetch_one(&state.pool)
     .await?;
     if recent_count >= 5 {

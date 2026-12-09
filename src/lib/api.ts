@@ -25,6 +25,7 @@ const inFlight = new Map<string, Promise<unknown>>();
 const CACHE_TTL_MS = 45_000;
 const STALE_MS = 5_000;
 let sessionGeneration = 0;
+let sessionAbortController = new AbortController();
 
 function isPublicCacheable(path: string): boolean {
   return PUBLIC_CACHE_PREFIXES.some((p) => path.startsWith(p));
@@ -32,6 +33,8 @@ function isPublicCacheable(path: string): boolean {
 
 export function bumpSessionGeneration() {
   sessionGeneration += 1;
+  sessionAbortController.abort();
+  sessionAbortController = new AbortController();
   getCache.clear();
   inFlight.clear();
 }
@@ -46,10 +49,12 @@ export function invalidateApiCache(prefix?: string) {
   }
 }
 
-async function rawFetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function rawFetch<T>(path: string, init?: RequestInit, genAtStart?: number): Promise<T> {
   const token = getSupabaseAccessToken();
+  const signal = init?.signal ?? sessionAbortController.signal;
   const res = await fetch(`${API_BASE}/api/v1${path}`, {
     ...init,
+    signal,
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
@@ -57,6 +62,10 @@ async function rawFetch<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
+
+  if (genAtStart !== undefined && genAtStart !== sessionGeneration) {
+    throw new Error('Session changed');
+  }
 
   const json = (await res.json()) as ApiResponse<T>;
   if (!res.ok || !json.ok) {
@@ -82,7 +91,7 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   const cached = getCache.get(cacheKey);
   if (cached && now - cached.ts < CACHE_TTL_MS) {
     if (now - cached.ts > STALE_MS && !inFlight.has(cacheKey)) {
-      const bg = rawFetch<T>(path, init)
+      const bg = rawFetch<T>(path, init, gen)
         .then((fresh) => {
           if (sessionGeneration === gen) {
             getCache.set(cacheKey, { data: fresh, ts: Date.now() });
@@ -101,7 +110,7 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     return existing as Promise<T>;
   }
 
-  const req = rawFetch<T>(path, init)
+  const req = rawFetch<T>(path, init, gen)
     .then((fresh) => {
       if (sessionGeneration === gen) {
         getCache.set(cacheKey, { data: fresh, ts: Date.now() });
