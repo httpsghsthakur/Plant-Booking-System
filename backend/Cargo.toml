@@ -18,7 +18,7 @@ hmac = "0.12"
 hex = "0.4"
 rand = "0.8"
 subtle = "2"
-tower-http = { version = "0.6", features = ["cors", "trace", "set-header", "limit", "fs"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "set-header", "limit", "fs", "compression-gzip", "compression-br"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 dotenvy = "0.15"

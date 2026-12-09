@@ -83,9 +83,6 @@ export function AdminDashboardPage() {
   const loadAll = () => {
     apiFetch<DashboardData>('/admin/dashboard').then(setData).catch(() => {});
     apiFetch<SeasonItem[]>('/admin/seasons').then(setSeasons).catch(() => {});
-    apiFetch<{ items: BookingRow[] }>(`/admin/bookings?q=${encodeURIComponent(search)}`)
-      .then((r) => setBookings(r.items.slice(0, 6)))
-      .catch(() => {});
     apiFetch<InventoryRow[]>('/admin/inventory').then((r) => setInventory(r.slice(0, 6))).catch(() => {});
     apiFetch<Array<{ variety: string; totalPlants: number }>>('/admin/analytics/varieties')
       .then(setDemand)
@@ -94,11 +91,31 @@ export function AdminDashboardPage() {
 
   useEffect(() => {
     loadAll();
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      apiFetch<{ items: BookingRow[] }>(`/admin/bookings?q=${encodeURIComponent(search)}`)
+        .then((r) => setBookings(r.items.slice(0, 6)))
+        .catch(() => {});
+    }, search ? 180 : 0);
+    return () => window.clearTimeout(timer);
   }, [search]);
 
   const activeSeason = seasons[0];
 
-  if (!data) return <div className="text-sm">Loading operations dashboard...</div>;
+  if (!data) {
+    return (
+      <div className="space-y-4 animate-pulse">
+        <div className="h-8 w-48 rounded-lg bg-stone-200" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {[1, 2, 3, 4].map((n) => (
+            <div key={n} className="h-24 rounded-xl bg-white border border-stone-200" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

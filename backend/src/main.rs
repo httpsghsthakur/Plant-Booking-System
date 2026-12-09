@@ -199,6 +199,7 @@ async fn main() {
     }
 
     let app = app
+        .layer(tower_http::compression::CompressionLayer::new())
         .layer(RequestBodyLimitLayer::new(15 * 1024 * 1024))
         .layer(cors)
         .layer(SetResponseHeaderLayer::if_not_present(

@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, invalidateApiCache } from '../lib/api';
 import { supabaseSignOut } from '../lib/supabase';
 
 export interface SessionUser {
@@ -27,14 +27,36 @@ const AuthContext = createContext<AuthContextValue>({
   logout: async () => {},
 });
 
+const USER_CACHE_KEY = 'kgn_user_cache';
+
+function readCachedUser(): SessionUser | null {
+  try {
+    const raw = sessionStorage.getItem(USER_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as SessionUser) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<SessionUser | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState<SessionUser | null>(() => readCachedUser());
+  const [loading, setLoading] = useState<boolean>(() => readCachedUser() === null);
 
   const refreshSession = useCallback(async () => {
     try {
+      invalidateApiCache('/auth/session');
       const data = await apiFetch<{ authenticated: boolean; user: SessionUser | null }>('/auth/session');
-      setUser(data.authenticated ? data.user : null);
+      const nextUser = data.authenticated ? data.user : null;
+      setUser(nextUser);
+      try {
+        if (nextUser) {
+          sessionStorage.setItem(USER_CACHE_KEY, JSON.stringify(nextUser));
+        } else {
+          sessionStorage.removeItem(USER_CACHE_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
     } catch {
       setUser(null);
     } finally {
@@ -43,6 +65,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    try {
+      sessionStorage.removeItem(USER_CACHE_KEY);
+    } catch {
+      // Ignore
+    }
+    invalidateApiCache();
     await supabaseSignOut();
     await apiFetch('/auth/logout', { method: 'POST' }).catch(() => {});
     setUser(null);
