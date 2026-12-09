@@ -118,11 +118,11 @@ export function CustomerLayout() {
                   </Link>
                 )}
                 <Link
-                  to="/account"
+                  to="/account/profile"
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 text-xs sm:text-sm font-semibold transition-colors"
                 >
                   <User className="w-4 h-4" />
-                  <span className="hidden sm:inline">{t('nav.account')}</span>
+                  <span className="hidden sm:inline">My Profile</span>
                 </Link>
                 <button
                   type="button"

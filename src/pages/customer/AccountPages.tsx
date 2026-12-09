@@ -94,6 +94,7 @@ export function AccountDashboardPage() {
   const sidebarItems = [
     { to: '/account', label: t('nav.dashboard'), icon: Home },
     { to: '/account/bookings', label: t('nav.account'), icon: Sprout },
+    { to: '/account/profile', label: 'My Profile', icon: User },
     { to: '/booking/checkout', label: t('nav.bookNow'), icon: Plus },
     { to: '/policies', label: t('nav.policies'), icon: FileText },
     { to: '/contact', label: t('nav.contact'), icon: Headphones },
@@ -559,6 +560,365 @@ export function AccountBookingDetailPage() {
               </div>
             )}
           </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface ProfileResponse {
+  userId: string;
+  email: string;
+  fullName: string;
+  mobile: string | null;
+  preferredLang: string;
+  emailVerified: boolean;
+  createdAt: string | null;
+  isStaff: boolean;
+  roles: string[];
+  customer: {
+    id: string;
+    publicReference: string;
+    fullName: string;
+    email: string | null;
+    mobile: string;
+    whatsapp: string | null;
+    category: string;
+    addressLine: string | null;
+    village: string | null;
+    tehsil: string | null;
+    district: string | null;
+    state: string | null;
+    pincode: string | null;
+  } | null;
+}
+
+export function AccountProfilePage() {
+  const { t, i18n } = useTranslation();
+  const { user, refreshSession } = useAuth();
+  const location = useLocation();
+  const [profile, setProfile] = useState<ProfileResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+  const [form, setForm] = useState({
+    fullName: '',
+    mobile: '',
+    whatsapp: '',
+    preferredLang: 'en',
+    addressLine: '',
+    village: '',
+    tehsil: '',
+    district: '',
+    state: 'Jammu & Kashmir',
+    pincode: '',
+  });
+
+  useEffect(() => {
+    setLoading(true);
+    apiFetch<ProfileResponse>('/account/profile')
+      .then((data) => {
+        setProfile(data);
+        setForm({
+          fullName: data.customer?.fullName || data.fullName || '',
+          mobile: data.customer?.mobile || data.mobile || '',
+          whatsapp: data.customer?.whatsapp || '',
+          preferredLang: data.preferredLang || 'en',
+          addressLine: data.customer?.addressLine || '',
+          village: data.customer?.village || '',
+          tehsil: data.customer?.tehsil || '',
+          district: data.customer?.district || '',
+          state: data.customer?.state || 'Jammu & Kashmir',
+          pincode: data.customer?.pincode || '',
+        });
+      })
+      .catch((e) => setErr(e instanceof Error ? e.message : 'Could not load profile'))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setMsg('');
+    setErr('');
+    try {
+      await apiFetch('/account/profile', {
+        method: 'PUT',
+        body: JSON.stringify(form),
+      });
+      await refreshSession();
+      if (form.preferredLang && form.preferredLang !== i18n.language) {
+        i18n.changeLanguage(form.preferredLang);
+      }
+      setMsg('Profile updated successfully.');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to update profile');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const sidebarItems = [
+    { to: '/account', label: t('nav.dashboard'), icon: Home },
+    { to: '/account/bookings', label: t('nav.account'), icon: Sprout },
+    { to: '/account/profile', label: 'My Profile', icon: User },
+    { to: '/booking/checkout', label: t('nav.bookNow'), icon: Plus },
+    { to: '/policies', label: t('nav.policies'), icon: FileText },
+    { to: '/contact', label: t('nav.contact'), icon: Headphones },
+  ];
+
+  return (
+    <div className="min-h-[calc(100vh-4rem)] flex bg-[#F6F3EA] pb-20 md:pb-0">
+      <aside className="hidden lg:flex w-64 flex-col bg-[#0B2618] text-white shrink-0 justify-between border-r border-white/10">
+        <div className="p-4 space-y-6">
+          <div className="px-2 py-1 border-b border-white/10 pb-4">
+            <p className="text-xs text-[#C69D58] font-semibold uppercase tracking-wider">{t('account.portalTitle')}</p>
+            <p className="text-sm font-bold truncate mt-0.5">{user?.fullName ?? 'Valued Grower'}</p>
+          </div>
+          <nav className="space-y-1">
+            {sidebarItems.map((item) => {
+              const Icon = item.icon;
+              const active = location.pathname === item.to;
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                    active ? 'bg-[#17482E] text-[#DFC085] font-semibold' : 'text-white/75 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{item.label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+        <div className="p-4 border-t border-white/10 text-xs text-white/70">
+          <p className="font-semibold text-white">Quality Walnut Plants</p>
+          <p>from Kishtwar, J&amp;K</p>
+        </div>
+      </aside>
+
+      <div className="flex-1 p-4 sm:p-6 lg:p-8 max-w-4xl mx-auto w-full space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-widest text-[#5C3D24]">Grower Account</p>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#17231C]">My Profile</h1>
+            <p className="text-xs sm:text-sm text-[#17231C]/70">
+              Manage your contact details, orchard location, and preferred language.
+            </p>
+          </div>
+          {profile?.customer?.publicReference && (
+            <span className="px-3.5 py-1.5 rounded-full bg-[#123B26] text-[#DFC085] text-xs font-bold tracking-wide">
+              ID: {profile.customer.publicReference}
+            </span>
+          )}
+        </div>
+
+        {msg && (
+          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{msg}</span>
+          </div>
+        )}
+        {err && (
+          <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
+            {err}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="kgn-card rounded-2xl p-8 animate-pulse h-64" />
+        ) : (
+          <form onSubmit={handleSave} className="space-y-6">
+            {/* Account Summary Card */}
+            <div className="kgn-card rounded-2xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E0D3] pb-4">
+                <div className="flex items-center gap-3">
+                  <span className="w-11 h-11 rounded-full bg-[#E7EFE9] text-[#123B26] font-display font-bold text-lg flex items-center justify-center">
+                    {(form.fullName || 'G').charAt(0).toUpperCase()}
+                  </span>
+                  <div>
+                    <p className="font-bold text-base text-[#17231C]">{form.fullName || profile?.email}</p>
+                    <p className="text-xs text-[#17231C]/65">{profile?.email}</p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2 text-[11px]">
+                  <span
+                    className={`px-2.5 py-1 rounded-full font-semibold ${
+                      profile?.emailVerified
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    }`}
+                  >
+                    {profile?.emailVerified ? 'Email Verified' : 'Email Pending Verification'}
+                  </span>
+                  {profile?.customer?.category && (
+                    <span className="px-2.5 py-1 rounded-full bg-[#F3EFE4] text-[#5C3D24] border border-[#E2DDD0] font-semibold">
+                      {profile.customer.category.replace(/_/g, ' ')}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                    Full Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={form.fullName}
+                    onChange={(e) => setForm((f) => ({ ...f, fullName: e.target.value }))}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                    Email Address
+                  </label>
+                  <input
+                    type="email"
+                    disabled
+                    value={profile?.email ?? ''}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-stone-100 border border-[#E2DDD0] text-sm text-[#17231C]/60 cursor-not-allowed"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                    Mobile Number
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={form.mobile}
+                    onChange={(e) => setForm((f) => ({ ...f, mobile: e.target.value }))}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                    WhatsApp Number
+                  </label>
+                  <input
+                    type="tel"
+                    placeholder="Same as mobile if blank"
+                    value={form.whatsapp}
+                    onChange={(e) => setForm((f) => ({ ...f, whatsapp: e.target.value }))}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                    Preferred Language
+                  </label>
+                  <select
+                    value={form.preferredLang}
+                    onChange={(e) => setForm((f) => ({ ...f, preferredLang: e.target.value }))}
+                    className="w-full sm:w-64 px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+                  >
+                    <option value="en">English (EN)</option>
+                    <option value="hi">हिन्दी (HI)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Orchard & Delivery Address Card */}
+            <div className="kgn-card rounded-2xl p-6 space-y-4">
+              <div className="flex items-center gap-2 border-b border-[#E5E0D3] pb-3">
+                <MapPin className="w-4 h-4 text-[#123B26]" />
+                <h2 className="font-display font-bold text-lg text-[#17231C]">Orchard &amp; Delivery Address</h2>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div className="sm:col-span-2">
+                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                    Address / Orchard Landmark
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="House / Orchard name, road or landmark"
+                    value={form.addressLine}
+                    onChange={(e) => setForm((f) => ({ ...f, addressLine: e.target.value }))}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                    Village / Town
+                  </label>
+                  <input
+                    type="text"
+                    value={form.village}
+                    onChange={(e) => setForm((f) => ({ ...f, village: e.target.value }))}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                    Tehsil / Block
+                  </label>
+                  <input
+                    type="text"
+                    value={form.tehsil}
+                    onChange={(e) => setForm((f) => ({ ...f, tehsil: e.target.value }))}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                    District
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Kishtwar, Doda, Anantnag"
+                    value={form.district}
+                    onChange={(e) => setForm((f) => ({ ...f, district: e.target.value }))}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                      State / UT
+                    </label>
+                    <input
+                      type="text"
+                      value={form.state}
+                      onChange={(e) => setForm((f) => ({ ...f, state: e.target.value }))}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+                      PIN Code
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={10}
+                      value={form.pincode}
+                      onChange={(e) => setForm((f) => ({ ...f, pincode: e.target.value }))}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#123B26]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-[#E5E0D3] flex justify-end">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-6 py-2.5 rounded-xl bg-[#123B26] text-white text-xs sm:text-sm font-bold hover:bg-[#0B2618] disabled:opacity-60 transition-colors active:scale-[0.98]"
+                >
+                  {saving ? 'Saving Profile...' : 'Save Profile Changes'}
+                </button>
+              </div>
+            </div>
+          </form>
         )}
       </div>
     </div>

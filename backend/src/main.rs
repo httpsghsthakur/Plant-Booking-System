@@ -133,6 +133,7 @@ async fn main() {
         .route("/auth/logout", post(routes::auth::logout))
         .route("/auth/verify-email", post(routes::auth::verify_email))
         .route("/auth/session", get(routes::auth::session))
+        .route("/account/profile", get(routes::auth::get_profile).put(routes::auth::update_profile))
         .route("/plants", get(routes::catalogue::list_plants))
         .route("/plants/:slug", get(routes::catalogue::get_plant_by_slug))
         .route("/seasons", get(routes::catalogue::list_seasons))

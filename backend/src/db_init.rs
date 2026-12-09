@@ -429,6 +429,13 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             true,
             NOW()
         ) ON CONFLICT (version_code) DO NOTHING;"#,
+        r#"ALTER TABLE customers
+            ADD COLUMN IF NOT EXISTS address_line TEXT,
+            ADD COLUMN IF NOT EXISTS village TEXT,
+            ADD COLUMN IF NOT EXISTS tehsil TEXT,
+            ADD COLUMN IF NOT EXISTS district TEXT,
+            ADD COLUMN IF NOT EXISTS state TEXT,
+            ADD COLUMN IF NOT EXISTS pincode TEXT;"#,
     ];
 
     for sql in statements {
@@ -444,6 +451,13 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         "bookings", "booking_items", "booking_status_events", "inventory_reservations",
         "payments", "payment_proofs", "payment_allocations", "financial_ledger_entries",
         "refund_requests", "dispatches", "company_profiles", "payment_accounts", "audit_logs", "translation_cache", "notifications",
+        r#"ALTER TABLE customers
+            ADD COLUMN IF NOT EXISTS address_line TEXT,
+            ADD COLUMN IF NOT EXISTS village TEXT,
+            ADD COLUMN IF NOT EXISTS tehsil TEXT,
+            ADD COLUMN IF NOT EXISTS district TEXT,
+            ADD COLUMN IF NOT EXISTS state TEXT,
+            ADD COLUMN IF NOT EXISTS pincode TEXT;"#,
     ];
     for tbl in rls_tables {
         let stmt = format!("ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY;");

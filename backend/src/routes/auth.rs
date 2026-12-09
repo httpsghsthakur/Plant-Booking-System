@@ -292,6 +292,139 @@ pub async fn verify_email(
     Ok(Json(json!({ "ok": true, "data": { "verified": true } })))
 }
 
+pub async fn get_profile(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+    let auth = crate::auth::require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+
+    let user_row = sqlx::query(
+        "SELECT id, email, full_name, mobile, preferred_lang, email_verified_at, created_at FROM users WHERE id = $1",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let customer_json = if let Some(cid) = auth.customer_id {
+        let crow = sqlx::query(
+            r#"
+            SELECT id, public_reference, full_name, email, mobile, whatsapp, category::text AS category,
+                   address_line, village, tehsil, district, state, pincode
+            FROM customers WHERE id = $1
+            "#,
+        )
+        .bind(cid)
+        .fetch_optional(&state.pool)
+        .await?;
+
+        crow.map(|c| {
+            json!({
+                "id": c.try_get::<Uuid, _>("id").ok(),
+                "publicReference": c.try_get::<String, _>("public_reference").ok(),
+                "fullName": c.try_get::<String, _>("full_name").ok(),
+                "email": c.try_get::<Option<String>, _>("email").ok().flatten(),
+                "mobile": c.try_get::<String, _>("mobile").ok(),
+                "whatsapp": c.try_get::<Option<String>, _>("whatsapp").ok().flatten(),
+                "category": c.try_get::<String, _>("category").ok(),
+                "addressLine": c.try_get::<Option<String>, _>("address_line").ok().flatten(),
+                "village": c.try_get::<Option<String>, _>("village").ok().flatten(),
+                "tehsil": c.try_get::<Option<String>, _>("tehsil").ok().flatten(),
+                "district": c.try_get::<Option<String>, _>("district").ok().flatten(),
+                "state": c.try_get::<Option<String>, _>("state").ok().flatten(),
+                "pincode": c.try_get::<Option<String>, _>("pincode").ok().flatten(),
+            })
+        })
+    } else {
+        None
+    };
+
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "userId": auth.user_id,
+            "email": user_row.try_get::<String, _>("email").ok(),
+            "fullName": user_row.try_get::<String, _>("full_name").ok(),
+            "mobile": user_row.try_get::<Option<String>, _>("mobile").ok().flatten(),
+            "preferredLang": user_row.try_get::<String, _>("preferred_lang").unwrap_or_else(|_| "en".to_string()),
+            "emailVerified": user_row.try_get::<Option<chrono::DateTime<Utc>>, _>("email_verified_at").ok().flatten().is_some(),
+            "createdAt": user_row.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
+            "isStaff": auth.is_staff,
+            "roles": auth.roles,
+            "customer": customer_json
+        }
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProfileReq {
+    pub full_name: String,
+    pub mobile: String,
+    pub whatsapp: Option<String>,
+    pub preferred_lang: Option<String>,
+    pub address_line: Option<String>,
+    pub village: Option<String>,
+    pub tehsil: Option<String>,
+    pub district: Option<String>,
+    pub state: Option<String>,
+    pub pincode: Option<String>,
+}
+
+pub async fn update_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateProfileReq>,
+) -> Result<Json<Value>, AppError> {
+    let auth = crate::auth::require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+
+    let full_name = req.full_name.trim();
+    let mobile = req.mobile.trim();
+    if full_name.is_empty() || mobile.is_empty() {
+        return Err(AppError::bad_request("INVALID_PROFILE", "Full name and mobile number are required."));
+    }
+    let lang = req.preferred_lang.unwrap_or_else(|| "en".to_string());
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("UPDATE users SET full_name = $1, mobile = $2, preferred_lang = $3, updated_at = NOW() WHERE id = $4")
+        .bind(full_name)
+        .bind(mobile)
+        .bind(&lang)
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+
+    if let Some(cid) = auth.customer_id {
+        sqlx::query(
+            r#"
+            UPDATE customers
+            SET full_name = $1,
+                mobile = $2,
+                whatsapp = $3,
+                address_line = $4,
+                village = $5,
+                tehsil = $6,
+                district = $7,
+                state = $8,
+                pincode = $9,
+                updated_at = NOW()
+            WHERE id = $10
+            "#,
+        )
+        .bind(full_name)
+        .bind(mobile)
+        .bind(req.whatsapp.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .bind(req.address_line.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .bind(req.village.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .bind(req.tehsil.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .bind(req.district.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .bind(req.state.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .bind(req.pincode.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .bind(cid)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "data": { "updated": true, "fullName": full_name, "preferredLang": lang } })))
+}
+
 pub async fn session(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
     let auth = resolve_session_from_headers(&state.pool, &headers, &state.config.session_cookie_name).await?;
     match auth {

@@ -8,7 +8,7 @@ import { CataloguePage, PlantDetailPage } from './pages/customer/CataloguePages'
 import { ForgotPasswordPage, LoginPage, RegisterPage, VerifyEmailPage } from './pages/customer/AuthPages';
 import { BookingCheckoutPage } from './pages/customer/BookingCheckoutPage';
 import { BookingPaymentPage } from './pages/customer/BookingPaymentPage';
-import { AccountBookingDetailPage, AccountDashboardPage } from './pages/customer/AccountPages';
+import { AccountBookingDetailPage, AccountDashboardPage, AccountProfilePage } from './pages/customer/AccountPages';
 import { ContactPage, PoliciesPage, VerifyDocumentPage } from './pages/customer/PublicInfoPages';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { AdminBookingsPage } from './pages/admin/AdminBookingsPage';
@@ -99,6 +99,14 @@ export function App() {
               element={
                 <RequireCustomerAuth>
                   <AccountBookingDetailPage />
+                </RequireCustomerAuth>
+              }
+            />
+            <Route
+              path="/account/profile"
+              element={
+                <RequireCustomerAuth>
+                  <AccountProfilePage />
                 </RequireCustomerAuth>
               }
             />
