@@ -50,6 +50,9 @@ export function HomePage() {
   const [season, setSeason] = useState<SeasonInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [openFaq, setOpenFaq] = useState<number>(0);
+  const [alertEmail, setAlertEmail] = useState('');
+  const [alertStatus, setAlertStatus] = useState<'idle' | 'saving' | 'saved' | 'unsubscribed' | 'error'>('idle');
+  const [alertMsg, setAlertMsg] = useState('');
 
   useEffect(() => {
     Promise.all([
@@ -88,7 +91,7 @@ export function HomePage() {
             </div>
 
             <h1 className="font-display text-3xl sm:text-5xl lg:text-[3.35rem] font-bold tracking-tight leading-[1.12] text-[#FDFCF8]">
-              {t('hero.title')}
+              {isHi ? t('hero.title') : 'Grafted walnut saplings from Kishtwar'}
             </h1>
 
             <p className="text-base sm:text-lg text-[#E8E2D0]/85 max-w-2xl leading-relaxed">
@@ -96,19 +99,31 @@ export function HomePage() {
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
-              <Link
-                to="/plants"
-                className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#C69D58] text-[#0B2618] font-bold text-sm hover:bg-[#d6b273] transition-colors shadow-sm active:scale-[0.98]"
-              >
-                {t('hero.cta')}
-                <ArrowRight className="w-4 h-4" />
-              </Link>
-              <Link
-                to="/booking/checkout"
-                className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-white/10 border border-white/25 text-white font-semibold text-sm hover:bg-white/18 transition-colors active:scale-[0.98]"
-              >
-                {t('hero.ctaSecondary')}
-              </Link>
+              {season?.status === 'OPEN' ? (
+                <>
+                  <Link
+                    to="/booking/checkout"
+                    className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#C69D58] text-[#0B2618] font-bold text-sm hover:bg-[#d6b273] transition-colors shadow-sm active:scale-[0.98]"
+                  >
+                    {t('hero.ctaSecondary')}
+                    <ArrowRight className="w-4 h-4" />
+                  </Link>
+                  <Link
+                    to="/plants"
+                    className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-white/10 border border-white/25 text-white font-semibold text-sm hover:bg-white/18 transition-colors active:scale-[0.98]"
+                  >
+                    {t('hero.cta')}
+                  </Link>
+                </>
+              ) : (
+                <Link
+                  to="/plants"
+                  className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#C69D58] text-[#0B2618] font-bold text-sm hover:bg-[#d6b273] transition-colors shadow-sm active:scale-[0.98]"
+                >
+                  Browse varieties
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+              )}
               {(() => {
                 const badge = getSeasonBadge(season?.status);
                 return (
@@ -131,6 +146,67 @@ export function HomePage() {
                 );
               })()}
             </div>
+
+            {season?.status !== 'OPEN' && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setAlertStatus('saving');
+                  setAlertMsg('');
+                  try {
+                    await apiFetch('/alerts/subscribe', {
+                      method: 'POST',
+                      body: JSON.stringify({ email: alertEmail }),
+                    });
+                    setAlertStatus('saved');
+                    setAlertMsg('Subscribed. We will email you when priced stock reopens (not a reservation).');
+                  } catch (err) {
+                    setAlertStatus('error');
+                    setAlertMsg(err instanceof Error ? err.message : 'Could not save alert');
+                  }
+                }}
+                className="mt-4 p-3.5 rounded-xl bg-white/10 border border-white/15 max-w-xl space-y-2"
+              >
+                <p className="text-xs font-semibold text-[#DFC085]">
+                  Notify me when I can book (alert only — not a reservation)
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="email"
+                    required
+                    aria-label="Email for booking reopen alert"
+                    placeholder="Enter your email address"
+                    value={alertEmail}
+                    onChange={(e) => setAlertEmail(e.target.value)}
+                    className="flex-1 min-w-[190px] px-3 py-2 rounded-lg bg-white text-[#17231C] text-xs focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={alertStatus === 'saving'}
+                    className="px-4 py-2 rounded-lg bg-[#C69D58] text-[#0B2618] text-xs font-bold hover:bg-[#d6b273]"
+                  >
+                    {alertStatus === 'saving' ? 'Saving...' : 'Notify Me'}
+                  </button>
+                  {alertStatus === 'saved' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiFetch('/alerts/unsubscribe', {
+                          method: 'POST',
+                          body: JSON.stringify({ email: alertEmail }),
+                        });
+                        setAlertStatus('unsubscribed');
+                        setAlertMsg('You have been unsubscribed from reopen alerts.');
+                      }}
+                      className="px-3 py-2 rounded-lg border border-white/25 text-white text-xs hover:bg-white/10"
+                    >
+                      Opt out
+                    </button>
+                  )}
+                </div>
+                {alertMsg && <p className="text-[11px] text-[#E8E2D0]">{alertMsg}</p>}
+              </form>
+            )}
 
             {/* Grounded Nursery Trust Strip */}
             <div className="pt-6 border-t border-white/15 grid grid-cols-3 gap-4 max-w-xl text-xs">

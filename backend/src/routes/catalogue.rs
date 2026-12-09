@@ -311,3 +311,51 @@ pub async fn verify_document(
 
     Err(AppError::not_found("DOCUMENT_NOT_FOUND", "No issued booking or dispatch document matches this verification token."))
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertSubReq {
+    pub email: String,
+    pub plant_variety_id: Option<uuid::Uuid>,
+}
+
+pub async fn subscribe_availability_alert(
+    State(state): State<AppState>,
+    Json(req): Json<AlertSubReq>,
+) -> Result<Json<Value>, AppError> {
+    let email = req.email.trim().to_lowercase();
+    if !email.contains('@') || email.len() < 5 {
+        return Err(AppError::bad_request("INVALID_EMAIL", "Please enter a valid email address."));
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO availability_alerts (id, email, plant_variety_id, is_active, created_at, updated_at)
+        VALUES ($1, $2, $3, true, NOW(), NOW())
+        ON CONFLICT (email, plant_variety_id)
+        DO UPDATE SET is_active = true, updated_at = NOW()
+        "#,
+    )
+    .bind(uuid::Uuid::new_v4())
+    .bind(&email)
+    .bind(req.plant_variety_id)
+    .execute(&state.pool)
+    .await?;
+
+    Ok(Json(json!({ "ok": true, "data": { "subscribed": true, "email": email } })))
+}
+
+pub async fn unsubscribe_availability_alert(
+    State(state): State<AppState>,
+    Json(req): Json<AlertSubReq>,
+) -> Result<Json<Value>, AppError> {
+    let email = req.email.trim().to_lowercase();
+    if email.is_empty() {
+        return Err(AppError::bad_request("INVALID_EMAIL", "Email is required."));
+    }
+    sqlx::query("UPDATE availability_alerts SET is_active = false, updated_at = NOW() WHERE email = $1")
+        .bind(&email)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "ok": true, "data": { "unsubscribed": true } })))
+}

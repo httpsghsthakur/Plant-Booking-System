@@ -173,6 +173,67 @@ export function AdminDashboardPage() {
         ))}
       </div>
 
+      {/* Prioritized Work Queue — Leads with actionable blockers */}
+      <div className="bg-white rounded-xl border border-[#214B35]/15 p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-bold text-sm text-[#14452B]">Operations Work Queue — Needs Action</h2>
+          <span className="text-[11px] text-[#17231C]/60">Prioritized blockers across payments, readiness &amp; refunds</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <Link
+            to="/admin/payments/verification"
+            className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 hover:bg-amber-100/70 transition-colors flex flex-col justify-between gap-2"
+          >
+            <div>
+              <p className="font-bold text-amber-900">Pending Payment Reviews</p>
+              <p className="text-xl font-extrabold text-amber-950 mt-0.5 tabular-nums">
+                {data.kpis.pendingVerifications}
+              </p>
+            </div>
+            <span className="font-semibold text-amber-900 underline">Review Proofs →</span>
+          </Link>
+
+          <Link
+            to="/admin/dispatch"
+            className="p-3.5 rounded-xl bg-[#E7F2EA]/70 border border-[#14452B]/20 hover:bg-[#E7F2EA] transition-colors flex flex-col justify-between gap-2"
+          >
+            <div>
+              <p className="font-bold text-[#14452B]">Fully Paid / Readiness Queue</p>
+              <p className="text-xl font-extrabold text-[#0F3822] mt-0.5 tabular-nums">
+                {data.kpis.fullyPaidBookings}
+              </p>
+            </div>
+            <span className="font-semibold text-[#14452B] underline">Mark Ready / Dispatch →</span>
+          </Link>
+
+          <Link
+            to="/admin/refunds"
+            className="p-3.5 rounded-xl bg-stone-50 border border-stone-200 hover:bg-stone-100 transition-colors flex flex-col justify-between gap-2"
+          >
+            <div>
+              <p className="font-bold text-[#17231C]">Pending Cancellations / Refunds</p>
+              <p className="text-xl font-extrabold text-[#17231C] mt-0.5 tabular-nums">
+                {data.kpis.pendingCancellations}
+              </p>
+            </div>
+            <span className="font-semibold text-[#14452B] underline">Review Requests →</span>
+          </Link>
+
+          <Link
+            to="/admin/bookings"
+            className="p-3.5 rounded-xl bg-stone-50 border border-stone-200 hover:bg-stone-100 transition-colors flex flex-col justify-between gap-2"
+          >
+            <div>
+              <p className="font-bold text-[#17231C]">24h Unpaid / Pending Bookings</p>
+              <p className="text-xl font-extrabold text-[#17231C] mt-0.5 tabular-nums">
+                {data.kpis.pendingBookings}
+              </p>
+            </div>
+            <span className="font-semibold text-[#14452B] underline">Inspect Bookings →</span>
+          </Link>
+        </div>
+      </div>
+
       {/* Middle Grid: Season Control Centre + Season Timeline + Seasonal Analytics + Quick Actions */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Season Control Centre */}

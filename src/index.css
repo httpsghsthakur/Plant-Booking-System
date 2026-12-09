@@ -1,15 +1,15 @@
 @import "tailwindcss";
 
 :root {
-  --kgn-forest: #123b26;
-  --kgn-forest-deep: #0b2618;
+  --kgn-forest: #224a36;
+  --kgn-forest-deep: #153123;
   --kgn-leaf: #5f8259;
   --kgn-walnut: #5c3d24;
   --kgn-gold: #c69d58;
-  --kgn-cream: #f6f3ea;
+  --kgn-cream: #f7f4ec;
   --kgn-paper: #fdfcf8;
-  --kgn-dark: #17231c;
-  --kgn-line: #e2ddd0;
+  --kgn-dark: #262820;
+  --kgn-line: #dad3c5;
 }
 
 body {

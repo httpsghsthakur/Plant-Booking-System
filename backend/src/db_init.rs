@@ -462,6 +462,15 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             raw_row_json JSONB NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );"#,
+        r#"CREATE TABLE IF NOT EXISTS availability_alerts (
+            id UUID PRIMARY KEY,
+            email TEXT NOT NULL,
+            plant_variety_id UUID REFERENCES plant_varieties(id) ON DELETE SET NULL,
+            is_active BOOLEAN NOT NULL DEFAULT true,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (email, plant_variety_id)
+        );"#,
     ];
 
     for sql in statements {
@@ -477,7 +486,7 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         "bookings", "booking_items", "booking_status_events", "inventory_reservations",
         "payments", "payment_proofs", "payment_allocations", "financial_ledger_entries",
         "refund_requests", "dispatches", "company_profiles", "payment_accounts", "audit_logs", "translation_cache", "notifications",
-        "import_jobs", "historical_records",
+        "import_jobs", "historical_records", "availability_alerts",
         r#"ALTER TABLE customers
             ADD COLUMN IF NOT EXISTS address_line TEXT,
             ADD COLUMN IF NOT EXISTS village TEXT,
@@ -510,6 +519,15 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             total_amount_paise BIGINT NOT NULL DEFAULT 0,
             raw_row_json JSONB NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );"#,
+        r#"CREATE TABLE IF NOT EXISTS availability_alerts (
+            id UUID PRIMARY KEY,
+            email TEXT NOT NULL,
+            plant_variety_id UUID REFERENCES plant_varieties(id) ON DELETE SET NULL,
+            is_active BOOLEAN NOT NULL DEFAULT true,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (email, plant_variety_id)
         );"#,
     ];
     for tbl in rls_tables {

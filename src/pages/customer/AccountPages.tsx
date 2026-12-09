@@ -257,42 +257,79 @@ export function AccountDashboardPage() {
                 </Link>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-[#214B35]/10 text-[#17231C]/60 uppercase">
-                    <tr>
-                      <th className="py-2.5 pr-3">Booking ID</th>
-                      <th className="py-2.5 pr-3">Plants</th>
-                      <th className="py-2.5 pr-3">Total Value</th>
-                      <th className="py-2.5 pr-3">Payment</th>
-                      <th className="py-2.5 pr-3">Status</th>
-                      <th className="py-2.5 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#214B35]/10">
-                    {visibleBookings.map((b) => (
-                      <tr key={b.id} className="hover:bg-[#F5F7F5]">
-                        <td className="py-3 pr-3 font-bold text-[#14452B]">{b.publicReference}</td>
-                        <td className="py-3 pr-3">
-                          {b.items.reduce((s, i) => s + Number(i.quantity || 0), 0)} plants
-                        </td>
-                        <td className="py-3 pr-3 font-semibold">{formatInrFromPaise(b.totalPaise)}</td>
-                        <td className="py-3 pr-3">{b.paymentStatus}</td>
-                        <td className="py-3 pr-3">
+              <div className="space-y-3">
+                {visibleBookings.map((b) => {
+                  const qty = b.items.reduce((s, i) => s + Number(i.quantity || 0), 0);
+                  const plantReadiness =
+                    b.fulfilmentStatus === 'READY'
+                      ? 'Plants ready'
+                      : b.fulfilmentStatus === 'DISPATCHED' || b.fulfilmentStatus === 'DELIVERED' || b.fulfilmentStatus === 'COLLECTED' || b.fulfilmentStatus === 'COMPLETED'
+                        ? b.fulfilmentStatus
+                        : 'Plants not ready';
+                  const needsAdvance = b.bookingStatus === 'AWAITING_ADVANCE' && b.paymentStatus === 'UNPAID';
+                  const needsBalance =
+                    b.bookingStatus === 'CONFIRMED' &&
+                    b.paymentStatus !== 'FULLY_PAID' &&
+                    b.paymentStatus !== 'PAID_IN_FULL';
+
+                  return (
+                    <div key={b.id} className="kgn-card rounded-xl p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E0D3] pb-2.5">
+                        <div>
+                          <p className="font-bold text-sm text-[#123B26]">{b.publicReference}</p>
+                          <p className="text-[11px] text-[#17231C]/65">
+                            {b.season.name} • {qty.toLocaleString()} plants
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="font-extrabold text-sm text-[#17231C] tabular-nums">
+                            {formatInrFromPaise(b.totalPaise)}
+                          </p>
                           <StatusBadge status={b.bookingStatus} />
-                        </td>
-                        <td className="py-3 text-right">
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                        <div className="bg-[#F6F3EA] rounded-lg px-2.5 py-1.5">
+                          <p className="text-[#17231C]/60">Payment</p>
+                          <p className="font-bold text-[#17231C]">{b.paymentStatus.replace(/_/g, ' ')}</p>
+                        </div>
+                        <div className="bg-[#F6F3EA] rounded-lg px-2.5 py-1.5">
+                          <p className="text-[#17231C]/60">Plant Readiness</p>
+                          <p className="font-bold text-[#17231C]">{plantReadiness}</p>
+                        </div>
+                        <div className="bg-[#F6F3EA] rounded-lg px-2.5 py-1.5 col-span-2 sm:col-span-1">
+                          <p className="text-[#17231C]/60">Dispatch / Pickup</p>
+                          <p className="font-bold text-[#17231C]">{b.fulfilmentStatus.replace(/_/g, ' ')}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <Link
+                          to={`/account/bookings/${b.id}`}
+                          className="text-xs font-semibold text-[#123B26] hover:underline"
+                        >
+                          View tracker &amp; ledger →
+                        </Link>
+                        {needsAdvance ? (
                           <Link
-                            to={`/account/bookings/${b.id}`}
-                            className="font-semibold text-[#14452B] hover:underline"
+                            to={`/booking/payment/${b.id}`}
+                            className="px-3.5 py-1.5 rounded-lg bg-[#123B26] text-white text-xs font-bold hover:bg-[#0B2618]"
                           >
-                            View →
+                            Upload advance proof
                           </Link>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                        ) : needsBalance ? (
+                          <Link
+                            to={`/booking/payment/${b.id}`}
+                            className="px-3.5 py-1.5 rounded-lg bg-[#C69D58] text-[#0B2618] text-xs font-bold hover:bg-[#d6b273]"
+                          >
+                            Pay remaining balance
+                          </Link>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -471,6 +508,33 @@ export function AccountBookingDetailPage() {
                 {t('booking.payRemaining')} ({formatInrFromPaise(paymentSummary.outstandingPaise)})
               </Link>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                const lines = [
+                  'KISHTWAR GOLD NUTS LLP — BOOKING & PAYMENT RECEIPT',
+                  `Booking Reference: ${booking.publicReference}`,
+                  `Season: ${booking.season.name}`,
+                  `Booking Status: ${booking.bookingStatus}`,
+                  `Payment Status: ${booking.paymentStatus}`,
+                  `Plant Readiness / Fulfilment: ${booking.fulfilmentStatus}`,
+                  `Total Booking Value: ${formatInrFromPaise(paymentSummary.totalPaise)}`,
+                  `Net Verified Paid: ${formatInrFromPaise(paymentSummary.netVerifiedPaise)}`,
+                  `Remaining Balance: ${formatInrFromPaise(paymentSummary.outstandingPaise)}`,
+                  `Generated: ${new Date().toISOString()}`,
+                ].join('\n');
+                const blob = new Blob([lines], { type: 'text/plain;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${booking.publicReference}-receipt.txt`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="w-full py-2 rounded-lg border border-[#123B26]/30 text-[#123B26] text-xs font-semibold hover:bg-[#EBF2ED]"
+            >
+              Download Payment &amp; Booking Receipt
+            </button>
           </div>
 
           <div className="rounded-xl bg-[#F5F7F5] border border-[#214B35]/10 p-4 flex flex-col justify-between text-xs space-y-3">

@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { CreditCard, FileText, Home, Leaf, LogOut, MapPin, ShieldCheck, Sprout, User } from 'lucide-react';
+import { CreditCard, FileText, Home, Leaf, LogOut, MapPin, Menu, ShieldCheck, Sprout, User, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { LanguageSwitcher } from './LanguageSwitcher';
 
@@ -33,6 +33,7 @@ export function CustomerLayout() {
   const { t } = useTranslation();
   const { user, logout } = useAuth();
   const location = useLocation();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const navLinks = user
     ? [
@@ -149,8 +150,36 @@ export function CustomerLayout() {
                 </Link>
               </div>
             )}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((o) => !o)}
+              aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+              aria-expanded={mobileMenuOpen}
+              className="md:hidden p-1.5 rounded-lg hover:bg-white/10 text-white"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
           </div>
         </div>
+        {mobileMenuOpen && (
+          <div className="md:hidden border-t border-white/10 bg-[#0B2618] px-4 py-3 space-y-1 text-sm">
+            {navLinks.map((item) => {
+              const active = location.pathname === item.to;
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={`block px-3 py-2 rounded-lg ${
+                    active ? 'bg-white/15 text-[#DFC085] font-semibold' : 'text-white/85 hover:bg-white/10'
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
+          </div>
+        )}
       </header>
 
       <main className="flex-1">
