@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Edit2, Plus, Sprout, Trash2 } from 'lucide-react';
+import { Edit2, ImagePlus, Plus, Sprout, Trash2 } from 'lucide-react';
 import { apiFetch, formatInrFromPaise } from '../../lib/api';
 import { Modal, StatusBadge } from '../../components/Modal';
 
@@ -20,7 +20,35 @@ interface VarietyRow {
   minBookingQty: number;
   maxBookingQty: number;
   isActive: boolean;
+  imageUrl?: string | null;
   unitPricePaise: string | null;
+}
+
+function compressImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image format.'));
+      img.onload = () => {
+        const maxW = 900;
+        const scale = img.width > maxW ? maxW / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result ?? ''));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.src = String(reader.result ?? '');
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 const EMPTY_FORM = {
@@ -40,6 +68,7 @@ const EMPTY_FORM = {
   maxBookingQty: 5000,
   unitPriceInr: 700,
   initialStockQty: 5000,
+  imageUrl: '',
   isActive: true,
 };
 
@@ -102,6 +131,7 @@ export function AdminVarietiesPage() {
       maxBookingQty: v.maxBookingQty ?? 5000,
       unitPriceInr: v.unitPricePaise ? Number(v.unitPricePaise) / 100 : 700,
       initialStockQty: 0,
+      imageUrl: v.imageUrl ?? '',
       isActive: v.isActive,
     });
   };
@@ -130,6 +160,7 @@ export function AdminVarietiesPage() {
           minBookingQty: Number(editForm.minBookingQty),
           maxBookingQty: Number(editForm.maxBookingQty),
           unitPricePaise: Math.round(Number(editForm.unitPriceInr) * 100),
+          imageUrl: editForm.imageUrl.trim(),
           isActive: editForm.isActive,
         }),
       });
@@ -204,9 +235,20 @@ export function AdminVarietiesPage() {
               <tr key={v.id} className="hover:bg-[#F6F4EC]/50">
                 <td className="p-3.5 font-bold text-[#14452B]">{v.varietyCode}</td>
                 <td className="p-3.5">
-                  <div className="font-bold">{v.name}</div>
-                  <div className="text-[#17231C]/65">{v.nameHi}</div>
-                  <div className="text-[11px] italic text-[#17231C]/55">{v.botanicalName}</div>
+                  <div className="flex items-center gap-3">
+                    {v.imageUrl ? (
+                      <img src={v.imageUrl} alt={v.name} className="w-11 h-11 rounded-lg object-cover border border-stone-200 shrink-0" />
+                    ) : (
+                      <span className="w-11 h-11 rounded-lg bg-[#F6F4EC] border border-stone-200 flex items-center justify-center text-[#14452B]/40 shrink-0">
+                        <ImagePlus className="w-4 h-4" />
+                      </span>
+                    )}
+                    <div>
+                      <div className="font-bold">{v.name}</div>
+                      <div className="text-[#17231C]/65">{v.nameHi}</div>
+                      <div className="text-[11px] italic text-[#17231C]/55">{v.botanicalName}</div>
+                    </div>
+                  </div>
                 </td>
                 <td className="p-3.5">
                   <div className="font-medium">{v.category}</div>
@@ -312,6 +354,37 @@ export function AdminVarietiesPage() {
             <label className="block font-semibold mb-1">Initial Stock Qty</label>
             <input required type="number" min={0} value={form.initialStockQty} onChange={(e) => setForm({ ...form, initialStockQty: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
           </div>
+          <div className="sm:col-span-2 p-3 rounded-xl bg-[#F6F4EC] border border-stone-200 space-y-2">
+            <label className="block font-semibold">Plant Photograph (Upload or Paste HTTPS URL)</label>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  const dataUrl = await compressImageFile(f);
+                  setForm((prev) => ({ ...prev, imageUrl: dataUrl }));
+                }}
+                className="text-xs"
+              />
+              {form.imageUrl && (
+                <button type="button" onClick={() => setForm({ ...form, imageUrl: '' })} className="text-red-700 font-semibold underline">
+                  Remove Photo
+                </button>
+              )}
+            </div>
+            <input
+              type="url"
+              placeholder="Or paste image URL (https://...)"
+              value={form.imageUrl.startsWith('data:') ? '' : form.imageUrl}
+              onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl bg-white border border-stone-200"
+            />
+            {form.imageUrl && (
+              <img src={form.imageUrl} alt="Preview" className="h-28 w-44 object-cover rounded-xl border border-stone-200" />
+            )}
+          </div>
           <div className="sm:col-span-2 flex justify-end gap-2 pt-2 border-t border-stone-200">
             <button type="button" onClick={() => setShowCreate(false)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">Cancel</button>
             <button type="submit" disabled={busy} className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold disabled:opacity-60">
@@ -389,6 +462,37 @@ export function AdminVarietiesPage() {
               <input type="checkbox" checked={editForm.isActive} onChange={(e) => setEditForm({ ...editForm, isActive: e.target.checked })} className="accent-[#14452B]" />
               <span>Active in Storefront Catalogue</span>
             </label>
+          </div>
+          <div className="sm:col-span-2 p-3 rounded-xl bg-[#F6F4EC] border border-stone-200 space-y-2">
+            <label className="block font-semibold">Plant Photograph (Upload or Paste HTTPS URL)</label>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  const dataUrl = await compressImageFile(f);
+                  setEditForm((prev) => ({ ...prev, imageUrl: dataUrl }));
+                }}
+                className="text-xs"
+              />
+              {editForm.imageUrl && (
+                <button type="button" onClick={() => setEditForm({ ...editForm, imageUrl: '' })} className="text-red-700 font-semibold underline">
+                  Remove Photo
+                </button>
+              )}
+            </div>
+            <input
+              type="url"
+              placeholder="Or paste image URL (https://...)"
+              value={editForm.imageUrl.startsWith('data:') ? '' : editForm.imageUrl}
+              onChange={(e) => setEditForm({ ...editForm, imageUrl: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl bg-white border border-stone-200"
+            />
+            {editForm.imageUrl && (
+              <img src={editForm.imageUrl} alt="Preview" className="h-28 w-44 object-cover rounded-xl border border-stone-200" />
+            )}
           </div>
           <div className="sm:col-span-2 flex justify-end gap-2 pt-2 border-t border-stone-200">
             <button type="button" onClick={() => setEditTarget(null)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">Cancel</button>

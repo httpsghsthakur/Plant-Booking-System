@@ -51,7 +51,7 @@ pub async fn list_varieties(State(state): State<AppState>, headers: HeaderMap) -
         SELECT pv.id, pv.slug, pv.name, pv.name_hi, pv.variety_code, pv.botanical_name,
                pv.category, pv.description, pv.description_hi, pv.plant_age, pv.rootstock_info,
                pv.climatic_conditions, pv.planting_guide, pv.planting_guide_hi,
-               pv.min_booking_qty, pv.max_booking_qty, pv.is_active,
+               pv.min_booking_qty, pv.max_booking_qty, pv.is_active, pv.image_url,
                (
                  SELECT sp.unit_price_paise
                  FROM season_prices sp
@@ -89,6 +89,7 @@ pub async fn list_varieties(State(state): State<AppState>, headers: HeaderMap) -
                 "minBookingQty": r.try_get::<i32, _>("min_booking_qty").unwrap_or(10),
                 "maxBookingQty": r.try_get::<i32, _>("max_booking_qty").unwrap_or(5000),
                 "isActive": r.try_get::<bool, _>("is_active").unwrap_or(true),
+                "imageUrl": r.try_get::<Option<String>, _>("image_url").ok().flatten(),
                 "unitPricePaise": r.try_get::<Option<i64>, _>("active_price_paise").ok().flatten().map(|v| v.to_string()),
             })
         })
@@ -116,6 +117,7 @@ pub struct UpsertVarietyReq {
     pub max_booking_qty: i32,
     pub unit_price_paise: i64,
     pub initial_stock_qty: Option<i32>,
+    pub image_url: Option<String>,
 }
 
 pub async fn create_variety(
@@ -141,9 +143,9 @@ pub async fn create_variety(
         INSERT INTO plant_varieties (
             id, slug, name, name_hi, variety_code, botanical_name, category,
             description, description_hi, plant_age, rootstock_info, climatic_conditions,
-            planting_guide, planting_guide_hi, min_booking_qty, max_booking_qty, is_active, created_at, updated_at
+            planting_guide, planting_guide_hi, min_booking_qty, max_booking_qty, image_url, is_active, created_at, updated_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, true, NOW(), NOW())
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, true, NOW(), NOW())
         "#,
     )
     .bind(vid)
@@ -162,6 +164,7 @@ pub async fn create_variety(
     .bind(req.planting_guide_hi.trim())
     .bind(req.min_booking_qty.max(1))
     .bind(req.max_booking_qty.max(1))
+    .bind(req.image_url.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .execute(&mut *tx)
     .await?;
 
@@ -226,6 +229,7 @@ pub struct UpdateVarietyPriceReq {
     pub planting_guide_hi: Option<String>,
     pub min_booking_qty: Option<i32>,
     pub max_booking_qty: Option<i32>,
+    pub image_url: Option<String>,
 }
 
 pub async fn update_variety_price(
@@ -257,8 +261,9 @@ pub async fn update_variety_price(
             min_booking_qty = COALESCE($13, min_booking_qty),
             max_booking_qty = COALESCE($14, max_booking_qty),
             is_active = COALESCE($15, is_active),
+            image_url = COALESCE($16, image_url),
             updated_at = NOW()
-        WHERE id = $16
+        WHERE id = $17
         "#,
     )
     .bind(req.name.as_deref().map(str::trim))
@@ -276,6 +281,7 @@ pub async fn update_variety_price(
     .bind(req.min_booking_qty.map(|v| v.max(1)))
     .bind(req.max_booking_qty.map(|v| v.max(1)))
     .bind(req.is_active)
+    .bind(req.image_url.as_deref().map(str::trim))
     .bind(variety_id)
     .execute(&mut *tx)
     .await?;

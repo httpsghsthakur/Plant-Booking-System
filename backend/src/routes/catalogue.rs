@@ -60,6 +60,7 @@ fn map_plant_row(r: &sqlx::postgres::PgRow) -> Value {
         "plantingGuideHi": r.try_get::<String, _>("planting_guide_hi").ok(),
         "minBookingQty": r.try_get::<i32, _>("min_booking_qty").ok(),
         "maxBookingQty": r.try_get::<i32, _>("max_booking_qty").ok(),
+        "imageUrl": r.try_get::<Option<String>, _>("image_url").ok().flatten(),
         "currentSeasonId": r.try_get::<Option<uuid::Uuid>, _>("season_id").ok().flatten(),
         "currentSeasonName": r.try_get::<Option<String>, _>("season_name").ok().flatten(),
         "currentSeasonStatus": season_status,
@@ -82,7 +83,7 @@ pub async fn list_plants(
         SELECT pv.id, pv.slug, pv.name, pv.name_hi, pv.variety_code, pv.botanical_name,
                pv.category, pv.description, pv.description_hi, pv.plant_age, pv.rootstock_info,
                pv.climatic_conditions, pv.planting_guide, pv.planting_guide_hi,
-               pv.min_booking_qty, pv.max_booking_qty,
+               pv.min_booking_qty, pv.max_booking_qty, pv.image_url,
                s.id AS season_id, s.name AS season_name, s.status::text AS season_status,
                sp.unit_price_paise,
                COALESCE((
@@ -123,7 +124,7 @@ pub async fn get_plant_by_slug(
         SELECT pv.id, pv.slug, pv.name, pv.name_hi, pv.variety_code, pv.botanical_name,
                pv.category, pv.description, pv.description_hi, pv.plant_age, pv.rootstock_info,
                pv.climatic_conditions, pv.planting_guide, pv.planting_guide_hi,
-               pv.min_booking_qty, pv.max_booking_qty,
+               pv.min_booking_qty, pv.max_booking_qty, pv.image_url,
                s.id AS season_id, s.name AS season_name, s.status::text AS season_status,
                sp.unit_price_paise,
                COALESCE((

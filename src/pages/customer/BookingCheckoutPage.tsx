@@ -13,6 +13,7 @@ interface Variety {
   varietyCode: string;
   unitPricePaise: string | null;
   availableQty: number;
+  imageUrl?: string | null;
   minBookingQty: number;
   maxBookingQty: number;
   currentSeasonId: string | null;
@@ -240,10 +241,18 @@ export function BookingCheckoutPage() {
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="space-y-0.5">
-                          <label htmlFor={inputId} className="font-bold text-sm text-[#17231C] block">
-                            {isHi ? v.nameHi : v.name}
-                          </label>
+                        <div className="flex items-center gap-3">
+                          {v.imageUrl && (
+                            <img
+                              src={v.imageUrl}
+                              alt={isHi ? v.nameHi : v.name}
+                              className="w-12 h-12 rounded-xl object-cover border border-[#DAD3C5] shrink-0"
+                            />
+                          )}
+                          <div className="space-y-0.5">
+                            <label htmlFor={inputId} className="font-bold text-sm text-[#17231C] block">
+                              {isHi ? v.nameHi : v.name}
+                            </label>
                           <p className="text-xs text-[#17231C]/75 tabular-nums">
                             <span className="font-semibold text-[#123B26]">{formatOfferPrice(v.unitPricePaise)}</span> /{' '}
                             {t('home.perPlant')} •{' '}
@@ -256,6 +265,7 @@ export function BookingCheckoutPage() {
                               Min: {v.minBookingQty} • Max: {effectiveMax.toLocaleString()} plants
                             </p>
                           )}
+                          </div>
                         </div>
                         <input
                           id={inputId}

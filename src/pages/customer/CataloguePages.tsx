@@ -25,6 +25,7 @@ interface Variety {
   maxBookingQty: number;
   unitPricePaise: string | null;
   availableQty: number;
+  imageUrl?: string | null;
   currentSeasonName: string | null;
   currentSeasonStatus?: string | null;
   bookable?: boolean;
@@ -99,6 +100,16 @@ export function CataloguePage() {
                       {bookable ? `${p.availableQty.toLocaleString()} ${t('catalogue.inStock')}` : getSeasonBadge(p.currentSeasonStatus).label}
                     </span>
                   </div>
+                  {p.imageUrl && (
+                    <div className="aspect-[16/10] w-full overflow-hidden bg-[#F3EFE4] border-b border-[#E2DDD0]">
+                      <img
+                        src={p.imageUrl}
+                        alt={isHi ? p.nameHi : p.name}
+                        loading="lazy"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
                   <div className="p-6">
                     <h2 className="font-display text-xl font-bold text-[#17231C] leading-snug">
                       {isHi ? p.nameHi : p.name}
@@ -200,6 +211,16 @@ export function PlantDetailPage() {
         {!isVarietyBookable(plant) && (
           <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
             {getUnbookableMessage(plant)}
+          </div>
+        )}
+
+        {plant.imageUrl && (
+          <div className="aspect-[16/9] max-h-96 w-full overflow-hidden rounded-2xl border border-[#DAD3C5] bg-[#F3EFE4]">
+            <img
+              src={plant.imageUrl}
+              alt={isHi ? plant.nameHi : plant.name}
+              className="w-full h-full object-cover"
+            />
           </div>
         )}
 

@@ -27,6 +27,7 @@ interface PlantItem {
   plantAge: string;
   unitPricePaise: string | null;
   availableQty: number;
+  imageUrl?: string | null;
   currentSeasonName: string | null;
   currentSeasonStatus?: string | null;
   bookable?: boolean;
@@ -334,6 +335,17 @@ export function HomePage() {
                       {bookable ? `${p.availableQty.toLocaleString(locale)} ${t('home.available')}` : getSeasonBadge(p.currentSeasonStatus).label}
                     </span>
                   </div>
+
+                  {p.imageUrl && (
+                    <div className="aspect-[16/10] w-full overflow-hidden bg-[#F3EFE4] border-b border-[#E2DDD0]">
+                      <img
+                        src={p.imageUrl}
+                        alt={isHi ? p.nameHi : p.name}
+                        loading="lazy"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
 
                   <div className="p-6 space-y-2 flex-1">
                     <h3 className="font-display text-xl font-bold text-[#17231C] leading-snug">
