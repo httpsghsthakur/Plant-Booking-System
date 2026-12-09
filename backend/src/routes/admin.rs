@@ -266,15 +266,34 @@ pub async fn verify_payment(
         sqlx::query(
             r#"
             UPDATE bookings
-            SET booking_status = $1::"BookingStatus", payment_status = $2::"PaymentStatus", version = version + 1, updated_at = NOW()
+            SET booking_status = $1::"BookingStatus",
+                payment_status = $2::"PaymentStatus",
+                operational_hold_reason = CASE
+                    WHEN operational_hold_reason = 'PAYMENT_REVERSED_REVIEW_REQUIRED' AND $4 >= $5 THEN NULL
+                    ELSE operational_hold_reason
+                END,
+                version = version + 1,
+                updated_at = NOW()
             WHERE id = $3
             "#,
         )
         .bind(&next_b_status)
         .bind(new_pay_status)
         .bind(booking_id)
+        .bind(net)
+        .bind(req_adv)
         .execute(&mut *tx)
         .await?;
+
+        let _ = sqlx::query(
+            "INSERT INTO audit_logs (id, actor_user_id, actor_type, action, entity_type, entity_id, metadata_json, created_at) VALUES ($1, $2, 'ADMIN', 'PAYMENT_VERIFIED', 'BOOKING', $3, $4, NOW())",
+        )
+        .bind(Uuid::new_v4())
+        .bind(auth.user_id)
+        .bind(booking_id.to_string())
+        .bind(json!({ "oldBookingStatus": b_status, "newBookingStatus": next_b_status, "newPaymentStatus": new_pay_status, "verifiedPaise": verified_paise }))
+        .execute(&mut *tx)
+        .await;
     }
 
     tx.commit().await?;
@@ -460,6 +479,16 @@ pub async fn create_dispatch(
     .bind(req.booking_id)
     .execute(&mut *tx)
     .await?;
+
+    let _ = sqlx::query(
+        "INSERT INTO audit_logs (id, actor_user_id, actor_type, action, entity_type, entity_id, metadata_json, created_at) VALUES ($1, $2, 'ADMIN', 'DISPATCH_CREATED', 'BOOKING', $3, $4, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(auth.user_id)
+    .bind(req.booking_id.to_string())
+    .bind(json!({ "oldFulfilmentStatus": f_status, "newFulfilmentStatus": next_fulfilment, "deliveryMethod": method, "dispatchId": dispatch_id }))
+    .execute(&mut *tx)
+    .await;
 
     tx.commit().await?;
     Ok(Json(json!({ "ok": true, "data": { "id": dispatch_id } })))
@@ -1007,6 +1036,7 @@ pub async fn reverse_payment(
                 SET booking_status = 'AWAITING_ADVANCE'::"BookingStatus",
                     payment_status = $1::"PaymentStatus",
                     confirmed_at = NULL,
+                    operational_hold_reason = 'PAYMENT_REVERSED_REVIEW_REQUIRED',
                     version = version + 1,
                     updated_at = NOW()
                 WHERE id = $2
@@ -1029,6 +1059,16 @@ pub async fn reverse_payment(
             .bind(format!("Payment reversed ({}); net verified below 10% advance.", req.reason.trim()))
             .execute(&mut *tx)
             .await?;
+
+            let _ = sqlx::query(
+                "INSERT INTO audit_logs (id, actor_user_id, actor_type, action, entity_type, entity_id, metadata_json, created_at) VALUES ($1, $2, 'ADMIN', 'PAYMENT_REVERSED', 'BOOKING', $3, $4, NOW())",
+            )
+            .bind(Uuid::new_v4())
+            .bind(auth.user_id)
+            .bind(booking_id.to_string())
+            .bind(json!({ "oldBookingStatus": b_status, "newBookingStatus": "AWAITING_ADVANCE", "newPaymentStatus": new_pay_status, "holdReason": "PAYMENT_REVERSED_REVIEW_REQUIRED" }))
+            .execute(&mut *tx)
+            .await;
         } else {
             sqlx::query(
                 r#"UPDATE bookings SET payment_status = $1::"PaymentStatus", version = version + 1, updated_at = NOW() WHERE id = $2"#,
