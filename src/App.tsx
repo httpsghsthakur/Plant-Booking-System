@@ -113,7 +113,7 @@ class AppErrorBoundary extends React.Component<
   static getDerivedStateFromError(error: Error) {
     return { hasError: true, message: error?.message || 'Unexpected rendering error' };
   }
-  render() {
+  override render() {
     if (this.state.hasError) {
       return (
         <div className="max-w-xl mx-auto my-12 p-6 rounded-2xl bg-white border border-red-200 space-y-3 text-sm">
