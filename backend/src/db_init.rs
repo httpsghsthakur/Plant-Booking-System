@@ -559,6 +559,82 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         sqlx::query(sql).execute(pool).await?;
     }
 
+    // Reconcile legacy confirmed bookings whose net verified credit is below 10% required advance.
+    let reconcile_bookings_sql = r#"
+        WITH underpaid_confirmed AS (
+            SELECT b.id,
+                   b.booking_status::text AS old_status,
+                   GREATEST(0, COALESCE((
+                       SELECT SUM(CASE
+                           WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                           WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                           ELSE 0
+                       END)
+                       FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+                   ), 0))::bigint AS net_verified
+            FROM bookings b
+            WHERE b.is_archived = false
+              AND b.is_historical = false
+              AND b.booking_status = 'CONFIRMED'
+              AND b.fulfilment_status NOT IN ('DISPATCHED', 'COLLECTED', 'DELIVERED', 'COMPLETED')
+              AND b.required_advance_paise > 0
+              AND GREATEST(0, COALESCE((
+                  SELECT SUM(CASE
+                      WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                      WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                      ELSE 0
+                  END)
+                  FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+              ), 0)) < b.required_advance_paise
+        ),
+        updated AS (
+            UPDATE bookings b
+            SET booking_status = 'AWAITING_ADVANCE'::"BookingStatus",
+                payment_status = CASE
+                    WHEN uc.net_verified <= 0 THEN 'UNPAID'::"PaymentStatus"
+                    ELSE 'ADVANCE_PARTIALLY_PAID'::"PaymentStatus"
+                END,
+                confirmed_at = NULL,
+                operational_hold_reason = COALESCE(b.operational_hold_reason, 'PAYMENT_REVERSED_REVIEW_REQUIRED'),
+                version = b.version + 1,
+                updated_at = NOW()
+            FROM underpaid_confirmed uc
+            WHERE b.id = uc.id
+            RETURNING b.id, uc.old_status, uc.net_verified
+        )
+        INSERT INTO booking_status_events (id, booking_id, machine, previous_status, new_status, actor_id, reason, created_at)
+        SELECT md5(u.id::text || clock_timestamp()::text)::uuid, u.id, 'BOOKING', u.old_status, 'AWAITING_ADVANCE', 'SYSTEM_RECONCILIATION',
+               'Reconciled legacy confirmed booking whose net verified credit (' || u.net_verified::text || ' paise) is below required 10% advance.',
+               NOW()
+        FROM updated u;
+    "#;
+    sqlx::query(reconcile_bookings_sql).execute(pool).await?;
+
+    // Publish canonical local-grafted-walnut URL and retain franquette-grafted-walnut redirect if renamed.
+    let reconcile_slug_sql = r#"
+        DO $$
+        DECLARE
+            v_id UUID;
+        BEGIN
+            SELECT id INTO v_id
+            FROM plant_varieties
+            WHERE slug = 'franquette-grafted-walnut'
+              AND name ILIKE '%Local%Walnut%'
+            LIMIT 1;
+
+            IF v_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM plant_varieties WHERE slug = 'local-grafted-walnut') THEN
+                INSERT INTO plant_variety_slug_redirects (id, old_slug, plant_variety_id, created_at)
+                VALUES (md5(v_id::text || 'franquette-grafted-walnut')::uuid, 'franquette-grafted-walnut', v_id, NOW())
+                ON CONFLICT (old_slug) DO NOTHING;
+
+                UPDATE plant_varieties
+                SET slug = 'local-grafted-walnut', updated_at = NOW()
+                WHERE id = v_id;
+            END IF;
+        END $$;
+    "#;
+    sqlx::query(reconcile_slug_sql).execute(pool).await?;
+
     // Lock down Supabase PostgREST Data API: enable RLS on all public tables with no anon policies.
     // The Rust backend connects as postgres/service role and enforces RBAC & ownership server-side.
     let rls_tables = [

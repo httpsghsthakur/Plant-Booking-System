@@ -26,7 +26,21 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
         .fetch_one(&state.pool)
         .await?;
     let confirmed_bookings: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM bookings WHERE is_archived = false AND booking_status = 'CONFIRMED'",
+        r#"
+        SELECT COUNT(*) FROM bookings b
+        WHERE b.is_archived = false
+          AND b.booking_status = 'CONFIRMED'
+          AND (
+              b.required_advance_paise = 0
+              OR GREATEST(0, COALESCE((
+                  SELECT SUM(CASE
+                      WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                      WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                      ELSE 0
+                  END) FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+              ), 0)) >= b.required_advance_paise
+          )
+        "#,
     )
     .fetch_one(&state.pool)
     .await?;
@@ -4054,12 +4068,13 @@ pub async fn analytics_summary(
 
         let net_credited = calculate_net_verified_paise(rec, ref_p, rev_p);
         let due = total_paise.saturating_sub(net_credited).max(0);
+        let is_truly_confirmed = (b_status == "CONFIRMED" || b_status == "COMPLETED") && (req_adv == 0 || net_credited >= req_adv);
 
         if b_status != "CANCELLED" && b_status != "EXPIRED" {
             cohort_reserved += 1;
             let sa = source_map.entry(source.clone()).or_default();
             sa.valid_bookings += 1;
-            if b_status == "CONFIRMED" || b_status == "COMPLETED" {
+            if is_truly_confirmed {
                 sa.confirmed_bookings += 1;
             }
             if matches!(f_status.as_str(), "DISPATCHED" | "COLLECTED" | "DELIVERED" | "COMPLETED") {
@@ -4069,7 +4084,7 @@ pub async fn analytics_summary(
 
         if b_status == "CANCELLED" {
             cancelled_order_value_paise += total_paise;
-        } else if b_status == "CONFIRMED" || b_status == "COMPLETED" {
+        } else if is_truly_confirmed {
             confirmed_order_value_paise += total_paise;
             plants_confirmed += qty;
             cohort_advance_verified += 1;
@@ -4131,7 +4146,7 @@ pub async fn analytics_summary(
             } else {
                 handed_over_transporter += 1;
             }
-        } else if b_status == "CONFIRMED" {
+        } else if is_truly_confirmed && b_status == "CONFIRMED" {
             match disp_start {
                 None => without_promise_date += 1,
                 Some(ds) if ds <= in_7_days => {
@@ -4184,12 +4199,36 @@ pub async fn analytics_summary(
                    SELECT SUM(bi.quantity) FROM booking_items bi
                    JOIN bookings b ON b.id = bi.booking_id
                    WHERE bi.plant_variety_id = pv.id AND b.is_archived = false AND b.booking_status IN ('CONFIRMED', 'COMPLETED')
+                     AND (
+                         b.required_advance_paise = 0
+                         OR GREATEST(0, COALESCE((
+                             SELECT SUM(CASE
+                                 WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                                 WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                                 ELSE 0
+                             END) FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+                         ), 0)) >= b.required_advance_paise
+                     )
                      AND ($1::uuid IS NULL OR b.season_id = $1)
                ), 0)::bigint AS confirmed_units,
                COALESCE((
                    SELECT SUM(bi.quantity) FROM booking_items bi
                    JOIN bookings b ON b.id = bi.booking_id
-                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false AND b.booking_status IN ('AWAITING_ADVANCE', 'ADVANCE_UNDER_REVIEW', 'EXPIRED')
+                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false
+                     AND (
+                         b.booking_status IN ('AWAITING_ADVANCE', 'ADVANCE_UNDER_REVIEW', 'EXPIRED')
+                         OR (
+                             b.booking_status = 'CONFIRMED'
+                             AND b.required_advance_paise > 0
+                             AND GREATEST(0, COALESCE((
+                                 SELECT SUM(CASE
+                                     WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                                     WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                                     ELSE 0
+                                 END) FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+                             ), 0)) < b.required_advance_paise
+                         )
+                     )
                      AND ($1::uuid IS NULL OR b.season_id = $1)
                ), 0)::bigint AS unpaid_expired_units,
                COALESCE((
