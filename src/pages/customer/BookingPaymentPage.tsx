@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { CheckCircle2, FileText, UploadCloud } from 'lucide-react';
 import { apiFetch, formatInrFromPaise, formatIstDateTime, getBookingStatusDisplay } from '../../lib/api';
 import { PaymentAccountInfo, UpiPaymentDetailsCard } from '../../components/UpiPaymentDetailsCard';
 
@@ -171,6 +172,29 @@ export function BookingPaymentPage() {
           {formatInrFromPaise(summary.netVerifiedPaise)} verified · {formatInrFromPaise(summary.outstandingPaise)} remaining · Full payment required before dispatch.
         </p>
 
+        {bookingCtx?.bookingStatus === 'CONFIRMED' && (
+          <div className="p-4 rounded-xl bg-emerald-50 border-2 border-emerald-400 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold text-sm text-emerald-950">
+                  Booking Confirmed! Your Temporary 10% Advance Receipt is ready.
+                </p>
+                <p className="text-xs text-emerald-800">
+                  Download or print your official temporary receipt from your booking details page.
+                </p>
+              </div>
+            </div>
+            <Link
+              to={`/account/bookings/${bookingId}`}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#14452B] text-white text-xs font-bold hover:bg-[#0F3822] shadow-xs"
+            >
+              <FileText className="w-4 h-4" />
+              Download Temporary Receipt →
+            </Link>
+          </div>
+        )}
+
         {needsUpdate && (
           <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1">
             <p className="font-bold">
@@ -244,9 +268,41 @@ export function BookingPaymentPage() {
             </div>
           </div>
 
-          <div>
-            <label className="block text-sm font-medium mb-1">{t('payment.screenshotLabel')}</label>
-            <input type="file" required accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="block w-full text-sm" />
+          <div className="space-y-2">
+            <label htmlFor="proof-file-upload" className="block text-sm font-bold text-[#14452B]">
+              {t('payment.screenshotLabel')}
+            </label>
+            <label
+              htmlFor="proof-file-upload"
+              className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 rounded-xl border-2 border-dashed border-[#14452B]/40 bg-[#F6F4EC] hover:bg-[#EBF2ED] cursor-pointer transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <span className="w-10 h-10 rounded-xl bg-[#14452B] text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <UploadCloud className="w-5 h-5" />
+                </span>
+                <div className="text-left">
+                  <p className="text-sm font-bold text-[#14452B]">
+                    {file ? file.name : 'Select payment screenshot or PDF receipt'}
+                  </p>
+                  <p className="text-xs text-[#17231C]/70">
+                    {file
+                      ? `${Math.max(1, Math.round(file.size / 1024))} KB selected`
+                      : 'JPG, PNG, WEBP, or PDF (Max 10 MB)'}
+                  </p>
+                </div>
+              </div>
+              <span className="px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold shadow-xs shrink-0">
+                {file ? 'Change File' : 'Choose File'}
+              </span>
+            </label>
+            <input
+              id="proof-file-upload"
+              type="file"
+              required
+              accept="image/jpeg,image/png,image/webp,application/pdf"
+              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+              className="sr-only"
+            />
           </div>
 
           <button

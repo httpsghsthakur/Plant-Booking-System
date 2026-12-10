@@ -511,6 +511,49 @@ export function AccountBookingDetailPage() {
           </div>
         </div>
 
+        {/* Prominent Receipt / Permanent Invoice Banner right after Confirmation */}
+        {(() => {
+          const activePerm = booking.documents?.find((d) => d.documentType === 'PERMANENT_INVOICE' && d.status === 'ACTIVE');
+          const activeTemp = booking.documents?.find((d) => d.documentType === 'TEMPORARY_ADVANCE_RECEIPT' && d.status === 'ACTIVE');
+          const primaryDoc = activePerm || activeTemp;
+          if (!primaryDoc) return null;
+          const isPerm = primaryDoc.documentType === 'PERMANENT_INVOICE';
+          return (
+            <div
+              className={`p-4 sm:p-5 rounded-2xl border-2 flex flex-wrap items-center justify-between gap-4 shadow-xs ${
+                isPerm
+                  ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                  : 'bg-gradient-to-r from-[#EBF2ED] to-[#FBF6E8] border-[#C69D58] text-[#14452B]'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <span className="w-10 h-10 rounded-xl bg-[#14452B] text-white flex items-center justify-center shrink-0">
+                  <FileText className="w-5 h-5" />
+                </span>
+                <div>
+                  <p className="font-bold text-sm sm:text-base">
+                    {isPerm
+                      ? '100% Payment Verified — Permanent Invoice Ready'
+                      : 'Booking Confirmed — Temporary 10% Advance Receipt Ready'}
+                  </p>
+                  <p className="text-xs text-[#17231C]/80 mt-0.5">
+                    Document <span className="font-mono font-bold">{primaryDoc.documentNumber}</span>
+                    {!isPerm && ' • Permanent Invoice will be generated once 100% payment is verified.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveDoc(primaryDoc)}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#14452B] text-white text-xs sm:text-sm font-bold hover:bg-[#0B2618] shadow-sm transition-colors"
+              >
+                <FileText className="w-4 h-4" />
+                {isPerm ? 'Download Permanent Invoice' : 'Download Temporary Receipt'}
+              </button>
+            </div>
+          );
+        })()}
+
         {needsUpdatePay && (
           <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
             <div>
