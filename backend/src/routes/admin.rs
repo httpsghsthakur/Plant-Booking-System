@@ -552,10 +552,105 @@ pub async fn verify_payment(
         .bind(json!({ "oldBookingStatus": b_status, "newBookingStatus": next_b_status, "newPaymentStatus": new_pay_status, "verifiedPaise": applied_paise, "netVerifiedPaise": net }))
         .execute(&mut *tx)
         .await?;
+
+        sync_booking_documents_tx(
+            &mut tx,
+            booking_id,
+            net,
+            total_paise,
+            req_adv,
+            &auth.user_id.to_string(),
+            None,
+        )
+        .await?;
     }
 
     tx.commit().await?;
     Ok(Json(json!({ "ok": true, "data": { "idempotentReplay": false } })))
+}
+
+async fn sync_booking_documents_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    booking_id: Uuid,
+    net_verified_paise: i64,
+    total_paise: i64,
+    req_adv_paise: i64,
+    actor_id: &str,
+    void_reason: Option<&str>,
+) -> Result<(), AppError> {
+    let adv_met = (req_adv_paise > 0 && net_verified_paise >= req_adv_paise)
+        || (req_adv_paise == 0 && net_verified_paise > 0);
+    let full_met = total_paise > 0 && net_verified_paise >= total_paise;
+
+    if adv_met {
+        let has_receipt: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE booking_id = $1 AND document_type = 'TEMPORARY_ADVANCE_RECEIPT' AND status = 'ACTIVE')",
+        )
+        .bind(booking_id)
+        .fetch_one(&mut **tx)
+        .await?;
+
+        if !has_receipt {
+            sqlx::query(
+                r#"
+                INSERT INTO booking_documents (id, booking_id, document_type, document_number, status, amount_paise, total_booking_paise, issued_by, issued_at)
+                VALUES ($1, $2, 'TEMPORARY_ADVANCE_RECEIPT', $3, 'ACTIVE', $4, $5, $6, NOW())
+                "#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(booking_id)
+            .bind(generate_public_ref("KGN-RCPT"))
+            .bind(net_verified_paise)
+            .bind(total_paise)
+            .bind(actor_id)
+            .execute(&mut **tx)
+            .await?;
+        }
+    } else if let Some(reason) = void_reason {
+        sqlx::query(
+            "UPDATE booking_documents SET status = 'VOIDED', voided_at = NOW(), void_reason = $1 WHERE booking_id = $2 AND document_type = 'TEMPORARY_ADVANCE_RECEIPT' AND status = 'ACTIVE'",
+        )
+        .bind(reason)
+        .bind(booking_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    if full_met {
+        let has_invoice: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE booking_id = $1 AND document_type = 'PERMANENT_INVOICE' AND status = 'ACTIVE')",
+        )
+        .bind(booking_id)
+        .fetch_one(&mut **tx)
+        .await?;
+
+        if !has_invoice {
+            sqlx::query(
+                r#"
+                INSERT INTO booking_documents (id, booking_id, document_type, document_number, status, amount_paise, total_booking_paise, issued_by, issued_at)
+                VALUES ($1, $2, 'PERMANENT_INVOICE', $3, 'ACTIVE', $4, $5, $6, NOW())
+                "#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(booking_id)
+            .bind(generate_public_ref("KGN-INV"))
+            .bind(net_verified_paise)
+            .bind(total_paise)
+            .bind(actor_id)
+            .execute(&mut **tx)
+            .await?;
+        }
+    } else if let Some(reason) = void_reason {
+        sqlx::query(
+            "UPDATE booking_documents SET status = 'VOIDED', voided_at = NOW(), void_reason = $1 WHERE booking_id = $2 AND document_type = 'PERMANENT_INVOICE' AND status = 'ACTIVE'",
+        )
+        .bind(reason)
+        .bind(booking_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -1091,7 +1186,31 @@ pub async fn get_admin_booking_detail(
         })
         .collect();
 
-    Ok(Json(json!({
+        let doc_rows = sqlx::query(
+            "SELECT id, document_type, document_number, status, amount_paise, total_booking_paise, issued_at, voided_at, void_reason FROM booking_documents WHERE booking_id = $1 ORDER BY issued_at ASC",
+        )
+        .bind(booking_id)
+        .fetch_all(&state.pool)
+        .await?;
+
+        let documents: Vec<Value> = doc_rows
+            .into_iter()
+            .map(|d| {
+                json!({
+                    "id": d.try_get::<Uuid, _>("id").ok(),
+                    "documentType": d.try_get::<String, _>("document_type").ok(),
+                    "documentNumber": d.try_get::<String, _>("document_number").ok(),
+                    "status": d.try_get::<String, _>("status").ok(),
+                    "amountPaise": d.try_get::<i64, _>("amount_paise").unwrap_or(0).to_string(),
+                    "totalBookingPaise": d.try_get::<i64, _>("total_booking_paise").unwrap_or(0).to_string(),
+                    "issuedAt": d.try_get::<chrono::DateTime<Utc>, _>("issued_at").ok(),
+                    "voidedAt": d.try_get::<Option<chrono::DateTime<Utc>>, _>("voided_at").ok().flatten(),
+                    "voidReason": d.try_get::<Option<String>, _>("void_reason").ok().flatten(),
+                })
+            })
+            .collect();
+
+        Ok(Json(json!({
         "ok": true,
         "data": {
             "id": booking_id,
@@ -1125,7 +1244,8 @@ pub async fn get_admin_booking_detail(
             "items": items,
             "payments": payments,
             "ledgerEntries": ledger,
-            "assignedLots": assigned_lots
+            "assignedLots": assigned_lots,
+            "documents": documents
         }
     })))
 }
@@ -1912,6 +2032,17 @@ pub async fn record_booking_payment(
     .execute(&mut *tx)
     .await?;
 
+    sync_booking_documents_tx(
+        &mut tx,
+        booking_id,
+        net,
+        total_paise,
+        req_adv,
+        &auth.user_id.to_string(),
+        None,
+    )
+    .await?;
+
     tx.commit().await?;
     Ok(Json(json!({ "ok": true, "data": { "id": pay_id, "netVerifiedPaise": net.to_string(), "bookingStatus": next_b_status, "paymentStatus": new_pay_status } })))
 }
@@ -2001,6 +2132,17 @@ pub async fn reverse_payment(
         let net = calculate_net_verified_paise(r_sum, ref_sum, rev_sum);
         let new_pay_status = derive_payment_status(total_paise, req_adv, net).as_str();
         let already_handed_over = matches!(f_status.as_str(), "DISPATCHED" | "COLLECTED" | "DELIVERED" | "COMPLETED");
+
+        sync_booking_documents_tx(
+            &mut tx,
+            booking_id,
+            net,
+            total_paise,
+            req_adv,
+            &auth.user_id.to_string(),
+            Some(req.reason.trim()),
+        )
+        .await?;
 
         if already_handed_over {
             sqlx::query(
@@ -2630,6 +2772,7 @@ pub struct CompanySettingsReq {
     pub phone: String,
     pub address: String,
     pub gstin: Option<String>,
+    pub logo_url: Option<String>,
 }
 
 pub async fn update_company_settings(
@@ -2640,13 +2783,30 @@ pub async fn update_company_settings(
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("settings:manage")?;
 
+    let clean_logo = req.logo_url.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty());
+    if let Some(logo) = clean_logo {
+        let valid_scheme = logo.starts_with("https://")
+            || logo.starts_with("http://")
+            || logo.starts_with('/')
+            || logo.starts_with("data:image/png;base64,")
+            || logo.starts_with("data:image/jpeg;base64,")
+            || logo.starts_with("data:image/webp;base64,")
+            || logo.starts_with("data:image/svg+xml;base64,");
+        if !valid_scheme || logo.len() > 700_000 {
+            return Err(AppError::bad_request(
+                "INVALID_LOGO_URL",
+                "Logo must be a valid https:// URL, relative /path, or base64 image under 500 KB.",
+            ));
+        }
+    }
+
     let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM company_profiles LIMIT 1")
         .fetch_optional(&state.pool)
         .await?;
 
     if let Some(id) = existing {
         sqlx::query(
-            "UPDATE company_profiles SET legal_name = $1, brand_name = $2, email = $3, phone = $4, address = $5, gstin = $6, is_configured = true, updated_at = NOW() WHERE id = $7",
+            "UPDATE company_profiles SET legal_name = $1, brand_name = $2, email = $3, phone = $4, address = $5, gstin = $6, logo_url = $7, is_configured = true, updated_at = NOW() WHERE id = $8",
         )
         .bind(&req.legal_name)
         .bind(&req.brand_name)
@@ -2654,12 +2814,13 @@ pub async fn update_company_settings(
         .bind(&req.phone)
         .bind(&req.address)
         .bind(&req.gstin)
+        .bind(clean_logo)
         .bind(id)
         .execute(&state.pool)
         .await?;
     } else {
         sqlx::query(
-            "INSERT INTO company_profiles (id, legal_name, brand_name, email, phone, address, gstin, is_configured, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, true, NOW())",
+            "INSERT INTO company_profiles (id, legal_name, brand_name, email, phone, address, gstin, logo_url, is_configured, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, NOW())",
         )
         .bind(Uuid::new_v4())
         .bind(&req.legal_name)
@@ -2668,6 +2829,7 @@ pub async fn update_company_settings(
         .bind(&req.phone)
         .bind(&req.address)
         .bind(&req.gstin)
+        .bind(clean_logo)
         .execute(&state.pool)
         .await?;
     }

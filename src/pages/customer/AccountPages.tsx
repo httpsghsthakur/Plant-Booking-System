@@ -28,6 +28,7 @@ import {
 } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { StatusBadge } from '../../components/Modal';
+import { BookingDocumentModal, BookingDocumentRecord } from '../../components/BookingDocumentModal';
 
 interface CustomerBooking {
   id: string;
@@ -411,7 +412,7 @@ interface BookingDetailResponse {
       clarificationReason?: string | null;
       createdAt: string;
     }>;
-    documents: Array<{ id: string; documentNumber: string; documentType: string }>;
+    documents: BookingDocumentRecord[];
     dispatches: Array<{ id: string; publicReference: string; trackingReference: string | null; vehicleNumber: string | null }>;
   };
   paymentSummary: {
@@ -426,10 +427,12 @@ interface BookingDetailResponse {
 
 export function AccountBookingDetailPage() {
   const { bookingId } = useParams<{ bookingId: string }>();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { user } = useAuth();
   const [data, setData] = useState<BookingDetailResponse | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelMsg, setCancelMsg] = useState('');
+  const [activeDoc, setActiveDoc] = useState<BookingDocumentRecord | null>(null);
 
   useEffect(() => {
     if (!bookingId) return;
@@ -575,33 +578,38 @@ export function AccountBookingDetailPage() {
                 {t('booking.payRemaining')} ({formatInrFromPaise(paymentSummary.outstandingPaise)})
               </Link>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                const lines = [
-                  'KISHTWAR GOLD NUTS LLP — BOOKING & PAYMENT RECEIPT',
-                  `Booking Reference: ${booking.publicReference}`,
-                  `Season: ${booking.season.name}`,
-                  `Booking Status: ${booking.bookingStatus}`,
-                  `Payment Status: ${booking.paymentStatus}`,
-                  `Plant Readiness / Fulfilment: ${booking.fulfilmentStatus}`,
-                  `Total Booking Value: ${formatInrFromPaise(paymentSummary.totalPaise)}`,
-                  `Net Verified Paid: ${formatInrFromPaise(paymentSummary.netVerifiedPaise)}`,
-                  `Remaining Balance: ${formatInrFromPaise(paymentSummary.outstandingPaise)}`,
-                  `Generated: ${new Date().toISOString()}`,
-                ].join('\n');
-                const blob = new Blob([lines], { type: 'text/plain;charset=utf-8;' });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `${booking.publicReference}-receipt.txt`;
-                a.click();
-                URL.revokeObjectURL(url);
-              }}
-              className="w-full py-2 rounded-lg border border-[#123B26]/30 text-[#123B26] text-xs font-semibold hover:bg-[#EBF2ED]"
-            >
-              Download Payment &amp; Booking Receipt
-            </button>
+            {booking.documents && booking.documents.length > 0 ? (
+              <div className="space-y-1.5 pt-1">
+                {booking.documents.map((doc) => {
+                  const isInv = doc.documentType === 'PERMANENT_INVOICE';
+                  const isVoided = doc.status === 'VOIDED';
+                  return (
+                    <button
+                      key={doc.id}
+                      type="button"
+                      onClick={() => setActiveDoc(doc)}
+                      className={`w-full py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 ${
+                        isVoided
+                          ? 'border-red-200 bg-red-50/60 text-red-800 hover:bg-red-50'
+                          : isInv
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                            : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                      }`}
+                    >
+                      <span>
+                        {isInv ? 'Permanent Invoice (100%)' : 'Temporary 10% Advance Receipt'}
+                        {isVoided ? ' (VOIDED)' : ''}
+                      </span>
+                      <span className="font-mono text-[11px]">{doc.documentNumber}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-[11px] text-[#17231C]/70 bg-white border border-stone-200 rounded-lg px-2.5 py-2">
+                Temporary 10% Advance Receipt is generated only after an admin verifies your 10%+ advance payment. Permanent Invoice is issued upon 100% verification.
+              </p>
+            )}
           </div>
 
           <div className="rounded-xl bg-[#F5F7F5] border border-[#214B35]/10 p-4 flex flex-col justify-between text-xs space-y-3">
@@ -698,6 +706,22 @@ export function AccountBookingDetailPage() {
           </div>
         )}
       </div>
+      <BookingDocumentModal
+        doc={activeDoc}
+        onClose={() => setActiveDoc(null)}
+        bookingReference={booking.publicReference}
+        customerName={user?.fullName || 'Valued Grower'}
+        seasonName={booking.season.name}
+        items={booking.items.map((it) => ({
+          varietyName: it.varietyNameSnapshot,
+          quantity: it.quantity,
+          unitPricePaise: it.unitPricePaise,
+          lineTotalPaise: it.lineTotalPaise,
+        }))}
+        netVerifiedPaise={paymentSummary.netVerifiedPaise}
+        outstandingPaise={paymentSummary.outstandingPaise}
+        lang={i18n.language === 'hi' ? 'hi' : 'en'}
+      />
     </div>
   );
 }

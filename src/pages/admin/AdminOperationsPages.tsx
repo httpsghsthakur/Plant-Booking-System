@@ -2075,24 +2075,61 @@ export function AdminAuditLogsPage() {
   );
 }
 
+import { refreshCompanyProfile } from '../../components/BrandLogo';
+
 export function AdminSettingsPage() {
   const [settingsTab, setSettingsTab] = useState<'PROFILE' | 'PAYMENT' | 'POLICIES' | 'LOCATIONS'>('PROFILE');
-  const [form, setForm] = useState({ legalName: 'Kishtwar Gold Nuts LLP', brandName: 'Kishtwar Gold Nuts', email: '', phone: '', address: '', gstin: '' });
+  const [form, setForm] = useState({ legalName: 'Kishtwar Gold Nuts LLP', brandName: 'Kishtwar Gold Nuts', email: '', phone: '', address: '', gstin: '', logoUrl: '' });
   const [payForm, setPayForm] = useState({ label: 'Primary Official Nursery Account', upiId: '', bankName: '', accountName: 'Kishtwar Gold Nuts LLP', accountNumber: '', ifscCode: '' });
   const [locations, setLocations] = useState<Array<{ id: string; code: string; name: string; district?: string; state?: string }>>([]);
   const [confirmPayOpen, setConfirmPayOpen] = useState(false);
   const [saved, setSaved] = useState('');
+  const [logoError, setLogoError] = useState('');
 
   useEffect(() => {
     apiFetch<Array<{ id: string; code: string; name: string; district?: string; state?: string }>>('/admin/inventory/locations')
       .then(setLocations)
       .catch(() => {});
+    apiFetch<{ profile?: { legalName?: string; brandName?: string; email?: string; phone?: string; address?: string; gstin?: string; logoUrl?: string } }>('/public/company')
+      .then((res) => {
+        if (res?.profile) {
+          setForm({
+            legalName: res.profile.legalName || 'Kishtwar Gold Nuts LLP',
+            brandName: res.profile.brandName || 'Kishtwar Gold Nuts',
+            email: res.profile.email || '',
+            phone: res.profile.phone || '',
+            address: res.profile.address || '',
+            gstin: res.profile.gstin || '',
+            logoUrl: res.profile.logoUrl || '',
+          });
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  const handleLogoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setLogoError('');
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 350 * 1024) {
+      setLogoError('Logo image must be under 350 KB (or paste an https:// logo URL).');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setForm((prev) => ({ ...prev, logoUrl: reader.result as string }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   const saveCompany = async (e: React.FormEvent) => {
     e.preventDefault();
+    setLogoError('');
     await apiFetch('/admin/settings/company', { method: 'PUT', body: JSON.stringify(form) });
-    setSaved('Business profile saved.');
+    await refreshCompanyProfile();
+    setSaved('Business profile & brand logo saved across storefront, admin, receipts, and invoices.');
   };
 
   const confirmSavePaymentAccount = async () => {
@@ -2156,6 +2193,46 @@ export function AdminSettingsPage() {
           <div>
             <label className="block text-xs font-bold text-[#17231C]/70 mb-1">GSTIN (Optional)</label>
             <input value={form.gstin} onChange={(e) => setForm({ ...form, gstin: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+          </div>
+          <div className="space-y-2 pt-1">
+            <label className="block text-xs font-bold text-[#17231C]/70">
+              Official Brand Logo (Displayed in Header, Footer, Admin, Receipts &amp; Invoices)
+            </label>
+            <div className="flex items-center gap-3">
+              {form.logoUrl ? (
+                <img
+                  src={form.logoUrl}
+                  alt="Brand Logo Preview"
+                  className="w-12 h-12 rounded-xl object-contain bg-[#F6F4EC] border border-stone-200 p-1 shrink-0"
+                />
+              ) : (
+                <div className="w-12 h-12 rounded-xl bg-[#F6F4EC] border border-stone-200 flex items-center justify-center text-[10px] text-[#17231C]/50 shrink-0">
+                  Default
+                </div>
+              )}
+              <input
+                value={form.logoUrl}
+                onChange={(e) => setForm({ ...form, logoUrl: e.target.value })}
+                placeholder="https://... or upload image below"
+                className="flex-1 px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-xs"
+              />
+            </div>
+            <div className="flex items-center gap-3 text-xs">
+              <label className="inline-flex items-center px-3 py-1.5 rounded-lg bg-[#F6F4EC] border border-stone-300 font-semibold cursor-pointer hover:bg-stone-200">
+                Upload Logo (PNG/JPG/SVG ≤ 350 KB)
+                <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={handleLogoFile} className="hidden" />
+              </label>
+              {form.logoUrl && (
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, logoUrl: '' })}
+                  className="text-red-700 font-semibold hover:underline"
+                >
+                  Clear logo
+                </button>
+              )}
+            </div>
+            {logoError && <p className="text-xs text-red-700 font-semibold">{logoError}</p>}
           </div>
           <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white font-bold text-xs hover:bg-[#0F3822]">
             Save Business Profile

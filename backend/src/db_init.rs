@@ -505,6 +505,22 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             ADD COLUMN IF NOT EXISTS paid_out_at TIMESTAMPTZ;"#,
         r#"ALTER TABLE dispatches
             ADD COLUMN IF NOT EXISTS idempotency_key TEXT UNIQUE;"#,
+        r#"ALTER TABLE company_profiles
+            ADD COLUMN IF NOT EXISTS logo_url TEXT;"#,
+        r#"CREATE TABLE IF NOT EXISTS booking_documents (
+            id UUID PRIMARY KEY,
+            booking_id UUID NOT NULL REFERENCES bookings(id) ON DELETE RESTRICT,
+            document_type TEXT NOT NULL,
+            document_number TEXT UNIQUE NOT NULL,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            amount_paise BIGINT NOT NULL,
+            total_booking_paise BIGINT NOT NULL,
+            issued_by TEXT NOT NULL,
+            issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            voided_at TIMESTAMPTZ,
+            void_reason TEXT,
+            snapshot_json JSONB NOT NULL DEFAULT '{}'::jsonb
+        );"#,
         r#"CREATE TABLE IF NOT EXISTS plant_variety_slug_redirects (
             id UUID PRIMARY KEY,
             old_slug TEXT UNIQUE NOT NULL,
@@ -642,7 +658,7 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         "email_verification_tokens", "customers", "customer_account_links", "nursery_locations",
         "plant_varieties", "plant_variety_slug_redirects", "policy_versions", "seasons", "season_prices", "inventory_balances",
         "inventory_lots", "lot_movements", "booking_lot_allocations",
-        "bookings", "booking_items", "booking_status_events", "inventory_reservations",
+        "bookings", "booking_items", "booking_status_events", "booking_documents", "inventory_reservations",
         "payments", "payment_proofs", "payment_allocations", "financial_ledger_entries",
         "refund_requests", "dispatches", "company_profiles", "payment_accounts", "audit_logs", "translation_cache", "notifications",
         "import_jobs", "historical_records", "availability_alerts", "contact_inquiries",

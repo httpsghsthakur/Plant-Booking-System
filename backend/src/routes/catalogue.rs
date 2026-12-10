@@ -195,7 +195,7 @@ pub async fn get_plant_by_slug(
 
 pub async fn get_company(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     let profile = sqlx::query(
-        "SELECT legal_name, brand_name, email, phone, address FROM company_profiles LIMIT 1",
+        "SELECT legal_name, brand_name, email, phone, address, gstin, llpin, logo_url, tagline, tagline_hi FROM company_profiles LIMIT 1",
     )
     .fetch_optional(&state.pool)
     .await?;
@@ -213,6 +213,11 @@ pub async fn get_company(State(state): State<AppState>) -> Result<Json<Value>, A
             "email": p.try_get::<String, _>("email").ok(),
             "phone": p.try_get::<String, _>("phone").ok(),
             "address": p.try_get::<String, _>("address").ok(),
+            "gstin": p.try_get::<Option<String>, _>("gstin").ok().flatten(),
+            "llpin": p.try_get::<Option<String>, _>("llpin").ok().flatten(),
+            "logoUrl": p.try_get::<Option<String>, _>("logo_url").ok().flatten(),
+            "tagline": p.try_get::<Option<String>, _>("tagline").ok().flatten(),
+            "taglineHi": p.try_get::<Option<String>, _>("tagline_hi").ok().flatten(),
         })
     });
 

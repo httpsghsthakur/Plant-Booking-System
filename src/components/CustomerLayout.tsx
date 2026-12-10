@@ -4,30 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { CreditCard, FileText, Home, Leaf, LogOut, MapPin, Menu, ShieldCheck, Sprout, User, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { LanguageSwitcher } from './LanguageSwitcher';
-
-function WalnutCrest({ className = 'w-9 h-9' }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 40 40" fill="none" className={className} aria-hidden="true">
-      <rect width="40" height="40" rx="10" fill="url(#kgnCrestGrad)" />
-      <path
-        d="M20 8C14.5 11.2 12 16 12 20.5C12 25.5 15.6 29.5 20 31.2C24.4 29.5 28 25.5 28 20.5C28 16 25.5 11.2 20 8Z"
-        stroke="#0B2618"
-        strokeWidth="1.8"
-        fill="#F6F3EA"
-        fillOpacity="0.92"
-      />
-      <path d="M20 11.5V29.5" stroke="#0B2618" strokeWidth="1.6" strokeLinecap="round" />
-      <path d="M20 17.5C17.8 16.5 16.2 15.2 15.3 13.8" stroke="#0B2618" strokeWidth="1.4" strokeLinecap="round" />
-      <path d="M20 22.5C22.4 21.3 24 19.8 24.8 18.2" stroke="#0B2618" strokeWidth="1.4" strokeLinecap="round" />
-      <defs>
-        <linearGradient id="kgnCrestGrad" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#DFC085" />
-          <stop offset="1" stopColor="#B88E46" />
-        </linearGradient>
-      </defs>
-    </svg>
-  );
-}
+import { BrandLogo, useCompanyProfile } from './BrandLogo';
 
 export function CustomerLayout() {
   const { t } = useTranslation();
@@ -52,6 +29,7 @@ export function CustomerLayout() {
       ];
 
   const brandHref = user ? (user.isStaff ? '/admin' : '/account') : '/';
+  const company = useCompanyProfile();
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F3EA] text-[#17231C] pb-16 md:pb-0">
@@ -71,10 +49,10 @@ export function CustomerLayout() {
       <header className="sticky top-0 z-30 bg-[#0E3320]/95 backdrop-blur-md text-white border-b border-white/10 shadow-xs">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
           <Link to={brandHref} className="flex items-center gap-2 sm:gap-3 group min-w-0">
-            <WalnutCrest className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 transition-transform duration-200 group-hover:scale-[1.03]" />
+            <BrandLogo className="w-8 h-8 sm:w-9 sm:h-9 transition-transform duration-200 group-hover:scale-[1.03]" />
             <div className="leading-tight min-w-0">
               <span className="block font-display font-bold text-xs sm:text-lg tracking-tight text-[#FDFCF8] truncate">
-                {t('brand')}
+                {company?.brandName || t('brand')}
               </span>
               <span className="hidden sm:block text-[11px] text-[#C69D58] font-medium tracking-wide truncate">
                 {t('brandSub')}
@@ -190,8 +168,8 @@ export function CustomerLayout() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 grid grid-cols-1 md:grid-cols-4 gap-8 text-sm">
           <div className="md:col-span-2 space-y-3">
             <div className="flex items-center gap-3 text-white font-display font-bold text-lg">
-              <WalnutCrest className="w-8 h-8" />
-              <span>{t('brand')}</span>
+              <BrandLogo className="w-8 h-8" />
+              <span>{company?.brandName || t('brand')}</span>
             </div>
             <p className="text-white/70 max-w-md leading-relaxed text-sm">{t('tagline')}</p>
             <p className="text-xs text-[#C69D58]/90 pt-1 font-medium">

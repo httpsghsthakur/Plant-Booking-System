@@ -526,6 +526,30 @@ pub async fn get_booking_detail(
         })
         .collect();
 
+    let doc_rows = sqlx::query(
+        "SELECT id, document_type, document_number, status, amount_paise, total_booking_paise, issued_at, voided_at, void_reason FROM booking_documents WHERE booking_id = $1 ORDER BY issued_at ASC",
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let doc_list: Vec<Value> = doc_rows
+        .into_iter()
+        .map(|d| {
+            json!({
+                "id": d.try_get::<Uuid, _>("id").ok(),
+                "documentType": d.try_get::<String, _>("document_type").ok(),
+                "documentNumber": d.try_get::<String, _>("document_number").ok(),
+                "status": d.try_get::<String, _>("status").ok(),
+                "amountPaise": d.try_get::<i64, _>("amount_paise").unwrap_or(0).to_string(),
+                "totalBookingPaise": d.try_get::<i64, _>("total_booking_paise").unwrap_or(0).to_string(),
+                "issuedAt": d.try_get::<chrono::DateTime<Utc>, _>("issued_at").ok(),
+                "voidedAt": d.try_get::<Option<chrono::DateTime<Utc>>, _>("voided_at").ok().flatten(),
+                "voidReason": d.try_get::<Option<String>, _>("void_reason").ok().flatten(),
+            })
+        })
+        .collect();
+
     Ok(Json(json!({
         "ok": true,
         "data": {
@@ -551,7 +575,7 @@ pub async fn get_booking_detail(
                 "items": item_list,
                 "payments": payments_list,
                 "ledgerEntries": ledger_list,
-                "documents": [],
+                "documents": doc_list,
                 "dispatches": disp_list
             },
             "paymentSummary": summary

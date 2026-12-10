@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Link, Navigate, Outlet, useLocation } from 'react-router-dom';
+import { BrandLogo } from './BrandLogo';
 import { useTranslation } from 'react-i18next';
 import {
   BarChart3,
@@ -12,7 +13,6 @@ import {
   FileSpreadsheet,
   Globe,
   LayoutDashboard,
-  Leaf,
   LogOut,
   Menu,
   MessageSquare,
@@ -93,9 +93,7 @@ export function AdminLayout() {
         <div className="h-16 px-4 flex items-center justify-between border-b border-white/10">
           {sidebarOpen && (
             <div className="flex items-center gap-2.5">
-              <span className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#DFC085] to-[#B88E46] text-[#0B2618] flex items-center justify-center shadow-xs">
-                <Leaf className="w-4 h-4" />
-              </span>
+              <BrandLogo className="w-8 h-8" roundedClass="rounded-lg" />
               <div className="leading-tight">
                 <span className="block font-display font-bold text-sm text-white">{t('brand')}</span>
                 <span className="block text-[10px] text-[#C69D58] font-medium tracking-wide">

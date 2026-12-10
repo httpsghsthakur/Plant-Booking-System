@@ -10,6 +10,7 @@ import {
   getPaymentStatusDisplay,
 } from '../../lib/api';
 import { Modal } from '../../components/Modal';
+import { BookingDocumentModal, BookingDocumentRecord } from '../../components/BookingDocumentModal';
 
 interface AdminBookingRow {
   id: string;
@@ -65,6 +66,7 @@ interface AdminBookingDetail extends AdminBookingRow {
     qcStatus: string;
     locationName: string;
   }>;
+  documents?: BookingDocumentRecord[];
 }
 
 interface VarietyOption {
@@ -111,6 +113,7 @@ export function AdminBookingsPage() {
   const [loading, setLoading] = useState(true);
   const [actionMsg, setActionMsg] = useState('');
   const [actionErr, setActionErr] = useState('');
+  const [activeDoc, setActiveDoc] = useState<BookingDocumentRecord | null>(null);
 
   // Record received payment modal (for call/farm visit)
   const [showRecordPay, setShowRecordPay] = useState(false);
@@ -500,6 +503,43 @@ export function AdminBookingsPage() {
               )}
             </div>
 
+            {/* Issued Receipts & Invoices */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-sm text-[#14452B]">Receipts &amp; Permanent Invoice</h3>
+              {!detail.documents || detail.documents.length === 0 ? (
+                <p className="text-[#17231C]/60 bg-stone-50 p-3 rounded-lg">
+                  No receipt or invoice issued yet. Temporary 10% Advance Receipt is generated when 10%+ payment is verified; Permanent Invoice is generated at 100% payment.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {detail.documents.map((doc) => {
+                    const isInv = doc.documentType === 'PERMANENT_INVOICE';
+                    const isVoided = doc.status === 'VOIDED';
+                    return (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        onClick={() => setActiveDoc(doc)}
+                        className={`px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+                          isVoided
+                            ? 'border-red-200 bg-red-50 text-red-800'
+                            : isInv
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                              : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                        }`}
+                      >
+                        <span>
+                          {isInv ? 'Permanent Invoice (100%)' : 'Temporary 10% Receipt'}
+                          {isVoided ? ' · VOIDED' : ''}
+                        </span>
+                        <span className="font-mono text-[11px]">{doc.documentNumber}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {/* Payment History & Ledger */}
             <div className="space-y-2">
               <h3 className="font-bold text-sm text-[#14452B]">Payment History &amp; Ledger</h3>
@@ -814,6 +854,24 @@ export function AdminBookingsPage() {
           </div>
         </form>
       </Modal>
+      {detail && (
+        <BookingDocumentModal
+          doc={activeDoc}
+          onClose={() => setActiveDoc(null)}
+          bookingReference={detail.publicReference}
+          customerName={detail.customer.fullName}
+          customerMobile={detail.customer.mobile}
+          seasonName={detail.season.name}
+          items={detail.items.map((it) => ({
+            varietyName: it.varietyName,
+            quantity: it.quantity,
+            unitPricePaise: it.unitPricePaise,
+            lineTotalPaise: it.lineTotalPaise,
+          }))}
+          netVerifiedPaise={detail.netVerifiedPaise}
+          outstandingPaise={detail.outstandingPaise}
+        />
+      )}
     </div>
   );
 }
