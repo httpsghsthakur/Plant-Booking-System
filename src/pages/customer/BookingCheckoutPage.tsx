@@ -116,7 +116,7 @@ export function BookingCheckoutPage() {
 
   const getReserveBlockReason = (): string | null => {
     if (seasonStatus !== 'OPEN') return `Cannot reserve while season is ${seasonBadge.label.toLowerCase()}.`;
-    if (hasValidationError) return Object.values(validationErrors)[0];
+    if (hasValidationError) return Object.values(validationErrors)[0] ?? t('checkout.selectPrompt');
     if (lineItems.length === 0) return 'Enter a valid plant quantity for at least one bookable variety.';
     if (!acceptedPolicy) return 'Please accept the booking & cancellation policy before reserving.';
     return null;

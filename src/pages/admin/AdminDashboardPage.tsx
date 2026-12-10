@@ -183,7 +183,7 @@ export function AdminDashboardPage() {
             <div>
               <p className="font-bold text-amber-900">Pending Payment Reviews</p>
               <p className="text-xl font-extrabold text-amber-950 mt-0.5 tabular-nums">
-                {data.kpis.pendingVerifications}
+                {data.alerts.paymentsAwaitingVerification}
               </p>
             </div>
             <span className="font-semibold text-amber-900 underline">Review Proofs →</span>
@@ -209,7 +209,7 @@ export function AdminDashboardPage() {
             <div>
               <p className="font-bold text-[#17231C]">Pending Cancellations / Refunds</p>
               <p className="text-xl font-extrabold text-[#17231C] mt-0.5 tabular-nums">
-                {data.kpis.pendingCancellations}
+                {data.alerts.pendingCancellations}
               </p>
             </div>
             <span className="font-semibold text-[#14452B] underline">Review Requests →</span>
