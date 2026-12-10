@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
 import { formatInrFromPaise, formatIstDateTime } from '../lib/api';
 import { BrandLogo, useCompanyProfile } from './BrandLogo';
@@ -41,6 +42,15 @@ export function BookingDocumentModal({
   lang = 'en',
 }: BookingDocumentModalProps) {
   const company = useCompanyProfile();
+
+  useEffect(() => {
+    if (!doc) return;
+    document.body.classList.add('printing-document');
+    return () => {
+      document.body.classList.remove('printing-document');
+    };
+  }, [doc]);
+
   if (!doc) return null;
 
   const isPermanent = doc.documentType === 'PERMANENT_INVOICE';
@@ -55,9 +65,9 @@ export function BookingDocumentModal({
       ? 'अस्थायी अग्रिम रसीद (10% बुकिंग पुष्टि)'
       : 'Temporary Advance Receipt (10% Confirmation)';
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto print:bg-white print:p-0">
-      <div className="bg-white w-full max-w-2xl rounded-2xl border border-stone-200 shadow-2xl overflow-hidden print:shadow-none print:border-0 print:max-w-none">
+  return createPortal(
+    <div className="print-document-portal fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
+      <div className="print-document-sheet bg-white w-full max-w-2xl rounded-2xl border border-stone-200 shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3.5 bg-[#0E3320] text-white print:hidden">
           <span className="font-bold text-sm">{title}</span>
           <div className="flex items-center gap-2">
@@ -80,7 +90,7 @@ export function BookingDocumentModal({
           </div>
         </div>
 
-        <div className="p-6 sm:p-8 space-y-6 text-sm text-[#17231C] relative">
+        <div className="p-6 sm:p-8 space-y-6 print:p-2 print:space-y-3 text-sm text-[#17231C] relative">
           {isVoided && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-bold">
               VOIDED / REVERSED
@@ -213,6 +223,7 @@ export function BookingDocumentModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

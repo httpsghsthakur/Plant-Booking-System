@@ -68,3 +68,36 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: #8f8774;
 }
+
+@page {
+  size: A4 portrait;
+  margin: 10mm;
+}
+
+@media print {
+  body.printing-document {
+    background: #ffffff !important;
+  }
+  body.printing-document > *:not(.print-document-portal) {
+    display: none !important;
+  }
+  body.printing-document .print-document-portal {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
+  body.printing-document .print-document-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    margin: 0 !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+}
