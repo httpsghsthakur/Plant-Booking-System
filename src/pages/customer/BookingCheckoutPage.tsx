@@ -1,4 +1,5 @@
 import { PlantImage } from '../../components/PlantImage';
+import { PaymentAccountInfo, UpiPaymentDetailsCard } from '../../components/UpiPaymentDetailsCard';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -58,15 +59,23 @@ export function BookingCheckoutPage() {
   const [remarks, setRemarks] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [paymentAccount, setPaymentAccount] = useState<PaymentAccountInfo | null>(null);
+  const [createdBooking, setCreatedBooking] = useState<{
+    id: string;
+    publicReference?: string;
+    requiredAdvancePaise?: string;
+  } | null>(null);
 
   useEffect(() => {
     Promise.all([
       apiFetch<Variety[]>('/plants').catch(() => []),
       apiFetch<PolicyMeta | null>('/policies/current').catch(() => null),
+      apiFetch<{ paymentAccounts?: PaymentAccountInfo[] }>('/company', { cache: 'no-store' }).catch(() => null),
     ])
-      .then(([list, pol]) => {
+      .then(([list, pol, comp]) => {
         setVarieties(list);
         setPolicyMeta(pol);
+        setPaymentAccount(comp?.paymentAccounts?.[0] ?? null);
         const pre = params.get('variety');
         if (pre) {
           const match = list.find((v) => v.id === pre);
@@ -155,7 +164,7 @@ export function BookingCheckoutPage() {
     setError('');
     setSubmitting(true);
     try {
-      const booking = await apiFetch<{ id: string }>('/bookings', {
+      const booking = await apiFetch<{ id: string; publicReference?: string; requiredAdvancePaise?: string }>('/bookings', {
         method: 'POST',
         headers: {
           'Idempotency-Key': `checkout-${user.userId}-${Date.now()}`,
@@ -169,13 +178,65 @@ export function BookingCheckoutPage() {
           acceptedPolicy: true,
         }),
       });
-      navigate(`/booking/payment/${booking.id}`);
+      setCreatedBooking(booking);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Booking creation failed');
     } finally {
       setSubmitting(false);
     }
   };
+
+  if (createdBooking) {
+    const advToPay = createdBooking.requiredAdvancePaise ? BigInt(createdBooking.requiredAdvancePaise) : requiredAdvancePaise;
+    return (
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 space-y-6">
+        <div className="bg-white rounded-2xl border border-[#D4E2D8] p-6 space-y-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="inline-block px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
+                24-Hour Hold Created · Awaiting 10% Advance
+              </span>
+              <h1 className="font-display text-2xl font-bold text-[#14452B] mt-2">
+                Step 2: Pay 10% Advance &amp; Proceed to Proof Upload
+              </h1>
+            </div>
+            {createdBooking.publicReference && (
+              <span className="font-mono font-bold text-sm px-3 py-1.5 rounded-xl bg-[#F6F4EC] border border-stone-200">
+                {createdBooking.publicReference}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-[#17231C]/75">
+            Scan the QR code below or tap your UPI app (Google Pay, PhonePe, Paytm, BHIM, or any UPI app) to transfer your 10% advance of{' '}
+            <strong>{formatInrFromPaise(advToPay)}</strong>. Your booking becomes <strong>Confirmed</strong> only after an admin verifies the transfer.
+          </p>
+
+          <UpiPaymentDetailsCard
+            account={paymentAccount}
+            amountPaise={advToPay}
+            bookingReference={createdBooking.publicReference}
+            title="Pay 10% Advance to Official Nursery Account"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <Link
+              to={`/account/bookings/${createdBooking.id}`}
+              className="px-4 py-2.5 rounded-xl border border-stone-300 text-xs font-semibold text-[#17231C] hover:bg-stone-50"
+            >
+              View Booking Status
+            </Link>
+            <button
+              type="button"
+              onClick={() => navigate(`/booking/payment/${createdBooking.id}`)}
+              className="px-6 py-3 rounded-xl bg-[#123B26] text-white font-bold text-sm hover:bg-[#0B2618] transition-colors"
+            >
+              I Have Paid — Proceed to Upload Payment Proof →
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 space-y-6">
@@ -578,6 +639,15 @@ export function BookingCheckoutPage() {
             )}
 
             {error && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs">{error}</div>}
+
+            {paymentAccount && (
+              <UpiPaymentDetailsCard
+                account={paymentAccount}
+                amountPaise={requiredAdvancePaise}
+                title="Official Advance Payment QR & Account"
+                compact
+              />
+            )}
 
             <button
               type="submit"

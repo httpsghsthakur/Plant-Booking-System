@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { apiFetch, formatInrFromPaise, formatIstDateTime, getBookingStatusDisplay } from '../../lib/api';
+import { PaymentAccountInfo, UpiPaymentDetailsCard } from '../../components/UpiPaymentDetailsCard';
 
 interface PaymentSummary {
   publicReference: string;
@@ -180,16 +181,16 @@ export function BookingPaymentPage() {
           </div>
         )}
 
-        {account && (
-          <div className="border border-[#C5A46B] bg-[#C5A46B]/10 rounded-xl p-4 text-sm space-y-1">
-            <p className="font-bold text-[#14452B]">{t('payment.officialDetails')} — {account.label}</p>
-            {account.upiId && <p>UPI ID: <span className="font-mono font-semibold">{account.upiId}</span></p>}
-            {account.bankName && <p>Bank: {account.bankName}</p>}
-            {account.accountName && <p>Account Name: {account.accountName}</p>}
-            {account.accountNumber && <p>Account No: <span className="font-mono">{account.accountNumber}</span></p>}
-            {account.ifscCode && <p>IFSC: <span className="font-mono">{account.ifscCode}</span></p>}
-          </div>
-        )}
+        <UpiPaymentDetailsCard
+          account={account as PaymentAccountInfo | undefined}
+          amountPaise={
+            BigInt(summary.netVerifiedPaise) < BigInt(summary.requiredAdvancePaise)
+              ? BigInt(summary.requiredAdvancePaise) - BigInt(summary.netVerifiedPaise)
+              : BigInt(summary.outstandingPaise)
+          }
+          bookingReference={summary.publicReference}
+          title={t('payment.officialDetails')}
+        />
       </div>
 
       {success ? (

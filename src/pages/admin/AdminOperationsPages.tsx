@@ -2090,7 +2090,10 @@ export function AdminSettingsPage() {
     apiFetch<Array<{ id: string; code: string; name: string; district?: string; state?: string }>>('/admin/inventory/locations')
       .then(setLocations)
       .catch(() => {});
-    apiFetch<{ profile?: { legalName?: string; brandName?: string; email?: string; phone?: string; address?: string; gstin?: string; logoUrl?: string } }>('/company', { cache: 'no-store' })
+    apiFetch<{
+      profile?: { legalName?: string; brandName?: string; email?: string; phone?: string; address?: string; gstin?: string; logoUrl?: string };
+      paymentAccounts?: Array<{ label?: string; upiId?: string; bankName?: string; accountName?: string; accountNumber?: string; ifscCode?: string }>;
+    }>('/company', { cache: 'no-store' })
       .then((res) => {
         if (res?.profile) {
           setForm({
@@ -2101,6 +2104,17 @@ export function AdminSettingsPage() {
             address: res.profile.address || '',
             gstin: res.profile.gstin || '',
             logoUrl: res.profile.logoUrl || '',
+          });
+        }
+        const acct = res?.paymentAccounts?.[0];
+        if (acct) {
+          setPayForm({
+            label: acct.label || 'Primary Official Nursery Account',
+            upiId: acct.upiId || '',
+            bankName: acct.bankName || '',
+            accountName: acct.accountName || 'Kishtwar Gold Nuts LLP',
+            accountNumber: acct.accountNumber || '',
+            ifscCode: acct.ifscCode || '',
           });
         }
       })
@@ -2138,9 +2152,17 @@ export function AdminSettingsPage() {
   };
 
   const confirmSavePaymentAccount = async () => {
-    await apiFetch('/admin/settings/payment-account', { method: 'PUT', body: JSON.stringify(payForm) });
-    setConfirmPayOpen(false);
-    setSaved('Official UPI & Bank Account details updated and audited (masked).');
+    setLogoError('');
+    setSaved('');
+    try {
+      await apiFetch('/admin/settings/payment-account', { method: 'PUT', body: JSON.stringify(payForm) });
+      await refreshCompanyProfile();
+      setConfirmPayOpen(false);
+      setSaved('Official UPI & Bank Account details updated and audited (masked).');
+    } catch (err) {
+      setConfirmPayOpen(false);
+      setLogoError(err instanceof Error ? err.message : 'Failed to save payment account.');
+    }
   };
 
   const maskedAcc = payForm.accountNumber.length > 4 ? `****${payForm.accountNumber.slice(-4)}` : '****';
