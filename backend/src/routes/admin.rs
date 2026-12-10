@@ -3512,7 +3512,8 @@ pub async fn todays_work(
                b.fulfilment_status::text, b.total_paise, b.required_advance_paise,
                b.operational_hold_reason, b.delivery_preference::text,
                b.reservation_expires_at, b.assigned_staff_id, b.created_at,
-               c.full_name, c.mobile, c.preferred_lang,
+               c.full_name, c.mobile,
+               COALESCE((SELECT u.preferred_lang FROM customer_account_links cal JOIN users u ON u.id = cal.user_id WHERE cal.customer_id = c.id LIMIT 1), 'en') AS preferred_lang,
                s.id AS season_id, s.name AS season_name, s.dispatch_status::text AS season_dispatch_status,
                s.expected_dispatch_start,
                COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS total_qty,
@@ -3829,7 +3830,8 @@ pub async fn request_single_booking_balance(
 
     let b = sqlx::query(
         r#"
-        SELECT b.public_reference, b.total_paise, c.id AS customer_id, c.full_name, c.preferred_lang,
+        SELECT b.public_reference, b.total_paise, c.id AS customer_id, c.full_name,
+               COALESCE((SELECT u.preferred_lang FROM customer_account_links cal JOIN users u ON u.id = cal.user_id WHERE cal.customer_id = c.id LIMIT 1), 'en') AS preferred_lang,
                COALESCE((
                    SELECT SUM(CASE
                        WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
