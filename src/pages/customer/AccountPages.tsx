@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useLocation, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Bell,
@@ -67,6 +67,7 @@ export function AccountDashboardPage() {
   const [seasons, setSeasons] = useState<SeasonInfo[]>([]);
   const [tab, setTab] = useState<'ACTIVE' | 'COMPLETED' | 'CANCELLED'>('ACTIVE');
   const [loading, setLoading] = useState(true);
+  const navigate = useNavigate();
 
   useEffect(() => {
     Promise.all([
@@ -281,7 +282,19 @@ export function AccountDashboardPage() {
                     b.paymentStatus !== 'PAID_IN_FULL';
 
                   return (
-                    <div key={b.id} className="kgn-card rounded-xl p-4 space-y-3">
+                    <div
+                      key={b.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => navigate(`/account/bookings/${b.id}`)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          navigate(`/account/bookings/${b.id}`);
+                        }
+                      }}
+                      className="kgn-card-interactive rounded-xl p-4 space-y-3 cursor-pointer hover:border-[#14452B]/45 focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E0D3] pb-2.5">
                         <div>
                           <p className="font-bold text-sm text-[#123B26]">{b.publicReference}</p>
@@ -322,6 +335,7 @@ export function AccountDashboardPage() {
                         {needsAdvance ? (
                           <Link
                             to={`/booking/payment/${b.id}`}
+                            onClick={(e) => e.stopPropagation()}
                             className="px-3.5 py-1.5 rounded-lg bg-[#123B26] text-white text-xs font-bold hover:bg-[#0B2618]"
                           >
                             Upload advance proof
@@ -329,6 +343,7 @@ export function AccountDashboardPage() {
                         ) : needsBalance ? (
                           <Link
                             to={`/booking/payment/${b.id}`}
+                            onClick={(e) => e.stopPropagation()}
                             className="px-3.5 py-1.5 rounded-lg bg-[#C69D58] text-[#0B2618] text-xs font-bold hover:bg-[#d6b273]"
                           >
                             Pay remaining balance
