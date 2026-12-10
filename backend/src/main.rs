@@ -121,9 +121,9 @@ async fn main() {
         .statement_cache_capacity(0);
 
     let pool = PgPoolOptions::new()
-        .min_connections(2)
-        .max_connections(15)
-        .acquire_timeout(std::time::Duration::from_secs(5))
+        .min_connections(1)
+        .max_connections(10)
+        .acquire_timeout(std::time::Duration::from_secs(30))
         .connect_with(connect_opts)
         .await
         .expect("Failed to connect to PostgreSQL");
