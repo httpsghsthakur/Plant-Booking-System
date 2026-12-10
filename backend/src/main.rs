@@ -88,10 +88,11 @@ async fn request_timing_and_cache_layer(
     if !headers.contains_key(axum::http::header::CACHE_CONTROL) {
         let cc = if path.starts_with("/assets/") {
             "public, max-age=31536000, immutable"
+        } else if method == Method::GET && path.starts_with("/api/v1/company") {
+            "public, max-age=0, must-revalidate"
         } else if method == Method::GET
             && (path.starts_with("/api/v1/plants")
                 || path.starts_with("/api/v1/seasons")
-                || path.starts_with("/api/v1/company")
                 || path.starts_with("/api/v1/policies/")
                 || path.starts_with("/api/v1/i18n/"))
         {

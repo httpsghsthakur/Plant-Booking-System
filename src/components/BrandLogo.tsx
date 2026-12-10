@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, invalidateApiCache } from '../lib/api';
 
 export interface CompanyProfileData {
   legalName?: string | null;
@@ -21,7 +21,8 @@ const COMPANY_UPDATED_EVENT = 'kg-company-updated';
 async function loadCompanyProfile(force = false): Promise<CompanyProfileData | null> {
   if (!force && cachedProfile) return cachedProfile;
   if (!force && inflightPromise) return inflightPromise;
-  inflightPromise = apiFetch<{ profile?: CompanyProfileData | null }>('/public/company')
+  if (force) invalidateApiCache('/company');
+  inflightPromise = apiFetch<{ profile?: CompanyProfileData | null }>('/company', force ? { cache: 'no-store' } : {})
     .then((res) => {
       cachedProfile = res?.profile ?? null;
       return cachedProfile;

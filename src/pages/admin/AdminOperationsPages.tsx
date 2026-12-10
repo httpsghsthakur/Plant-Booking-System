@@ -2090,7 +2090,7 @@ export function AdminSettingsPage() {
     apiFetch<Array<{ id: string; code: string; name: string; district?: string; state?: string }>>('/admin/inventory/locations')
       .then(setLocations)
       .catch(() => {});
-    apiFetch<{ profile?: { legalName?: string; brandName?: string; email?: string; phone?: string; address?: string; gstin?: string; logoUrl?: string } }>('/public/company')
+    apiFetch<{ profile?: { legalName?: string; brandName?: string; email?: string; phone?: string; address?: string; gstin?: string; logoUrl?: string } }>('/company', { cache: 'no-store' })
       .then((res) => {
         if (res?.profile) {
           setForm({
@@ -2127,9 +2127,14 @@ export function AdminSettingsPage() {
   const saveCompany = async (e: React.FormEvent) => {
     e.preventDefault();
     setLogoError('');
-    await apiFetch('/admin/settings/company', { method: 'PUT', body: JSON.stringify(form) });
-    await refreshCompanyProfile();
-    setSaved('Business profile & brand logo saved across storefront, admin, receipts, and invoices.');
+    setSaved('');
+    try {
+      await apiFetch('/admin/settings/company', { method: 'PUT', body: JSON.stringify(form) });
+      await refreshCompanyProfile();
+      setSaved('Business profile & brand logo saved across storefront, admin, receipts, and invoices.');
+    } catch (err) {
+      setLogoError(err instanceof Error ? err.message : 'Failed to save business profile.');
+    }
   };
 
   const confirmSavePaymentAccount = async () => {
