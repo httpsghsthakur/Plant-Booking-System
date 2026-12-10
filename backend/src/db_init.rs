@@ -487,7 +487,72 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             ADD COLUMN IF NOT EXISTS admin_reply TEXT,
             ADD COLUMN IF NOT EXISTS replied_by TEXT,
             ADD COLUMN IF NOT EXISTS replied_at TIMESTAMPTZ,
-            ADD COLUMN IF NOT EXISTS delivery_status TEXT;"#,
+            ADD COLUMN IF NOT EXISTS delivery_status TEXT,
+            ADD COLUMN IF NOT EXISTS assigned_to_id TEXT,
+            ADD COLUMN IF NOT EXISTS assigned_to_name TEXT,
+            ADD COLUMN IF NOT EXISTS internal_notes TEXT,
+            ADD COLUMN IF NOT EXISTS linked_customer_id UUID,
+            ADD COLUMN IF NOT EXISTS linked_booking_id UUID;"#,
+        r#"DO $$ BEGIN ALTER TYPE "IndividualPaymentStatus" ADD VALUE IF NOT EXISTS 'NEEDS_CLARIFICATION'; EXCEPTION WHEN duplicate_object THEN null; END $$;"#,
+        r#"ALTER TABLE payments
+            ADD COLUMN IF NOT EXISTS receiving_account_id UUID,
+            ADD COLUMN IF NOT EXISTS receiving_account_label TEXT,
+            ADD COLUMN IF NOT EXISTS clarification_reason TEXT;"#,
+        r#"ALTER TABLE refund_requests
+            ADD COLUMN IF NOT EXISTS payout_reference TEXT,
+            ADD COLUMN IF NOT EXISTS payout_reason TEXT,
+            ADD COLUMN IF NOT EXISTS paid_out_by TEXT,
+            ADD COLUMN IF NOT EXISTS paid_out_at TIMESTAMPTZ;"#,
+        r#"ALTER TABLE dispatches
+            ADD COLUMN IF NOT EXISTS idempotency_key TEXT UNIQUE;"#,
+        r#"CREATE TABLE IF NOT EXISTS plant_variety_slug_redirects (
+            id UUID PRIMARY KEY,
+            old_slug TEXT UNIQUE NOT NULL,
+            plant_variety_id UUID NOT NULL REFERENCES plant_varieties(id) ON DELETE CASCADE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );"#,
+        r#"CREATE TABLE IF NOT EXISTS inventory_lots (
+            id UUID PRIMARY KEY,
+            lot_code TEXT UNIQUE NOT NULL,
+            season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE RESTRICT,
+            plant_variety_id UUID NOT NULL REFERENCES plant_varieties(id) ON DELETE RESTRICT,
+            nursery_location_id UUID NOT NULL REFERENCES nursery_locations(id) ON DELETE RESTRICT,
+            initial_qty INT NOT NULL DEFAULT 0,
+            available_qty INT NOT NULL DEFAULT 0,
+            qc_status TEXT NOT NULL DEFAULT 'PENDING_QC',
+            readiness_type TEXT NOT NULL DEFAULT 'READY_NOW',
+            expected_ready_date TIMESTAMPTZ,
+            notes TEXT,
+            received_by TEXT NOT NULL,
+            inspected_by TEXT,
+            inspected_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );"#,
+        r#"CREATE TABLE IF NOT EXISTS lot_movements (
+            id UUID PRIMARY KEY,
+            lot_id UUID NOT NULL REFERENCES inventory_lots(id) ON DELETE RESTRICT,
+            movement_type TEXT NOT NULL,
+            quantity_delta INT NOT NULL,
+            old_qty INT NOT NULL,
+            new_qty INT NOT NULL,
+            from_location_id UUID,
+            to_location_id UUID,
+            booking_id UUID,
+            reason TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );"#,
+        r#"CREATE TABLE IF NOT EXISTS booking_lot_allocations (
+            id UUID PRIMARY KEY,
+            booking_id UUID NOT NULL REFERENCES bookings(id) ON DELETE RESTRICT,
+            booking_item_id UUID REFERENCES booking_items(id) ON DELETE RESTRICT,
+            lot_id UUID NOT NULL REFERENCES inventory_lots(id) ON DELETE RESTRICT,
+            quantity INT NOT NULL,
+            assigned_by TEXT NOT NULL,
+            assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (booking_id, lot_id)
+        );"#,
     ];
 
     for sql in statements {
@@ -499,7 +564,8 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     let rls_tables = [
         "users", "roles", "permissions", "user_roles", "role_permissions", "sessions",
         "email_verification_tokens", "customers", "customer_account_links", "nursery_locations",
-        "plant_varieties", "policy_versions", "seasons", "season_prices", "inventory_balances",
+        "plant_varieties", "plant_variety_slug_redirects", "policy_versions", "seasons", "season_prices", "inventory_balances",
+        "inventory_lots", "lot_movements", "booking_lot_allocations",
         "bookings", "booking_items", "booking_status_events", "inventory_reservations",
         "payments", "payment_proofs", "payment_allocations", "financial_ledger_entries",
         "refund_requests", "dispatches", "company_profiles", "payment_accounts", "audit_logs", "translation_cache", "notifications",

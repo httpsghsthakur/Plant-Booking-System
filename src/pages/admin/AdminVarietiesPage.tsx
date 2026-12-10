@@ -1,10 +1,13 @@
+import { PlantImage } from '../../components/PlantImage';
 import React, { useEffect, useState } from 'react';
-import { Edit2, ImagePlus, Plus, Sprout, Trash2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { AlertTriangle, Archive, Edit2, ExternalLink, ImagePlus, Plus, Sprout } from 'lucide-react';
 import { apiFetch, formatInrFromPaise } from '../../lib/api';
 import { Modal, StatusBadge } from '../../components/Modal';
 
 interface VarietyRow {
   id: string;
+  slug?: string;
   name: string;
   nameHi: string;
   varietyCode: string;
@@ -69,8 +72,23 @@ const EMPTY_FORM = {
   unitPriceInr: 700,
   initialStockQty: 5000,
   imageUrl: '',
+  slug: '',
   isActive: true,
 };
+
+function toSlug(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function hasSlugMismatch(slug: string | undefined, name: string): boolean {
+  if (!slug || !name) return false;
+  const expected = toSlug(name);
+  const firstWord = expected.split('-')[0];
+  return Boolean(firstWord && !slug.toLowerCase().includes(firstWord));
+}
 
 export function AdminVarietiesPage() {
   const [varieties, setVarieties] = useState<VarietyRow[]>([]);
@@ -132,8 +150,32 @@ export function AdminVarietiesPage() {
       unitPriceInr: v.unitPricePaise ? Number(v.unitPricePaise) / 100 : 700,
       initialStockQty: 0,
       imageUrl: v.imageUrl ?? '',
+      slug: v.slug ?? toSlug(v.name ?? ''),
       isActive: v.isActive,
     });
+  };
+
+  const handleArchive = async (v: VarietyRow) => {
+    if (!window.confirm(`Archive ${v.name}? It will be hidden from the storefront while preserving existing bookings.`)) {
+      return;
+    }
+    setErr('');
+    setBusy(true);
+    try {
+      await apiFetch(`/admin/varieties/${v.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          unitPricePaise: Number(v.unitPricePaise ?? 0),
+          isActive: false,
+        }),
+      });
+      setMsg(`Archived ${v.name}.`);
+      load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to archive variety');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleUpdate = async (e: React.FormEvent) => {
@@ -237,14 +279,31 @@ export function AdminVarietiesPage() {
                 <td className="p-3.5">
                   <div className="flex items-center gap-3">
                     {v.imageUrl ? (
-                      <img src={v.imageUrl} alt={v.name} className="w-11 h-11 rounded-lg object-cover border border-stone-200 shrink-0" />
+                      <PlantImage src={v.imageUrl} alt={v.name} className="w-11 h-11 rounded-lg object-cover border border-stone-200 shrink-0" />
                     ) : (
                       <span className="w-11 h-11 rounded-lg bg-[#F6F4EC] border border-stone-200 flex items-center justify-center text-[#14452B]/40 shrink-0">
                         <ImagePlus className="w-4 h-4" />
                       </span>
                     )}
                     <div>
-                      <div className="font-bold">{v.name}</div>
+                      <div className="font-bold flex flex-wrap items-center gap-1.5">
+                        {v.name}
+                        {hasSlugMismatch(v.slug, v.name) && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
+                            <AlertTriangle className="w-3 h-3" /> Slug mismatch ({v.slug})
+                          </span>
+                        )}
+                        {(!v.unitPricePaise || Number(v.unitPricePaise) <= 0) && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-semibold">
+                            Missing active price
+                          </span>
+                        )}
+                        {!v.imageUrl && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-stone-100 text-stone-700 text-[10px] font-semibold">
+                            No photo
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[#17231C]/65">{v.nameHi}</div>
                       <div className="text-[11px] italic text-[#17231C]/55">{v.botanicalName}</div>
                     </div>
@@ -260,25 +319,33 @@ export function AdminVarietiesPage() {
                 <td className="p-3.5 tabular-nums">{v.minBookingQty} – {v.maxBookingQty}</td>
                 <td className="p-3.5"><StatusBadge status={v.isActive ? 'OPEN' : 'CLOSED'} /></td>
                 <td className="p-3.5 text-right">
-                  <div className="inline-flex items-center gap-1.5">
+                  <div className="inline-flex flex-wrap justify-end items-center gap-1.5">
+                    {v.slug && (
+                      <Link
+                        to={`/plants/${v.slug}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 font-semibold hover:bg-stone-50"
+                      >
+                        <ExternalLink className="w-3 h-3" /> Preview
+                      </Link>
+                    )}
                     <button
                       type="button"
                       onClick={() => openEdit(v)}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F4EC] border border-stone-200 font-semibold hover:bg-stone-200/60"
                     >
-                      <Edit2 className="w-3.5 h-3.5" /> Edit Details
+                      <Edit2 className="w-3.5 h-3.5" /> Set price / Edit
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setErr('');
-                        setDeleteTarget(v);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 font-semibold hover:bg-red-50"
-                      title="Delete variety"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" /> Delete
-                    </button>
+                    {v.isActive && (
+                      <button
+                        type="button"
+                        onClick={() => handleArchive(v)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 text-amber-800 font-semibold hover:bg-amber-50"
+                      >
+                        <Archive className="w-3.5 h-3.5" /> Archive
+                      </button>
+                    )}
                   </div>
                 </td>
               </tr>
@@ -382,7 +449,7 @@ export function AdminVarietiesPage() {
               className="w-full px-3 py-2 rounded-xl bg-white border border-stone-200"
             />
             {form.imageUrl && (
-              <img src={form.imageUrl} alt="Preview" className="h-28 w-44 object-cover rounded-xl border border-stone-200" />
+              <PlantImage src={form.imageUrl} alt="Preview" invalidLabel="Image unavailable. Upload a photo or use a direct image URL." className="h-28 w-44 object-cover rounded-xl border border-stone-200" />
             )}
           </div>
           <div className="sm:col-span-2 flex justify-end gap-2 pt-2 border-t border-stone-200">
@@ -464,34 +531,59 @@ export function AdminVarietiesPage() {
             </label>
           </div>
           <div className="sm:col-span-2 p-3 rounded-xl bg-[#F6F4EC] border border-stone-200 space-y-2">
-            <label className="block font-semibold">Plant Photograph (Upload or Paste HTTPS URL)</label>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  if (!f) return;
-                  const dataUrl = await compressImageFile(f);
-                  setEditForm((prev) => ({ ...prev, imageUrl: dataUrl }));
-                }}
-                className="text-xs"
-              />
-              {editForm.imageUrl && (
-                <button type="button" onClick={() => setEditForm({ ...editForm, imageUrl: '' })} className="text-red-700 font-semibold underline">
-                  Remove Photo
-                </button>
-              )}
+            <div className="flex items-center justify-between">
+              <label className="font-semibold">Canonical Product URL Slug</label>
+              <button
+                type="button"
+                onClick={() => setEditForm({ ...editForm, slug: toSlug(editForm.name) })}
+                className="text-[11px] font-semibold text-[#14452B] underline"
+              >
+                Sync slug from variety name
+              </button>
             </div>
             <input
-              type="url"
-              placeholder="Or paste image URL (https://...)"
-              value={editForm.imageUrl.startsWith('data:') ? '' : editForm.imageUrl}
-              onChange={(e) => setEditForm({ ...editForm, imageUrl: e.target.value })}
-              className="w-full px-3 py-2 rounded-xl bg-white border border-stone-200"
+              type="text"
+              value={editForm.slug}
+              onChange={(e) => setEditForm({ ...editForm, slug: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl bg-white border border-stone-200 font-mono"
             />
+            {hasSlugMismatch(editForm.slug, editForm.name) && (
+              <p className="text-[11px] text-amber-800 font-semibold">
+                Warning: Slug "{editForm.slug}" mismatches variety name "{editForm.name}". Saving a new slug will redirect the old URL automatically.
+              </p>
+            )}
+          </div>
+          <div className="sm:col-span-2 p-3 rounded-xl bg-[#F6F4EC] border border-stone-200 flex flex-col sm:flex-row gap-4 items-start">
+            <div className="flex-1 space-y-2 w-full">
+              <label className="block font-semibold">Plant Photograph (Upload or Paste HTTPS URL)</label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    const dataUrl = await compressImageFile(f);
+                    setEditForm((prev) => ({ ...prev, imageUrl: dataUrl }));
+                  }}
+                  className="text-xs"
+                />
+                {editForm.imageUrl && (
+                  <button type="button" onClick={() => setEditForm({ ...editForm, imageUrl: '' })} className="text-red-700 font-semibold underline">
+                    Remove Photo
+                  </button>
+                )}
+              </div>
+              <input
+                type="url"
+                placeholder="Or paste image URL (https://...)"
+                value={editForm.imageUrl.startsWith('data:') ? '' : editForm.imageUrl}
+                onChange={(e) => setEditForm({ ...editForm, imageUrl: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-white border border-stone-200"
+              />
+            </div>
             {editForm.imageUrl && (
-              <img src={editForm.imageUrl} alt="Preview" className="h-28 w-44 object-cover rounded-xl border border-stone-200" />
+              <PlantImage src={editForm.imageUrl} alt="Preview" invalidLabel="Image unavailable. Upload a photo or use a direct image URL." className="h-24 w-36 object-cover rounded-xl border border-stone-200 shrink-0" />
             )}
           </div>
           <div className="sm:col-span-2 flex justify-end gap-2 pt-2 border-t border-stone-200">

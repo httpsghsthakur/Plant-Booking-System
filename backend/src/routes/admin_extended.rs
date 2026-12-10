@@ -214,6 +214,7 @@ pub async fn create_variety(
 #[serde(rename_all = "camelCase")]
 pub struct UpdateVarietyPriceReq {
     pub unit_price_paise: i64,
+    pub slug: Option<String>,
     pub is_active: Option<bool>,
     pub name: Option<String>,
     pub name_hi: Option<String>,
@@ -242,6 +243,34 @@ pub async fn update_variety_price(
     auth.require_permission("inventory:manage")?;
 
     let mut tx = state.pool.begin().await?;
+
+    if let Some(ref raw_slug) = req.slug {
+        let next_slug = raw_slug.trim().to_lowercase().replace(' ', "-");
+        if !next_slug.is_empty() {
+            if let Some(old_slug) = sqlx::query_scalar::<_, String>("SELECT slug FROM plant_varieties WHERE id = $1")
+                .bind(variety_id)
+                .fetch_optional(&mut *tx)
+                .await?
+            {
+                if old_slug != next_slug {
+                    sqlx::query(
+                        "INSERT INTO plant_variety_slug_redirects (id, old_slug, plant_variety_id) VALUES ($1, $2, $3) ON CONFLICT (old_slug) DO UPDATE SET plant_variety_id = EXCLUDED.plant_variety_id",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(&old_slug)
+                    .bind(variety_id)
+                    .execute(&mut *tx)
+                    .await?;
+
+                    sqlx::query("UPDATE plant_varieties SET slug = $1, updated_at = NOW() WHERE id = $2")
+                        .bind(&next_slug)
+                        .bind(variety_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+        }
+    }
 
     sqlx::query(
         r#"
@@ -705,6 +734,11 @@ pub async fn assign_team_role(
             .bind(role_id)
             .execute(&state.pool)
             .await?;
+    } else {
+        sqlx::query("DELETE FROM user_roles WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&state.pool)
+            .await?;
     }
 
     write_audit(&state.pool, auth.user_id, &auth.roles.join(","), "TEAM_ROLE_UPDATED", "User", &user_id.to_string(), Some(&req.role_code)).await;
@@ -1051,7 +1085,9 @@ pub async fn list_contact_inquiries(
     let rows = sqlx::query(
         r#"
         SELECT id, public_reference, full_name, mobile, email, subject, message, status,
-               admin_reply, replied_by, replied_at, delivery_status, created_at
+               admin_reply, replied_by, replied_at, delivery_status,
+               assigned_to_id, assigned_to_name, internal_notes, linked_customer_id, linked_booking_id,
+               created_at
         FROM contact_inquiries
         ORDER BY created_at DESC
         LIMIT 200
@@ -1076,6 +1112,11 @@ pub async fn list_contact_inquiries(
                 "repliedBy": r.try_get::<Option<String>, _>("replied_by").ok().flatten(),
                 "repliedAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("replied_at").ok().flatten(),
                 "deliveryStatus": r.try_get::<Option<String>, _>("delivery_status").ok().flatten(),
+                "assignedToId": r.try_get::<Option<String>, _>("assigned_to_id").ok().flatten(),
+                "assignedToName": r.try_get::<Option<String>, _>("assigned_to_name").ok().flatten(),
+                "internalNotes": r.try_get::<Option<String>, _>("internal_notes").ok().flatten(),
+                "linkedCustomerId": r.try_get::<Option<Uuid>, _>("linked_customer_id").ok().flatten(),
+                "linkedBookingId": r.try_get::<Option<Uuid>, _>("linked_booking_id").ok().flatten(),
                 "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
             })
         })
@@ -1087,7 +1128,11 @@ pub async fn list_contact_inquiries(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInquiryStatusReq {
-    pub status: String,
+    pub status: Option<String>,
+    pub assign_to_me: Option<bool>,
+    pub internal_notes: Option<String>,
+    pub linked_customer_id: Option<Uuid>,
+    pub linked_booking_id: Option<Uuid>,
 }
 
 pub async fn update_contact_inquiry_status(
@@ -1099,19 +1144,44 @@ pub async fn update_contact_inquiry_status(
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("dashboard:view")?;
 
-    let status = match req.status.trim().to_uppercase().as_str() {
-        "NEW" | "IN_PROGRESS" | "RESOLVED" => req.status.trim().to_uppercase(),
-        _ => return Err(AppError::bad_request("INVALID_STATUS", "Status must be NEW, IN_PROGRESS, or RESOLVED.")),
+    let status_opt = match req.status.as_deref() {
+        Some(s) => match s.trim().to_uppercase().as_str() {
+            "NEW" | "IN_PROGRESS" | "RESOLVED" => Some(s.trim().to_uppercase()),
+            _ => return Err(AppError::bad_request("INVALID_STATUS", "Status must be NEW, IN_PROGRESS, or RESOLVED.")),
+        },
+        None => None,
     };
 
-    sqlx::query("UPDATE contact_inquiries SET status = $1 WHERE id = $2")
-        .bind(&status)
-        .bind(id)
-        .execute(&state.pool)
-        .await?;
+    let (assign_id, assign_name) = if req.assign_to_me.unwrap_or(false) {
+        (Some(auth.user_id.to_string()), Some(auth.full_name.clone()))
+    } else {
+        (None, None)
+    };
 
-    write_audit(&state.pool, auth.user_id, &auth.roles.join(","), "INQUIRY_STATUS_UPDATED", "ContactInquiry", &id.to_string(), Some(&status)).await;
-    Ok(Json(json!({ "ok": true, "data": { "status": status } })))
+    sqlx::query(
+        r#"
+        UPDATE contact_inquiries
+        SET status = COALESCE($1, status),
+            assigned_to_id = COALESCE($2, assigned_to_id),
+            assigned_to_name = COALESCE($3, assigned_to_name),
+            internal_notes = COALESCE($4, internal_notes),
+            linked_customer_id = COALESCE($5, linked_customer_id),
+            linked_booking_id = COALESCE($6, linked_booking_id)
+        WHERE id = $7
+        "#,
+    )
+    .bind(&status_opt)
+    .bind(&assign_id)
+    .bind(&assign_name)
+    .bind(req.internal_notes.as_deref().map(str::trim))
+    .bind(req.linked_customer_id)
+    .bind(req.linked_booking_id)
+    .bind(id)
+    .execute(&state.pool)
+    .await?;
+
+    write_audit(&state.pool, auth.user_id, &auth.roles.join(","), "INQUIRY_UPDATED", "ContactInquiry", &id.to_string(), status_opt.as_deref()).await;
+    Ok(Json(json!({ "ok": true, "data": { "updated": true } })))
 }
 
 #[derive(Deserialize)]

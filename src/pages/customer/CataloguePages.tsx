@@ -1,5 +1,6 @@
+import { PlantImage } from '../../components/PlantImage';
 import React, { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, Search, Sprout } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
@@ -102,7 +103,7 @@ export function CataloguePage() {
                   </div>
                   {p.imageUrl && (
                     <div className="aspect-[16/10] w-full overflow-hidden bg-[#F3EFE4] border-b border-[#E2DDD0]">
-                      <img
+                      <PlantImage
                         src={p.imageUrl}
                         alt={isHi ? p.nameHi : p.name}
                         loading="lazy"
@@ -169,16 +170,23 @@ export function CataloguePage() {
 
 export function PlantDetailPage() {
   const { slug } = useParams<{ slug: string }>();
+  const navigate = useNavigate();
   const { t, i18n } = useTranslation();
-  const [plant, setPlant] = useState<Variety | null>(null);
+  const [plant, setPlant] = useState<(Variety & { canonicalSlug?: string }) | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!slug) return;
-    apiFetch<Variety>(`/plants/${slug}`)
-      .then(setPlant)
+    apiFetch<Variety & { canonicalSlug?: string }>(`/plants/${slug}`)
+      .then((p) => {
+        if (p.canonicalSlug && p.canonicalSlug !== slug) {
+          navigate(`/plants/${p.canonicalSlug}`, { replace: true });
+          return;
+        }
+        setPlant(p);
+      })
       .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load'));
-  }, [slug]);
+  }, [slug, navigate]);
 
   if (error) return <div className="max-w-4xl mx-auto p-6 text-red-700">{error}</div>;
   if (!plant) return <div className="max-w-4xl mx-auto p-8 text-sm">Loading...</div>;
@@ -216,7 +224,7 @@ export function PlantDetailPage() {
 
         {plant.imageUrl && (
           <div className="aspect-[16/9] max-h-96 w-full overflow-hidden rounded-2xl border border-[#DAD3C5] bg-[#F3EFE4]">
-            <img
+            <PlantImage
               src={plant.imageUrl}
               alt={isHi ? plant.nameHi : plant.name}
               className="w-full h-full object-cover"

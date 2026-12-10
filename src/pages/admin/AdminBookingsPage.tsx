@@ -1,6 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Eye, Plus, X } from 'lucide-react';
-import { apiFetch, formatInrFromPaise } from '../../lib/api';
+import {
+  apiFetch,
+  formatInrFromPaise,
+  formatIstDateTime,
+  getBookingStatusDisplay,
+  getFulfilmentStatusDisplay,
+  getPaymentStatusDisplay,
+} from '../../lib/api';
 import { Modal } from '../../components/Modal';
 
 interface AdminBookingRow {
@@ -10,20 +18,81 @@ interface AdminBookingRow {
   bookingStatus: string;
   paymentStatus: string;
   fulfilmentStatus: string;
+  deliveryPreference?: string;
+  operationalHoldReason?: string | null;
+  reservationExpiresAt?: string;
   totalPaise: string;
+  requiredAdvancePaise?: string;
+  netVerifiedPaise?: string;
+  outstandingPaise?: string;
+  hasPendingProof?: boolean;
+  itemsSummary?: string | null;
   createdAt: string;
-  customer: { fullName: string; mobile: string; publicReference: string };
+  customer: { id?: string; fullName: string; mobile: string; publicReference: string };
   season: { name: string };
   items: Array<{ quantity: number }>;
 }
 
+interface AdminBookingDetail extends AdminBookingRow {
+  remarks?: string | null;
+  confirmedAt?: string | null;
+  payments: Array<{
+    id: string;
+    publicReference: string;
+    paymentMethod: string;
+    claimedAmountPaise: string;
+    verifiedAmountPaise: string | null;
+    currentlyCreditedPaise: string;
+    transactionReference: string;
+    paymentDate: string;
+    status: string;
+    verificationNotes?: string | null;
+    clarificationReason?: string | null;
+    createdAt: string;
+  }>;
+  ledgerEntries: Array<{
+    id: string;
+    entryType: string;
+    amountPaise: string;
+    sourceReference?: string | null;
+    recordedBy: string;
+    recordedAt: string;
+  }>;
+  assignedLots: Array<{
+    id: string;
+    lotCode: string;
+    quantity: number;
+    qcStatus: string;
+    locationName: string;
+  }>;
+}
+
+interface VarietyOption {
+  id: string;
+  name: string;
+  unitPricePaise?: string | null;
+  availableQty?: number;
+  readySellableQty?: number;
+}
+
+const FILTER_TABS = [
+  { key: 'ALL', label: 'All' },
+  { key: 'UNPAID', label: 'Unpaid' },
+  { key: 'PROOF_PENDING', label: 'Proof pending' },
+  { key: 'CONFIRMED', label: 'Confirmed' },
+  { key: 'BLOCKED', label: 'Blocked' },
+  { key: 'HOLD_EXPIRING', label: 'Hold expiring' },
+] as const;
+
 export function AdminBookingsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [items, setItems] = useState<AdminBookingRow[]>([]);
-  const [selected, setSelected] = useState<AdminBookingRow | null>(null);
+  const [detail, setDetail] = useState<AdminBookingDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [showManual, setShowManual] = useState(false);
   const [customers, setCustomers] = useState<Array<{ id: string; fullName: string; mobile: string }>>([]);
   const [seasons, setSeasons] = useState<Array<{ id: string; name: string }>>([]);
-  const [varieties, setVarieties] = useState<Array<{ id: string; name: string }>>([]);
+  const [varieties, setVarieties] = useState<VarietyOption[]>([]);
   const [manualForm, setManualForm] = useState({
     customerId: '',
     seasonId: '',
@@ -38,7 +107,72 @@ export function AdminBookingsPage() {
   const [newCustomer, setNewCustomer] = useState({ fullName: '', mobile: '', email: '' });
   const [savingCustomer, setSavingCustomer] = useState(false);
   const [q, setQ] = useState('');
+  const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || 'ALL');
   const [loading, setLoading] = useState(true);
+  const [actionMsg, setActionMsg] = useState('');
+  const [actionErr, setActionErr] = useState('');
+
+  // Record received payment modal (for call/farm visit)
+  const [showRecordPay, setShowRecordPay] = useState(false);
+  const [payForm, setPayForm] = useState({
+    paymentMethod: 'CASH_AT_NURSERY',
+    amountInr: '',
+    transactionReference: '',
+    paymentDate: new Date().toISOString().slice(0, 10),
+    notes: 'Recorded at nursery / over call',
+  });
+
+  const load = () => {
+    setLoading(true);
+    apiFetch<{ items: AdminBookingRow[] }>(
+      `/admin/bookings?q=${encodeURIComponent(q)}&status=${encodeURIComponent(statusFilter)}`,
+    )
+      .then((res) => setItems(res.items))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    load();
+  }, [q, statusFilter]);
+
+  useEffect(() => {
+    if (searchParams.get('new') === '1') {
+      void openManualModal(searchParams.get('customerId') ?? '');
+    }
+  }, []);
+
+  const openDetailModal = async (b: AdminBookingRow) => {
+    setActionErr('');
+    setActionMsg('');
+    setDetailLoading(true);
+    try {
+      const full = await apiFetch<AdminBookingDetail>(`/admin/bookings/${b.id}`);
+      setDetail(full);
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Failed to load booking details');
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const openManualModal = async (prefillCustomerId = '') => {
+    setManualErr('');
+    setShowManual(true);
+    const [cList, sList, vList] = await Promise.all([
+      apiFetch<Array<{ id: string; fullName: string; mobile: string }>>('/admin/customers'),
+      apiFetch<Array<{ id: string; name: string }>>('/admin/seasons'),
+      apiFetch<VarietyOption[]>('/admin/varieties'),
+    ]);
+    setCustomers(cList);
+    setSeasons(sList);
+    setVarieties(vList);
+    setManualForm((prev) => ({
+      ...prev,
+      customerId: prefillCustomerId || '',
+      seasonId: sList[0]?.id ?? '',
+      plantVarietyId: vList[0]?.id ?? '',
+    }));
+  };
 
   const handleCreateCustomer = async () => {
     if (!newCustomer.fullName.trim() || !newCustomer.mobile.trim()) {
@@ -72,50 +206,66 @@ export function AdminBookingsPage() {
     }
   };
 
-  const load = () => {
-    setLoading(true);
-    apiFetch<{ items: AdminBookingRow[] }>(`/admin/bookings?q=${encodeURIComponent(q)}`)
-      .then((res) => setItems(res.items))
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(() => {
-    load();
-  }, [q]);
-
-  const openManualModal = async () => {
-    setManualErr('');
-    setShowManual(true);
-    const [cList, sList, vList] = await Promise.all([
-      apiFetch<Array<{ id: string; fullName: string; mobile: string }>>('/admin/customers'),
-      apiFetch<Array<{ id: string; name: string }>>('/admin/seasons'),
-      apiFetch<Array<{ id: string; name: string }>>('/admin/varieties'),
-    ]);
-    setCustomers(cList);
-    setSeasons(sList);
-    setVarieties(vList);
-    setManualForm((prev) => ({
-      ...prev,
-      customerId: cList[0]?.id ?? '',
-      seasonId: sList[0]?.id ?? '',
-      plantVarietyId: vList[0]?.id ?? '',
-    }));
-  };
-
   const submitManual = async (e: React.FormEvent) => {
     e.preventDefault();
     setManualErr('');
+    if (!manualForm.customerId) {
+      setManualErr('Please select a customer or add a new customer before creating the booking.');
+      return;
+    }
     try {
       await apiFetch('/admin/bookings', {
         method: 'POST',
         body: JSON.stringify(manualForm),
       });
       setShowManual(false);
+      setSearchParams({});
       load();
     } catch (err) {
       setManualErr(err instanceof Error ? err.message : 'Failed to create manual booking');
     }
   };
+
+  const submitDirectPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detail) return;
+    setActionErr('');
+    setActionMsg('');
+    const paise = Math.round(Number(payForm.amountInr) * 100);
+    if (!Number.isFinite(paise) || paise <= 0) {
+      setActionErr('Enter a valid positive amount in ₹.');
+      return;
+    }
+    try {
+      await apiFetch(`/admin/bookings/${detail.id}/record-payment`, {
+        method: 'POST',
+        body: JSON.stringify({
+          paymentMethod: payForm.paymentMethod,
+          amountPaise: paise.toString(),
+          transactionReference: payForm.transactionReference,
+          paymentDate: payForm.paymentDate,
+          notes: payForm.notes,
+        }),
+      });
+      setShowRecordPay(false);
+      setActionMsg('Payment verified and posted to ledger.');
+      const refreshed = await apiFetch<AdminBookingDetail>(`/admin/bookings/${detail.id}`);
+      setDetail(refreshed);
+      load();
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Failed to record payment');
+    }
+  };
+
+  const selectedVariety = useMemo(
+    () => varieties.find((v) => v.id === manualForm.plantVarietyId),
+    [varieties, manualForm.plantVarietyId],
+  );
+  const unitPricePaise = BigInt(selectedVariety?.unitPricePaise ?? '0');
+  const qtyBig = BigInt(Math.max(1, manualForm.quantity || 1));
+  const estTotalPaise = unitPricePaise * qtyBig;
+  const estAdvancePaise = estTotalPaise > 0n ? (estTotalPaise * 10n + 99n) / 100n : 0n;
+  const previewHoldExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
   return (
     <div className="space-y-5">
@@ -131,7 +281,7 @@ export function AdminBookingsPage() {
           />
           <button
             type="button"
-            onClick={openManualModal}
+            onClick={() => openManualModal()}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold hover:bg-[#0F3822]"
           >
             <Plus className="w-4 h-4" /> Create Manual Booking
@@ -139,201 +289,528 @@ export function AdminBookingsPage() {
         </div>
       </div>
 
+      {/* Saved Filters */}
+      <div className="flex flex-wrap gap-2">
+        {FILTER_TABS.map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => {
+              setStatusFilter(tab.key);
+              setSearchParams(tab.key === 'ALL' ? {} : { status: tab.key });
+            }}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
+              statusFilter === tab.key
+                ? 'bg-[#14452B] text-white border-[#14452B]'
+                : 'bg-white text-[#17231C]/75 border-stone-200 hover:bg-stone-50'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {actionMsg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">{actionMsg}</div>}
+      {actionErr && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs">{actionErr}</div>}
+
       <div className="bg-white rounded-xl border border-stone-200 overflow-x-auto shadow-xs">
         <table className="w-full text-left text-xs">
           <thead className="bg-[#F6F4EC] text-[#14452B] uppercase">
             <tr>
               <th className="p-3">Reference</th>
               <th className="p-3">Customer</th>
-              <th className="p-3">Season</th>
               <th className="p-3">Plants</th>
-              <th className="p-3">Total</th>
-              <th className="p-3">Booking</th>
-              <th className="p-3">Payment</th>
-              <th className="p-3">Fulfilment</th>
-              <th className="p-3 text-right">Details</th>
+              <th className="p-3">Total / Net Credited</th>
+              <th className="p-3">Booking Status</th>
+              <th className="p-3">Payment Status</th>
+              <th className="p-3">Plant Readiness</th>
+              <th className="p-3">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-stone-200/70">
+          <tbody className="divide-y divide-stone-200">
             {loading ? (
-              <tr><td colSpan={9} className="p-4">Loading...</td></tr>
+              <tr>
+                <td colSpan={8} className="p-6 text-center text-[#17231C]/60">Loading bookings...</td>
+              </tr>
             ) : items.length === 0 ? (
-              <tr><td colSpan={9} className="p-4">No bookings found.</td></tr>
+              <tr>
+                <td colSpan={8} className="p-6 text-center text-[#17231C]/60">No bookings matched this filter.</td>
+              </tr>
             ) : (
-              items.map((b) => (
-                <tr key={b.id} className="hover:bg-[#F6F4EC]/60">
-                  <td className="p-3 font-bold text-[#14452B]">{b.publicReference}</td>
-                  <td className="p-3">
-                    <div className="font-medium">{b.customer.fullName}</div>
-                    <div className="text-[#17231C]/60">{b.customer.mobile}</div>
-                  </td>
-                  <td className="p-3">{b.season.name}</td>
-                  <td className="p-3 tabular-nums">{b.items.reduce((s, i) => s + Number(i.quantity || 0), 0)}</td>
-                  <td className="p-3 font-semibold tabular-nums">{formatInrFromPaise(b.totalPaise)}</td>
-                  <td className="p-3">
-                    <span>{b.bookingStatus}</span>
-                    {b.bookingStatus === 'CONFIRMED' && b.paymentStatus === 'UNPAID' && (
-                      <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
-                        Audit Mismatch
-                      </span>
-                    )}
-                  </td>
-                  <td className="p-3">{b.paymentStatus}</td>
-                  <td className="p-3">{b.fulfilmentStatus}</td>
-                  <td className="p-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => setSelected(b)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F6F4EC] border border-stone-200 font-semibold hover:bg-stone-200/70"
-                    >
-                      <Eye className="w-3.5 h-3.5" /> View
-                    </button>
-                  </td>
-                </tr>
-              ))
+              items.map((b) => {
+                const disp = getBookingStatusDisplay(b.bookingStatus, b.operationalHoldReason);
+                const badgeClass =
+                  disp.tone === 'emerald'
+                    ? 'bg-emerald-50 text-emerald-800'
+                    : disp.tone === 'red'
+                      ? 'bg-red-100 text-red-800'
+                      : disp.tone === 'amber'
+                        ? 'bg-amber-100 text-amber-900'
+                        : 'bg-stone-100 text-stone-700';
+                return (
+                  <tr key={b.id} className="hover:bg-[#FAF8F2]">
+                    <td className="p-3 font-bold text-[#14452B]">
+                      {b.publicReference}
+                      {b.reservationExpiresAt && (b.bookingStatus === 'AWAITING_ADVANCE' || b.bookingStatus === 'ADVANCE_UNDER_REVIEW') && (
+                        <p className="text-[10px] font-normal text-amber-800 mt-0.5">
+                          Hold: {formatIstDateTime(b.reservationExpiresAt)}
+                        </p>
+                      )}
+                    </td>
+                    <td className="p-3">
+                      <p className="font-semibold">{b.customer.fullName}</p>
+                      <p className="text-[11px] text-[#17231C]/60">{b.customer.mobile}</p>
+                    </td>
+                    <td className="p-3">
+                      <p className="font-semibold">{b.items.reduce((s, i) => s + i.quantity, 0)} plants</p>
+                      {b.itemsSummary && <p className="text-[11px] text-[#17231C]/60">{b.itemsSummary}</p>}
+                    </td>
+                    <td className="p-3 tabular-nums">
+                      <p className="font-bold">{formatInrFromPaise(b.totalPaise)}</p>
+                      <p className="text-[11px] text-emerald-800">
+                        Credited: {formatInrFromPaise(b.netVerifiedPaise ?? '0')}
+                      </p>
+                    </td>
+                    <td className="p-3">
+                      <span className={`px-2 py-0.5 rounded-full font-semibold ${badgeClass}`}>{disp.label}</span>
+                    </td>
+                    <td className="p-3">{getPaymentStatusDisplay(b.paymentStatus)}</td>
+                    <td className="p-3">{getFulfilmentStatusDisplay(b.fulfilmentStatus)}</td>
+                    <td className="p-3">
+                      <button
+                        type="button"
+                        onClick={() => openDetailModal(b)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-stone-300 font-semibold hover:bg-stone-100"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> View
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
 
-      {selected && (
+      {/* Booking Detail Modal */}
+      {detail && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-xl text-sm">
-            <div className="flex items-center justify-between border-b border-stone-200 pb-3">
-              <h2 className="font-bold text-lg text-[#14452B]">{selected.publicReference}</h2>
-              <button type="button" onClick={() => setSelected(null)} className="p-1 rounded hover:bg-stone-100">
+          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-xl text-xs">
+            <div className="flex items-start justify-between border-b border-stone-200 pb-3">
+              <div>
+                <h2 className="text-lg font-bold text-[#14452B]">{detail.publicReference}</h2>
+                <p className="text-[#17231C]/65">
+                  {detail.customer.fullName} ({detail.customer.mobile}) • {detail.season.name}
+                </p>
+              </div>
+              <button type="button" onClick={() => setDetail(null)} className="p-1.5 rounded-lg hover:bg-stone-100">
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-3 text-xs bg-[#F6F4EC] p-4 rounded-xl">
-              <div><p className="text-[#17231C]/60">Customer</p><p className="font-bold">{selected.customer.fullName}</p></div>
-              <div><p className="text-[#17231C]/60">Mobile</p><p className="font-semibold">{selected.customer.mobile}</p></div>
-              <div><p className="text-[#17231C]/60">Season</p><p className="font-semibold">{selected.season.name}</p></div>
-              <div><p className="text-[#17231C]/60">Total Value</p><p className="font-bold">{formatInrFromPaise(selected.totalPaise)}</p></div>
-              <div><p className="text-[#17231C]/60">Booking Status</p><p className="font-semibold">{selected.bookingStatus}</p></div>
-              <div><p className="text-[#17231C]/60">Payment Status</p><p className="font-semibold">{selected.paymentStatus}</p></div>
-              <div><p className="text-[#17231C]/60">Fulfilment Status</p><p className="font-semibold">{selected.fulfilmentStatus}</p></div>
-              <div><p className="text-[#17231C]/60">Source</p><p className="font-semibold">{selected.bookingSource}</p></div>
+
+            {/* Three Separate Questions */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3 rounded-xl bg-[#F6F4EC] border border-stone-200">
+                <p className="text-[11px] text-[#17231C]/60 uppercase font-bold">Booking status</p>
+                <p className="font-bold text-sm mt-1">
+                  {getBookingStatusDisplay(detail.bookingStatus, detail.operationalHoldReason).label}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-[#F6F4EC] border border-stone-200">
+                <p className="text-[11px] text-[#17231C]/60 uppercase font-bold">Payment status</p>
+                <p className="font-bold text-sm mt-1">{getPaymentStatusDisplay(detail.paymentStatus)}</p>
+              </div>
+              <div className="p-3 rounded-xl bg-[#F6F4EC] border border-stone-200">
+                <p className="text-[11px] text-[#17231C]/60 uppercase font-bold">Plant readiness</p>
+                <p className="font-bold text-sm mt-1">{getFulfilmentStatusDisplay(detail.fulfilmentStatus)}</p>
+              </div>
             </div>
+
+            {/* Financial Summary */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-stone-50 p-3.5 rounded-xl border border-stone-200">
+              <div>
+                <p className="text-[#17231C]/60">Booking Total</p>
+                <p className="font-bold text-sm tabular-nums">{formatInrFromPaise(detail.totalPaise)}</p>
+              </div>
+              <div>
+                <p className="text-[#17231C]/60">10% Required Advance</p>
+                <p className="font-bold text-sm tabular-nums">{formatInrFromPaise(detail.requiredAdvancePaise ?? '0')}</p>
+              </div>
+              <div>
+                <p className="text-[#17231C]/60">Net Verified Credit</p>
+                <p className="font-bold text-sm text-emerald-800 tabular-nums">
+                  {formatInrFromPaise(detail.netVerifiedPaise ?? '0')}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#17231C]/60">Remaining Balance</p>
+                <p className="font-bold text-sm text-amber-900 tabular-nums">
+                  {formatInrFromPaise(detail.outstandingPaise ?? detail.totalPaise)}
+                </p>
+              </div>
+              {detail.reservationExpiresAt && (
+                <div className="col-span-2 sm:col-span-4 pt-1 border-t border-stone-200">
+                  <span className="text-[#17231C]/60">Hold Expiry (IST): </span>
+                  <strong className="text-[#14452B]">{formatIstDateTime(detail.reservationExpiresAt)}</strong>
+                </div>
+              )}
+            </div>
+
+            {/* Action Buttons (only where valid) */}
+            <div className="flex flex-wrap gap-2">
+              {detail.payments.some((p) => ['SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION'].includes(p.status)) && (
+                <Link
+                  to="/admin/payments/verification"
+                  className="px-3.5 py-2 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700"
+                >
+                  Review proof
+                </Link>
+              )}
+              {detail.bookingStatus !== 'CANCELLED' && detail.bookingStatus !== 'COMPLETED' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPayForm((p) => ({
+                      ...p,
+                      amountInr: ((Number(detail.outstandingPaise ?? detail.totalPaise) || 0) / 100).toString(),
+                    }));
+                    setShowRecordPay(true);
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-[#14452B] text-white font-semibold hover:bg-[#0F3822]"
+                >
+                  Record received payment
+                </button>
+              )}
+              {detail.bookingStatus === 'CONFIRMED' && Number(detail.outstandingPaise ?? 0) > 0 && (
+                <Link
+                  to="/admin/seasons"
+                  className="px-3.5 py-2 rounded-lg border border-[#14452B]/30 text-[#14452B] font-semibold"
+                >
+                  Request balance
+                </Link>
+              )}
+              {detail.bookingStatus !== 'CANCELLED' && detail.bookingStatus !== 'COMPLETED' && detail.bookingStatus !== 'EXPIRED' && (
+                <Link
+                  to="/admin/refunds"
+                  className="px-3.5 py-2 rounded-lg border border-red-300 text-red-700 font-semibold"
+                >
+                  Start cancellation / refund
+                </Link>
+              )}
+            </div>
+
+            {/* Payment History & Ledger */}
+            <div className="space-y-2">
+              <h3 className="font-bold text-sm text-[#14452B]">Payment History &amp; Ledger</h3>
+              {detail.ledgerEntries.length === 0 && detail.payments.length === 0 ? (
+                <p className="text-[#17231C]/60 bg-stone-50 p-3 rounded-lg">No payment submissions or ledger entries yet.</p>
+              ) : (
+                <div className="border border-stone-200 rounded-xl overflow-hidden">
+                  <table className="w-full text-left">
+                    <thead className="bg-[#F6F4EC] text-[#14452B] uppercase text-[11px]">
+                      <tr>
+                        <th className="p-2.5">Date (IST)</th>
+                        <th className="p-2.5">Type / Ref</th>
+                        <th className="p-2.5">Status</th>
+                        <th className="p-2.5">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-200">
+                      {detail.ledgerEntries.map((le) => (
+                        <tr key={le.id}>
+                          <td className="p-2.5">{formatIstDateTime(le.recordedAt)}</td>
+                          <td className="p-2.5 font-semibold">
+                            {le.entryType} {le.sourceReference ? `(${le.sourceReference})` : ''}
+                          </td>
+                          <td className="p-2.5">Posted to ledger</td>
+                          <td className={`p-2.5 font-bold tabular-nums ${le.entryType === 'PAYMENT_REVERSAL' || le.entryType === 'REFUND_COMPLETED' ? 'text-red-700' : 'text-emerald-800'}`}>
+                            {le.entryType === 'PAYMENT_REVERSAL' || le.entryType === 'REFUND_COMPLETED' ? '-' : '+'}
+                            {formatInrFromPaise(le.amountPaise)}
+                          </td>
+                        </tr>
+                      ))}
+                      {detail.payments
+                        .filter((p) => p.status !== 'VERIFIED')
+                        .map((p) => (
+                          <tr key={p.id} className="bg-stone-50/70">
+                            <td className="p-2.5">{formatIstDateTime(p.createdAt)}</td>
+                            <td className="p-2.5">
+                              {p.publicReference} ({p.transactionReference})
+                            </td>
+                            <td className="p-2.5 font-semibold">{p.status}</td>
+                            <td className="p-2.5 tabular-nums">
+                              Claimed {formatInrFromPaise(p.claimedAmountPaise)} • Credited {formatInrFromPaise(p.currentlyCreditedPaise)}
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {detailLoading && <p className="text-[#17231C]/60">Refreshing...</p>}
           </div>
         </div>
       )}
 
-      <Modal open={showManual} onClose={() => setShowManual(false)} title="Create Manual / Phone / Farm-Visit Booking">
-        <form onSubmit={submitManual} className="space-y-3.5 text-xs">
-          {manualErr && <div className="p-2.5 rounded-lg bg-red-50 text-red-800">{manualErr}</div>}
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label htmlFor="manual-customer-select" className="font-semibold">
-                Customer
-              </label>
-              <button
-                type="button"
-                onClick={() => setShowNewCustomer((v) => !v)}
-                className="text-[11px] font-bold text-[#14452B] hover:underline"
-              >
-                {showNewCustomer ? 'Cancel New Customer' : '+ Add New Customer'}
-              </button>
-            </div>
-            {showNewCustomer ? (
-              <div className="p-3 rounded-xl bg-[#F6F4EC] border border-[#14452B]/25 space-y-2.5">
-                <p className="font-bold text-[#14452B]">New Customer Details</p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    placeholder="Full Name *"
-                    value={newCustomer.fullName}
-                    onChange={(e) => setNewCustomer((c) => ({ ...c, fullName: e.target.value }))}
-                    className="px-3 py-2 rounded-lg bg-white border border-stone-200"
-                  />
-                  <input
-                    type="tel"
-                    inputMode="tel"
-                    placeholder="Mobile Number *"
-                    value={newCustomer.mobile}
-                    onChange={(e) => setNewCustomer((c) => ({ ...c, mobile: e.target.value }))}
-                    className="px-3 py-2 rounded-lg bg-white border border-stone-200"
-                  />
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="email"
-                    placeholder="Email (optional)"
-                    value={newCustomer.email}
-                    onChange={(e) => setNewCustomer((c) => ({ ...c, email: e.target.value }))}
-                    className="flex-1 min-w-[180px] px-3 py-2 rounded-lg bg-white border border-stone-200"
-                  />
-                  <button
-                    type="button"
-                    disabled={savingCustomer}
-                    onClick={handleCreateCustomer}
-                    className="px-3.5 py-2 rounded-lg bg-[#14452B] text-white font-bold hover:bg-[#0F3822] disabled:opacity-60"
-                  >
-                    {savingCustomer ? 'Saving...' : 'Save & Select'}
-                  </button>
-                </div>
-              </div>
-            ) : (
+      {/* Record Received Payment Modal */}
+      <Modal
+        open={showRecordPay}
+        onClose={() => setShowRecordPay(false)}
+        title={detail ? `Record Received Payment — ${detail.publicReference}` : 'Record Received Payment'}
+        subtitle="Uses the exact same bank verification & ledger rules."
+      >
+        <form onSubmit={submitDirectPayment} className="space-y-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Method</label>
               <select
-                id="manual-customer-select"
+                value={payForm.paymentMethod}
+                onChange={(e) => setPayForm({ ...payForm, paymentMethod: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-stone-300"
+              >
+                <option value="CASH_AT_NURSERY">Cash at Nursery</option>
+                <option value="UPI">UPI</option>
+                <option value="BANK_TRANSFER">Bank Transfer</option>
+                <option value="NEFT_RTGS_IMPS">NEFT / RTGS / IMPS</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Credited Amount (₹)</label>
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={payForm.amountInr}
+                onChange={(e) => setPayForm({ ...payForm, amountInr: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-stone-300"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">UTR / Bank / Receipt Reference</label>
+              <input
+                type="text"
+                required
+                value={payForm.transactionReference}
+                onChange={(e) => setPayForm({ ...payForm, transactionReference: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-stone-300"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Credit Date</label>
+              <input
+                type="date"
+                required
+                value={payForm.paymentDate}
+                onChange={(e) => setPayForm({ ...payForm, paymentDate: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-stone-300"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Note</label>
+            <input
+              type="text"
+              value={payForm.notes}
+              onChange={(e) => setPayForm({ ...payForm, notes: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg border border-stone-300"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setShowRecordPay(false)} className="px-4 py-2 rounded-lg border border-stone-300 font-semibold">
+              Cancel
+            </button>
+            <button type="submit" className="px-4 py-2 rounded-lg bg-[#14452B] text-white font-bold">
+              Verify &amp; Post to Ledger
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Manual Booking Modal */}
+      <Modal
+        open={showManual}
+        onClose={() => setShowManual(false)}
+        title="Create Manual Booking"
+        subtitle="Creates an atomic 24-hour reservation with a 10% advance requirement."
+      >
+        <form onSubmit={submitManual} className="space-y-4 text-xs">
+          {manualErr && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800">{manualErr}</div>}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="sm:col-span-2">
+              <div className="flex items-center justify-between mb-1">
+                <label className="font-bold uppercase tracking-wider text-[#17231C]/70">Customer</label>
+                <button
+                  type="button"
+                  onClick={() => setShowNewCustomer((v) => !v)}
+                  className="text-[11px] font-bold text-[#14452B] hover:underline"
+                >
+                  {showNewCustomer ? 'Cancel New Customer' : '+ Add New Customer'}
+                </button>
+              </div>
+              <select
                 required
                 value={manualForm.customerId}
                 onChange={(e) => setManualForm({ ...manualForm, customerId: e.target.value })}
-                className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200"
+                className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200"
               >
+                <option value="">Select customer...</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.fullName} ({c.mobile})
                   </option>
                 ))}
               </select>
+            </div>
+
+            {showNewCustomer && (
+              <div className="sm:col-span-2 p-3.5 rounded-xl bg-[#F6F4EC] border border-[#14452B]/20 space-y-2.5">
+                <p className="font-bold text-[#14452B]">New Grower / Customer</p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Full Name *"
+                    value={newCustomer.fullName}
+                    onChange={(e) => setNewCustomer({ ...newCustomer, fullName: e.target.value })}
+                    className="px-3 py-2 rounded-lg bg-white border border-stone-200"
+                  />
+                  <input
+                    type="tel"
+                    placeholder="Mobile *"
+                    value={newCustomer.mobile}
+                    onChange={(e) => setNewCustomer({ ...newCustomer, mobile: e.target.value })}
+                    className="px-3 py-2 rounded-lg bg-white border border-stone-200"
+                  />
+                  <input
+                    type="email"
+                    placeholder="Email (optional)"
+                    value={newCustomer.email}
+                    onChange={(e) => setNewCustomer({ ...newCustomer, email: e.target.value })}
+                    className="px-3 py-2 rounded-lg bg-white border border-stone-200"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={savingCustomer}
+                    onClick={handleCreateCustomer}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#14452B] text-white font-semibold disabled:opacity-60"
+                  >
+                    {savingCustomer ? 'Saving...' : 'Save & Select Customer'}
+                  </button>
+                </div>
+              </div>
             )}
-          </div>
-          <div className="grid grid-cols-2 gap-3">
+
             <div>
-              <label className="block font-semibold mb-1">Season</label>
-              <select required value={manualForm.seasonId} onChange={(e) => setManualForm({ ...manualForm, seasonId: e.target.value })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200">
+              <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">Season</label>
+              <select
+                required
+                value={manualForm.seasonId}
+                onChange={(e) => setManualForm({ ...manualForm, seasonId: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200"
+              >
                 {seasons.map((s) => (
-                  <option key={s.id} value={s.id}>{s.name}</option>
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
                 ))}
               </select>
             </div>
+
             <div>
-              <label className="block font-semibold mb-1">Plant Variety</label>
-              <select required value={manualForm.plantVarietyId} onChange={(e) => setManualForm({ ...manualForm, plantVarietyId: e.target.value })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200">
+              <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">Plant Variety</label>
+              <select
+                required
+                value={manualForm.plantVarietyId}
+                onChange={(e) => setManualForm({ ...manualForm, plantVarietyId: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200"
+              >
                 {varieties.map((v) => (
-                  <option key={v.id} value={v.id}>{v.name}</option>
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
                 ))}
               </select>
             </div>
-          </div>
-          <div className="grid grid-cols-3 gap-3">
+
             <div>
-              <label className="block font-semibold mb-1">Quantity</label>
-              <input required type="number" min={1} value={manualForm.quantity} onChange={(e) => setManualForm({ ...manualForm, quantity: Number(e.target.value) })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+              <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">Quantity</label>
+              <input
+                type="number"
+                min={1}
+                required
+                value={manualForm.quantity}
+                onChange={(e) => setManualForm({ ...manualForm, quantity: Number(e.target.value) })}
+                className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200"
+              />
             </div>
+
             <div>
-              <label className="block font-semibold mb-1">Source</label>
-              <select value={manualForm.bookingSource} onChange={(e) => setManualForm({ ...manualForm, bookingSource: e.target.value })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200">
+              <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">Source</label>
+              <select
+                value={manualForm.bookingSource}
+                onChange={(e) => setManualForm({ ...manualForm, bookingSource: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200"
+              >
                 <option value="TELEPHONE">Telephone</option>
                 <option value="WHATSAPP">WhatsApp</option>
                 <option value="FARM_VISIT">Farm Visit</option>
                 <option value="ADMIN_MANUAL">Admin Manual</option>
-                <option value="OFFLINE">Offline</option>
               </select>
             </div>
-            <div>
-              <label className="block font-semibold mb-1">Delivery</label>
-              <select value={manualForm.deliveryPreference} onChange={(e) => setManualForm({ ...manualForm, deliveryPreference: e.target.value })} className="w-full px-3 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200">
-                <option value="TRANSPORTER_DELIVERY">Transporter</option>
-                <option value="SELF_PICKUP">Self-Pickup</option>
+
+            <div className="sm:col-span-2">
+              <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">Delivery Method</label>
+              <select
+                value={manualForm.deliveryPreference}
+                onChange={(e) => setManualForm({ ...manualForm, deliveryPreference: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200"
+              >
+                <option value="TRANSPORTER_DELIVERY">Transporter Delivery</option>
+                <option value="SELF_PICKUP">Nursery Self-Pickup</option>
               </select>
             </div>
           </div>
-          <textarea placeholder="Remarks (optional)" value={manualForm.remarks} onChange={(e) => setManualForm({ ...manualForm, remarks: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" rows={2} />
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setShowManual(false)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">Cancel</button>
-            <button type="submit" className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">Reserve &amp; Create Booking</button>
+
+          {/* Summary immediately above Reserve & Create */}
+          <div className="bg-[#F6F4EC] border border-[#14452B]/20 rounded-xl p-3.5 grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <div>
+              <p className="text-[#17231C]/60">Variety Price</p>
+              <p className="font-bold">{unitPricePaise > 0n ? `${formatInrFromPaise(unitPricePaise)} / plant` : 'Not set'}</p>
+            </div>
+            <div>
+              <p className="text-[#17231C]/60">Current Sellable Stock</p>
+              <p className="font-bold">{selectedVariety?.availableQty ?? '—'}</p>
+            </div>
+            <div>
+              <p className="text-[#17231C]/60">Estimated Total</p>
+              <p className="font-bold text-[#14452B]">{formatInrFromPaise(estTotalPaise)}</p>
+            </div>
+            <div>
+              <p className="text-[#17231C]/60">10% Required Advance</p>
+              <p className="font-bold text-amber-900">{formatInrFromPaise(estAdvancePaise)}</p>
+            </div>
+            <div>
+              <p className="text-[#17231C]/60">24h Hold Expiry (IST)</p>
+              <p className="font-semibold">{formatIstDateTime(previewHoldExpiry)}</p>
+            </div>
+            <div>
+              <p className="text-[#17231C]/60">Delivery Method</p>
+              <p className="font-semibold">{manualForm.deliveryPreference === 'SELF_PICKUP' ? 'Self-Pickup' : 'Transporter'}</p>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-stone-200">
+            <button type="button" onClick={() => setShowManual(false)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
+              Cancel
+            </button>
+            <button type="submit" className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">
+              Reserve &amp; Create
+            </button>
           </div>
         </form>
       </Modal>

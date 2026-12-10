@@ -82,7 +82,7 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
     let outstanding_paise = (total_booking_value_paise - net_verified_paise).max(0);
 
     let pending_payments: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM payments WHERE status IN ('SUBMITTED', 'UNDER_REVIEW')",
+        "SELECT COUNT(*) FROM payments WHERE status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')",
     )
     .fetch_one(&state.pool)
     .await?;
@@ -93,6 +93,78 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
     .await?;
     let duplicate_payments: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM payments WHERE is_duplicate_flagged = true AND status != 'REJECTED'",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+
+    let balances_due: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*) FROM bookings b
+        WHERE b.is_archived = false AND b.booking_status = 'CONFIRMED'
+          AND b.total_paise > COALESCE((
+              SELECT SUM(CASE
+                  WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                  WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                  ELSE 0
+              END)
+              FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+          ), 0)
+        "#,
+    )
+    .fetch_one(&state.pool)
+    .await?;
+
+    let qc_pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM bookings WHERE is_archived = false AND booking_status = 'CONFIRMED' AND fulfilment_status IN ('NOT_STARTED', 'PREPARING')",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+
+    let ready_to_load: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*) FROM bookings b
+        WHERE b.is_archived = false AND b.booking_status = 'CONFIRMED'
+          AND b.fulfilment_status = 'READY'
+          AND b.operational_hold_reason IS NULL
+          AND b.total_paise <= COALESCE((
+              SELECT SUM(CASE
+                  WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                  WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                  ELSE 0
+              END)
+              FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+          ), 0)
+        "#,
+    )
+    .fetch_one(&state.pool)
+    .await?;
+
+    let blocked_dispatch: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*) FROM bookings b
+        WHERE b.is_archived = false
+          AND b.booking_status NOT IN ('CANCELLED', 'EXPIRED', 'COMPLETED')
+          AND b.fulfilment_status NOT IN ('DISPATCHED', 'DELIVERED', 'COLLECTED', 'COMPLETED')
+          AND (
+              b.operational_hold_reason IS NOT NULL
+              OR b.booking_status != 'CONFIRMED'
+              OR b.fulfilment_status != 'READY'
+              OR b.total_paise > COALESCE((
+                  SELECT SUM(CASE
+                      WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                      WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                      ELSE 0
+                  END)
+                  FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+              ), 0)
+          )
+        "#,
+    )
+    .fetch_one(&state.pool)
+    .await?;
+
+    let hold_expiring: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM bookings WHERE is_archived = false AND booking_status IN ('AWAITING_ADVANCE', 'ADVANCE_UNDER_REVIEW') AND reservation_expires_at <= NOW() + INTERVAL '6 hours'",
     )
     .fetch_one(&state.pool)
     .await?;
@@ -119,6 +191,32 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
                 "pendingCancellations": pending_cancellations,
                 "duplicateTransactionReferences": duplicate_payments
             },
+            "workQueue": {
+                "proofsToVerify": {
+                    "count": pending_payments,
+                    "topBlocker": if duplicate_payments > 0 { format!("{duplicate_payments} duplicate UTR flag(s)") } else if pending_payments > 0 { "Awaiting bank/UPI statement match".to_string() } else { "Clear".to_string() }
+                },
+                "balancesDue": {
+                    "count": balances_due,
+                    "topBlocker": if balances_due > 0 { "100% verified balance required before release".to_string() } else { "Clear".to_string() }
+                },
+                "qcPending": {
+                    "count": qc_pending,
+                    "topBlocker": if qc_pending > 0 { "Assign lot & mark QC ready".to_string() } else { "Clear".to_string() }
+                },
+                "blockedDispatch": {
+                    "count": blocked_dispatch,
+                    "topBlocker": if blocked_dispatch > 0 { "Unpaid balance, hold, or plants not QC ready".to_string() } else { "Clear".to_string() }
+                },
+                "readyToLoad": {
+                    "count": ready_to_load,
+                    "topBlocker": if ready_to_load > 0 { "Cleared for pick list & handover".to_string() } else { "None ready".to_string() }
+                },
+                "holdExpiring": {
+                    "count": hold_expiring,
+                    "topBlocker": if hold_expiring > 0 { "24h hold expiring within 6h".to_string() } else { "Clear".to_string() }
+                }
+            },
             "recentActivity": []
         }
     })))
@@ -126,9 +224,22 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SplitAllocationInput {
+    pub booking_id: Uuid,
+    pub amount_paise: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VerifyPaymentReq {
     pub verified_amount_paise: Value,
     pub notes: Option<String>,
+    pub payment_method: Option<String>,
+    pub transaction_reference: Option<String>,
+    pub payment_date: Option<String>,
+    pub receiving_account_id: Option<Uuid>,
+    pub receiving_account_label: Option<String>,
+    pub allocations: Option<Vec<SplitAllocationInput>>,
 }
 
 pub async fn verify_payment(
@@ -151,7 +262,7 @@ pub async fn verify_payment(
 
     let mut tx = state.pool.begin().await?;
     let p_row = sqlx::query(
-        "SELECT status::text, transaction_reference, normalized_transaction_reference FROM payments WHERE id = $1 FOR UPDATE",
+        "SELECT status::text, payment_method::text, transaction_reference, normalized_transaction_reference, payment_date FROM payments WHERE id = $1 FOR UPDATE",
     )
     .bind(payment_id)
     .fetch_optional(&mut *tx)
@@ -165,8 +276,33 @@ pub async fn verify_payment(
     }
     assert_individual_payment_transition(&p_status, "VERIFIED")?;
 
-    let norm_ref: String = p_row.try_get("normalized_transaction_reference")?;
-    let tx_ref: String = p_row.try_get("transaction_reference")?;
+    let orig_method: String = p_row.try_get("payment_method")?;
+    let orig_tx_ref: String = p_row.try_get("transaction_reference")?;
+    let orig_pay_date: chrono::DateTime<chrono::Utc> = p_row.try_get("payment_date")?;
+
+    let final_method = match req.payment_method.as_deref() {
+        Some("BANK_TRANSFER") => "BANK_TRANSFER",
+        Some("NEFT_RTGS_IMPS") => "NEFT_RTGS_IMPS",
+        Some("CASH_AT_NURSERY") => "CASH_AT_NURSERY",
+        Some("UPI") => "UPI",
+        _ => orig_method.as_str(),
+    };
+    let final_tx_ref = req
+        .transaction_reference
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.len() >= 4)
+        .unwrap_or(&orig_tx_ref)
+        .to_string();
+    let norm_ref = crate::crypto::normalize_transaction_reference(&final_tx_ref);
+    let final_pay_date = req
+        .payment_date
+        .as_deref()
+        .and_then(|d| chrono::NaiveDate::parse_from_str(&d[..10.min(d.len())], "%Y-%m-%d").ok())
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map(|dt| dt.and_utc())
+        .unwrap_or(orig_pay_date);
+
     let dup_verified: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM payments WHERE id != $1 AND normalized_transaction_reference = $2 AND status = 'VERIFIED' LIMIT 1",
     )
@@ -178,40 +314,146 @@ pub async fn verify_payment(
     if dup_verified.is_some() {
         return Err(AppError::conflict(
             "DUPLICATE_VERIFIED_UTR",
-            "This transaction reference has already been verified.",
+            "This transaction reference has already been verified on another payment.",
         ));
     }
 
     sqlx::query(
-        "UPDATE payments SET status = 'VERIFIED', verified_amount_paise = $1, verified_by = $2, verified_at = NOW(), verification_notes = $3, updated_at = NOW() WHERE id = $4",
+        r#"
+        UPDATE payments
+        SET status = 'VERIFIED',
+            payment_method = $1::"PaymentMethod",
+            transaction_reference = $2,
+            normalized_transaction_reference = $3,
+            payment_date = $4,
+            verified_amount_paise = $5,
+            verified_by = $6,
+            verified_at = NOW(),
+            verification_notes = $7,
+            receiving_account_id = COALESCE($8, receiving_account_id),
+            receiving_account_label = COALESCE($9, receiving_account_label),
+            clarification_reason = NULL,
+            updated_at = NOW()
+        WHERE id = $10
+        "#,
     )
+    .bind(final_method)
+    .bind(&final_tx_ref)
+    .bind(&norm_ref)
+    .bind(final_pay_date)
     .bind(verified_paise)
     .bind(auth.user_id.to_string())
     .bind(&req.notes)
+    .bind(req.receiving_account_id)
+    .bind(&req.receiving_account_label)
     .bind(payment_id)
     .execute(&mut *tx)
     .await?;
 
-    let allocs = sqlx::query("SELECT id, booking_id FROM payment_allocations WHERE payment_id = $1")
-        .bind(payment_id)
-        .fetch_all(&mut *tx)
-        .await?;
+    let mut alloc_targets: Vec<(Uuid, i64)> = Vec::new();
+    if let Some(splits) = &req.allocations {
+        if splits.is_empty() {
+            return Err(AppError::bad_request("EMPTY_ALLOCATIONS", "At least one booking allocation is required."));
+        }
+        let mut sum_split = 0_i64;
+        for sp in splits {
+            let amt: i64 = match &sp.amount_paise {
+                Value::Number(n) => n.as_i64().unwrap_or(0),
+                Value::String(s) => s.parse::<i64>().unwrap_or(0),
+                _ => 0,
+            };
+            if amt <= 0 {
+                return Err(AppError::bad_request("INVALID_ALLOCATION", "Split allocation amount must be positive."));
+            }
+            sum_split = sum_split.saturating_add(amt);
+            alloc_targets.push((sp.booking_id, amt));
+        }
+        if sum_split > verified_paise {
+            return Err(AppError::bad_request(
+                "SPLIT_EXCEEDS_CREDIT",
+                "Sum of split booking allocations cannot exceed the verified credit amount.",
+            ));
+        }
+        for (bid, amt) in &alloc_targets {
+            sqlx::query(
+                r#"
+                INSERT INTO payment_allocations (id, payment_id, booking_id, allocated_paise, created_at)
+                VALUES ($1, $2, $3, $4, NOW())
+                ON CONFLICT (payment_id, booking_id) DO UPDATE SET allocated_paise = EXCLUDED.allocated_paise
+                "#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(payment_id)
+            .bind(bid)
+            .bind(amt)
+            .execute(&mut *tx)
+            .await?;
+        }
+    } else {
+        let allocs = sqlx::query("SELECT id, booking_id FROM payment_allocations WHERE payment_id = $1")
+            .bind(payment_id)
+            .fetch_all(&mut *tx)
+            .await?;
+        if allocs.len() > 1 {
+            return Err(AppError::bad_request(
+                "EXPLICIT_SPLIT_REQUIRED",
+                "This payment covers multiple bookings. Provide explicit split amounts for each booking.",
+            ));
+        }
+        for a in allocs {
+            let bid: Uuid = a.try_get("booking_id")?;
+            sqlx::query("UPDATE payment_allocations SET allocated_paise = $1 WHERE payment_id = $2 AND booking_id = $3")
+                .bind(verified_paise)
+                .bind(payment_id)
+                .bind(bid)
+                .execute(&mut *tx)
+                .await?;
+            alloc_targets.push((bid, verified_paise));
+        }
+    }
 
-    for a in allocs {
-        let booking_id: Uuid = a.try_get("booking_id")?;
+    for (booking_id, applied_paise) in alloc_targets {
         let b_row = sqlx::query(
-            "SELECT booking_status::text, total_paise, required_advance_paise FROM bookings WHERE id = $1 FOR UPDATE",
+            "SELECT booking_status::text, season_id, total_paise, required_advance_paise, reservation_expires_at FROM bookings WHERE id = $1 FOR UPDATE",
         )
         .bind(booking_id)
         .fetch_one(&mut *tx)
         .await?;
 
-        let b_status: String = b_row.try_get("booking_status")?;
+        let mut b_status: String = b_row.try_get("booking_status")?;
+        let season_id: Uuid = b_row.try_get("season_id")?;
         let total_paise: i64 = b_row.try_get("total_paise")?;
         let req_adv: i64 = b_row.try_get("required_advance_paise")?;
 
-        if b_status == "EXPIRED" || b_status == "CANCELLED" {
-            return Err(AppError::conflict("BOOKING_INACTIVE", "Cannot verify payment for expired/cancelled booking."));
+        if b_status == "CANCELLED" {
+            return Err(AppError::conflict("BOOKING_CANCELLED", "Cannot apply payment to a cancelled booking. Route to refund review."));
+        }
+        if b_status == "EXPIRED" {
+            // Check available stock before reinstating an expired hold
+            let items = sqlx::query("SELECT plant_variety_id, quantity, variety_name_snapshot FROM booking_items WHERE booking_id = $1")
+                .bind(booking_id)
+                .fetch_all(&mut *tx)
+                .await?;
+            for it in items {
+                let vid: Uuid = it.try_get("plant_variety_id")?;
+                let qty: i32 = it.try_get("quantity")?;
+                let vname: String = it.try_get("variety_name_snapshot")?;
+                let avail: i64 = sqlx::query_scalar(
+                    "SELECT COALESCE(SUM(GREATEST(0, quality_approved_qty + bookable_future_qty - safety_buffer_qty - reserved_qty - allocated_qty)), 0)::bigint FROM inventory_balances WHERE season_id = $1 AND plant_variety_id = $2",
+                )
+                .bind(season_id)
+                .bind(vid)
+                .fetch_one(&mut *tx)
+                .await?;
+                if avail < i64::from(qty) {
+                    return Err(AppError::conflict(
+                        "EXPIRED_HOLD_NO_STOCK",
+                        format!("Hold expired and {vname} no longer has {qty} plants available ({avail} left). Route payment for refund review."),
+                    ));
+                }
+            }
+            assert_booking_transition("EXPIRED", "AWAITING_ADVANCE")?;
+            b_status = "AWAITING_ADVANCE".to_string();
         }
 
         sqlx::query(
@@ -223,8 +465,8 @@ pub async fn verify_payment(
         .bind(Uuid::new_v4())
         .bind(booking_id)
         .bind(payment_id)
-        .bind(verified_paise)
-        .bind(&tx_ref)
+        .bind(applied_paise)
+        .bind(&final_tx_ref)
         .bind(auth.user_id.to_string())
         .execute(&mut *tx)
         .await?;
@@ -249,7 +491,7 @@ pub async fn verify_payment(
         let new_pay_status = derive_payment_status(total_paise, req_adv, net).as_str();
 
         let mut next_b_status = b_status.clone();
-        if verified_paise > 0
+        if applied_paise > 0
             && net > 0
             && req_adv > 0
             && net >= req_adv
@@ -257,7 +499,7 @@ pub async fn verify_payment(
         {
             assert_booking_transition(&b_status, "CONFIRMED")?;
             next_b_status = "CONFIRMED".to_string();
-            sqlx::query("UPDATE bookings SET confirmed_at = NOW() WHERE id = $1")
+            sqlx::query("UPDATE bookings SET confirmed_at = COALESCE(confirmed_at, NOW()) WHERE id = $1")
                 .bind(booking_id)
                 .execute(&mut *tx)
                 .await?;
@@ -269,7 +511,7 @@ pub async fn verify_payment(
             SET booking_status = $1::"BookingStatus",
                 payment_status = $2::"PaymentStatus",
                 operational_hold_reason = CASE
-                    WHEN operational_hold_reason = 'PAYMENT_REVERSED_REVIEW_REQUIRED' AND $4 >= $5 THEN NULL
+                    WHEN operational_hold_reason IN ('PAYMENT_REVERSED_REVIEW_REQUIRED', 'PAYMENT_REVERSED_AFTER_HANDOVER') AND $4 >= $5 THEN NULL
                     ELSE operational_hold_reason
                 END,
                 version = version + 1,
@@ -292,7 +534,7 @@ pub async fn verify_payment(
         .bind(auth.user_id.to_string())
         .bind(auth.roles.join(","))
         .bind(booking_id.to_string())
-        .bind(json!({ "oldBookingStatus": b_status, "newBookingStatus": next_b_status, "newPaymentStatus": new_pay_status, "verifiedPaise": verified_paise }))
+        .bind(json!({ "oldBookingStatus": b_status, "newBookingStatus": next_b_status, "newPaymentStatus": new_pay_status, "verifiedPaise": applied_paise, "netVerifiedPaise": net }))
         .execute(&mut *tx)
         .await?;
     }
@@ -309,6 +551,8 @@ pub struct DispatchReq {
     pub delivery_method: String,
     pub vehicle_number: Option<String>,
     pub tracking_reference: Option<String>,
+    pub idempotency_key: Option<String>,
+    pub verified_total_qty: Option<i32>,
 }
 
 /// Enforces all 7 mandatory dispatch invariants inside a FOR UPDATE transaction.
@@ -321,6 +565,22 @@ pub async fn create_dispatch(
     auth.require_permission("dispatch:create")?;
 
     let mut tx = state.pool.begin().await?;
+    if let Some(ref idem_key) = req.idempotency_key {
+        let trimmed = idem_key.trim();
+        if !trimmed.is_empty() {
+            if let Some(existing_id) = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM dispatches WHERE idempotency_key = $1 LIMIT 1",
+            )
+            .bind(trimmed)
+            .fetch_optional(&mut *tx)
+            .await?
+            {
+                tx.commit().await?;
+                return Ok(Json(json!({ "ok": true, "data": { "id": existing_id, "idempotentReplay": true } })));
+            }
+        }
+    }
+
     let b = sqlx::query(
         r#"
         SELECT b.season_id, b.booking_status::text, b.fulfilment_status::text, b.total_paise, b.is_historical,
@@ -396,6 +656,16 @@ pub async fn create_dispatch(
     .fetch_all(&mut *tx)
     .await?;
 
+    let total_item_qty: i32 = items.iter().map(|i| i.try_get::<i32, _>("quantity").unwrap_or(0)).sum();
+    if let Some(v_qty) = req.verified_total_qty {
+        if v_qty != total_item_qty {
+            return Err(AppError::bad_request(
+                "QUANTITY_CHECK_MISMATCH",
+                format!("Verified quantity ({v_qty}) does not match booking item total ({total_item_qty})."),
+            ));
+        }
+    }
+
     for item in items {
         let item_qty: i32 = item.try_get("quantity")?;
         let variety_id: Uuid = item.try_get("plant_variety_id")?;
@@ -455,11 +725,12 @@ pub async fn create_dispatch(
     }
 
     let dispatch_id = Uuid::new_v4();
+    let idem_val = req.idempotency_key.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     sqlx::query(
         r#"
-        INSERT INTO dispatches (id, public_reference, booking_id, nursery_location_id, delivery_method, vehicle_number, tracking_reference, dispatch_date, dispatched_by, created_at)
-        VALUES ($1, $2, $3, $4, $5::"DeliveryPreference", $6, $7, NOW(), $8, NOW())
+        INSERT INTO dispatches (id, public_reference, booking_id, nursery_location_id, delivery_method, vehicle_number, tracking_reference, idempotency_key, dispatch_date, dispatched_by, created_at)
+        VALUES ($1, $2, $3, $4, $5::"DeliveryPreference", $6, $7, $8, NOW(), $9, NOW())
         "#,
     )
     .bind(dispatch_id)
@@ -469,9 +740,35 @@ pub async fn create_dispatch(
     .bind(method)
     .bind(&req.vehicle_number)
     .bind(&req.tracking_reference)
+    .bind(idem_val)
     .bind(auth.user_id.to_string())
     .execute(&mut *tx)
     .await?;
+
+    let lot_allocs = sqlx::query(
+        "SELECT bla.lot_id, bla.quantity, il.available_qty FROM booking_lot_allocations bla JOIN inventory_lots il ON il.id = bla.lot_id WHERE bla.booking_id = $1",
+    )
+    .bind(req.booking_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for la in lot_allocs {
+        let lot_id: Uuid = la.try_get("lot_id")?;
+        let lqty: i32 = la.try_get("quantity")?;
+        let cur_avail: i32 = la.try_get("available_qty")?;
+        sqlx::query(
+            "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, booking_id, reason, actor_id, created_at) VALUES ($1, $2, 'DISPATCH', $3, $4, $4, $5, $6, $7, NOW())",
+        )
+        .bind(Uuid::new_v4())
+        .bind(lot_id)
+        .bind(-lqty)
+        .bind(cur_avail)
+        .bind(req.booking_id)
+        .bind(format!("Dispatched via {method}"))
+        .bind(auth.user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    }
 
     sqlx::query(
         r#"UPDATE bookings SET fulfilment_status = $1::"FulfilmentStatus", updated_at = NOW() WHERE id = $2"#,
@@ -523,14 +820,52 @@ pub async fn list_bookings(
         SELECT b.id, b.public_reference, b.booking_source::text, b.booking_status::text,
                b.payment_status::text, b.fulfilment_status::text, b.total_paise,
                b.required_advance_paise, b.operational_hold_reason, b.delivery_preference::text,
-               b.created_at, c.full_name, c.mobile, c.public_reference AS cust_ref, s.name AS season_name,
-               COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS qty
+               b.reservation_expires_at, b.confirmed_at, b.created_at,
+               c.id AS customer_id, c.full_name, c.mobile, c.public_reference AS cust_ref, s.name AS season_name,
+               COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS qty,
+               (SELECT string_agg(bi.variety_name_snapshot || ' x' || bi.quantity::text, ', ') FROM booking_items bi WHERE bi.booking_id = b.id) AS items_summary,
+               COALESCE((
+                   SELECT SUM(CASE
+                       WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                       WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                       ELSE 0
+                   END)
+                   FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+               ), 0)::bigint AS net_verified_paise,
+               EXISTS(
+                   SELECT 1 FROM payment_allocations pa
+                   JOIN payments p ON p.id = pa.payment_id
+                   WHERE pa.booking_id = b.id AND p.status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')
+               ) AS has_pending_proof,
+               COALESCE((SELECT SUM(bla.quantity) FROM booking_lot_allocations bla WHERE bla.booking_id = b.id), 0)::bigint AS assigned_lot_qty
         FROM bookings b
         JOIN customers c ON c.id = b.customer_id
         JOIN seasons s ON s.id = b.season_id
         WHERE b.is_archived = false
           AND ($1 = '' OR b.public_reference ILIKE $2 OR c.full_name ILIKE $2 OR c.mobile ILIKE $2 OR c.public_reference ILIKE $2)
-          AND ($3 = '' OR $3 = 'ALL' OR b.booking_status::text = $3)
+          AND (
+              $3 = '' OR $3 = 'ALL'
+              OR ($3 = 'UNPAID' AND b.payment_status IN ('UNPAID', 'ADVANCE_PARTIALLY_PAID'))
+              OR ($3 = 'PROOF_PENDING' AND (b.booking_status = 'ADVANCE_UNDER_REVIEW' OR EXISTS(
+                  SELECT 1 FROM payment_allocations pa JOIN payments p ON p.id = pa.payment_id
+                  WHERE pa.booking_id = b.id AND p.status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')
+              )))
+              OR ($3 = 'CONFIRMED' AND b.booking_status = 'CONFIRMED')
+              OR ($3 = 'BLOCKED' AND (
+                  b.operational_hold_reason IS NOT NULL
+                  OR b.booking_status != 'CONFIRMED'
+                  OR b.fulfilment_status != 'READY'
+                  OR b.total_paise > COALESCE((
+                      SELECT SUM(CASE
+                          WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                          WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                          ELSE 0
+                      END) FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+                  ), 0)
+              ))
+              OR ($3 = 'HOLD_EXPIRING' AND b.booking_status IN ('AWAITING_ADVANCE', 'ADVANCE_UNDER_REVIEW') AND b.reservation_expires_at <= NOW() + INTERVAL '6 hours')
+              OR b.booking_status::text = $3
+          )
         ORDER BY b.created_at DESC
         LIMIT 100
         "#,
@@ -544,6 +879,9 @@ pub async fn list_bookings(
     let items: Vec<Value> = rows
         .into_iter()
         .map(|r| {
+            let total_paise = r.try_get::<i64, _>("total_paise").unwrap_or(0);
+            let net_verified = r.try_get::<i64, _>("net_verified_paise").unwrap_or(0).max(0);
+            let outstanding = total_paise.saturating_sub(net_verified).max(0);
             json!({
                 "id": r.try_get::<Uuid, _>("id").ok(),
                 "publicReference": r.try_get::<String, _>("public_reference").ok(),
@@ -553,10 +891,18 @@ pub async fn list_bookings(
                 "fulfilmentStatus": r.try_get::<String, _>("fulfilment_status").ok(),
                 "deliveryPreference": r.try_get::<String, _>("delivery_preference").ok(),
                 "operationalHoldReason": r.try_get::<Option<String>, _>("operational_hold_reason").ok().flatten(),
-                "totalPaise": r.try_get::<i64, _>("total_paise").unwrap_or(0).to_string(),
+                "reservationExpiresAt": r.try_get::<chrono::DateTime<chrono::Utc>, _>("reservation_expires_at").ok(),
+                "confirmedAt": r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("confirmed_at").ok().flatten(),
+                "totalPaise": total_paise.to_string(),
                 "requiredAdvancePaise": r.try_get::<i64, _>("required_advance_paise").unwrap_or(0).to_string(),
+                "netVerifiedPaise": net_verified.to_string(),
+                "outstandingPaise": outstanding.to_string(),
+                "hasPendingProof": r.try_get::<bool, _>("has_pending_proof").unwrap_or(false),
+                "assignedLotQty": r.try_get::<i64, _>("assigned_lot_qty").unwrap_or(0),
+                "itemsSummary": r.try_get::<Option<String>, _>("items_summary").ok().flatten(),
                 "createdAt": r.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
                 "customer": {
+                    "id": r.try_get::<Uuid, _>("customer_id").ok(),
                     "fullName": r.try_get::<String, _>("full_name").ok(),
                     "mobile": r.try_get::<String, _>("mobile").ok(),
                     "publicReference": r.try_get::<String, _>("cust_ref").ok(),
@@ -570,6 +916,205 @@ pub async fn list_bookings(
     Ok(Json(json!({ "ok": true, "data": { "items": items, "total": items.len(), "page": 1, "pageSize": 100 } })))
 }
 
+pub async fn get_admin_booking_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(booking_id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("booking:view")?;
+
+    let b = sqlx::query(
+        r#"
+        SELECT b.id, b.public_reference, b.booking_source::text, b.booking_status::text,
+               b.payment_status::text, b.fulfilment_status::text, b.total_paise,
+               b.required_advance_paise, b.operational_hold_reason, b.delivery_preference::text,
+               b.reservation_expires_at, b.confirmed_at, b.remarks, b.created_at,
+               c.id AS customer_id, c.full_name, c.mobile, c.email, c.public_reference AS cust_ref,
+               s.id AS season_id, s.name AS season_name, s.dispatch_status::text AS season_dispatch_status
+        FROM bookings b
+        JOIN customers c ON c.id = b.customer_id
+        JOIN seasons s ON s.id = b.season_id
+        WHERE b.id = $1
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
+
+    let total_paise: i64 = b.try_get("total_paise")?;
+    let req_adv: i64 = b.try_get("required_advance_paise")?;
+
+    let ledger_rows = sqlx::query(
+        r#"
+        SELECT id, payment_id, entry_type::text, amount_paise, source_reference, recorded_by, recorded_at
+        FROM financial_ledger_entries
+        WHERE booking_id = $1
+        ORDER BY recorded_at DESC
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let (mut r_sum, mut ref_sum, mut rev_sum) = (0_i64, 0_i64, 0_i64);
+    let ledger: Vec<Value> = ledger_rows
+        .into_iter()
+        .map(|l| {
+            let et: String = l.try_get("entry_type").unwrap_or_default();
+            let amt: i64 = l.try_get("amount_paise").unwrap_or(0);
+            match et.as_str() {
+                "VERIFIED_RECEIPT" => r_sum += amt,
+                "REFUND_COMPLETED" => ref_sum += amt,
+                "PAYMENT_REVERSAL" => rev_sum += amt,
+                _ => {}
+            }
+            json!({
+                "id": l.try_get::<Uuid, _>("id").ok(),
+                "paymentId": l.try_get::<Option<Uuid>, _>("payment_id").ok().flatten(),
+                "entryType": et,
+                "amountPaise": amt.to_string(),
+                "sourceReference": l.try_get::<Option<String>, _>("source_reference").ok().flatten(),
+                "recordedBy": l.try_get::<String, _>("recorded_by").ok(),
+                "recordedAt": l.try_get::<chrono::DateTime<Utc>, _>("recorded_at").ok(),
+            })
+        })
+        .collect();
+
+    let net_verified = calculate_net_verified_paise(r_sum, ref_sum, rev_sum);
+    let outstanding = calculate_outstanding_paise(total_paise, net_verified);
+
+    let pay_rows = sqlx::query(
+        r#"
+        SELECT p.id, p.public_reference, p.payment_method::text, p.claimed_amount_paise,
+               p.verified_amount_paise, p.transaction_reference, p.payment_date, p.status::text,
+               p.verification_notes, p.clarification_reason, p.created_at, p.verified_at,
+               pa.allocated_paise
+        FROM payment_allocations pa
+        JOIN payments p ON p.id = pa.payment_id
+        WHERE pa.booking_id = $1
+        ORDER BY p.created_at DESC
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let payments: Vec<Value> = pay_rows
+        .into_iter()
+        .map(|pr| {
+            let st: String = pr.try_get("status").unwrap_or_default();
+            let v_amt: Option<i64> = pr.try_get("verified_amount_paise").ok().flatten();
+            let a_amt: i64 = pr.try_get("allocated_paise").unwrap_or(0);
+            let credited = if st == "VERIFIED" { v_amt.unwrap_or(a_amt).min(a_amt) } else { 0 };
+            json!({
+                "id": pr.try_get::<Uuid, _>("id").ok(),
+                "publicReference": pr.try_get::<String, _>("public_reference").ok(),
+                "paymentMethod": pr.try_get::<String, _>("payment_method").ok(),
+                "claimedAmountPaise": pr.try_get::<i64, _>("claimed_amount_paise").unwrap_or(0).to_string(),
+                "verifiedAmountPaise": v_amt.map(|v| v.to_string()),
+                "currentlyCreditedPaise": credited.to_string(),
+                "transactionReference": pr.try_get::<String, _>("transaction_reference").ok(),
+                "paymentDate": pr.try_get::<chrono::DateTime<Utc>, _>("payment_date").ok(),
+                "status": st,
+                "verificationNotes": pr.try_get::<Option<String>, _>("verification_notes").ok().flatten(),
+                "clarificationReason": pr.try_get::<Option<String>, _>("clarification_reason").ok().flatten(),
+                "createdAt": pr.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
+                "verifiedAt": pr.try_get::<Option<chrono::DateTime<Utc>>, _>("verified_at").ok().flatten(),
+            })
+        })
+        .collect();
+
+    let item_rows = sqlx::query(
+        "SELECT id, plant_variety_id, variety_name_snapshot, quantity, unit_price_paise, line_total_paise FROM booking_items WHERE booking_id = $1",
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let items: Vec<Value> = item_rows
+        .into_iter()
+        .map(|i| {
+            json!({
+                "id": i.try_get::<Uuid, _>("id").ok(),
+                "plantVarietyId": i.try_get::<Uuid, _>("plant_variety_id").ok(),
+                "varietyNameSnapshot": i.try_get::<String, _>("variety_name_snapshot").ok(),
+                "quantity": i.try_get::<i32, _>("quantity").ok(),
+                "unitPricePaise": i.try_get::<i64, _>("unit_price_paise").unwrap_or(0).to_string(),
+                "lineTotalPaise": i.try_get::<i64, _>("line_total_paise").unwrap_or(0).to_string(),
+            })
+        })
+        .collect();
+
+    let lot_rows = sqlx::query(
+        r#"
+        SELECT bla.id, bla.lot_id, bla.quantity, bla.assigned_at, il.lot_code, il.qc_status, il.readiness_type, nl.name AS location_name
+        FROM booking_lot_allocations bla
+        JOIN inventory_lots il ON il.id = bla.lot_id
+        JOIN nursery_locations nl ON nl.id = il.nursery_location_id
+        WHERE bla.booking_id = $1
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let assigned_lots: Vec<Value> = lot_rows
+        .into_iter()
+        .map(|l| {
+            json!({
+                "id": l.try_get::<Uuid, _>("id").ok(),
+                "lotId": l.try_get::<Uuid, _>("lot_id").ok(),
+                "lotCode": l.try_get::<String, _>("lot_code").ok(),
+                "quantity": l.try_get::<i32, _>("quantity").ok(),
+                "qcStatus": l.try_get::<String, _>("qc_status").ok(),
+                "readinessType": l.try_get::<String, _>("readiness_type").ok(),
+                "locationName": l.try_get::<String, _>("location_name").ok(),
+                "assignedAt": l.try_get::<chrono::DateTime<Utc>, _>("assigned_at").ok(),
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "id": booking_id,
+            "publicReference": b.try_get::<String, _>("public_reference")?,
+            "bookingSource": b.try_get::<String, _>("booking_source")?,
+            "bookingStatus": b.try_get::<String, _>("booking_status")?,
+            "paymentStatus": b.try_get::<String, _>("payment_status")?,
+            "fulfilmentStatus": b.try_get::<String, _>("fulfilment_status")?,
+            "deliveryPreference": b.try_get::<String, _>("delivery_preference")?,
+            "operationalHoldReason": b.try_get::<Option<String>, _>("operational_hold_reason")?,
+            "reservationExpiresAt": b.try_get::<chrono::DateTime<Utc>, _>("reservation_expires_at")?,
+            "confirmedAt": b.try_get::<Option<chrono::DateTime<Utc>>, _>("confirmed_at")?,
+            "remarks": b.try_get::<Option<String>, _>("remarks")?,
+            "createdAt": b.try_get::<chrono::DateTime<Utc>, _>("created_at")?,
+            "totalPaise": total_paise.to_string(),
+            "requiredAdvancePaise": req_adv.to_string(),
+            "netVerifiedPaise": net_verified.to_string(),
+            "outstandingPaise": outstanding.to_string(),
+            "customer": {
+                "id": b.try_get::<Uuid, _>("customer_id")?,
+                "fullName": b.try_get::<String, _>("full_name")?,
+                "mobile": b.try_get::<String, _>("mobile")?,
+                "email": b.try_get::<Option<String>, _>("email")?,
+                "publicReference": b.try_get::<String, _>("cust_ref")?,
+            },
+            "season": {
+                "id": b.try_get::<Uuid, _>("season_id")?,
+                "name": b.try_get::<String, _>("season_name")?,
+                "dispatchStatus": b.try_get::<String, _>("season_dispatch_status")?,
+            },
+            "items": items,
+            "payments": payments,
+            "ledgerEntries": ledger,
+            "assignedLots": assigned_lots
+        }
+    })))
+}
+
 pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("payment:view")?;
@@ -578,11 +1123,29 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
         r#"
         SELECT p.id, p.public_reference, p.payment_method::text, p.claimed_amount_paise,
                p.verified_amount_paise, p.transaction_reference, p.payment_date, p.status::text,
-               p.is_duplicate_flagged, p.verification_notes, p.created_at, p.verified_at,
-               c.full_name, c.mobile, c.email
+               p.is_duplicate_flagged, p.verification_notes, p.receiving_account_id,
+               p.receiving_account_label, p.clarification_reason, p.created_at, p.verified_at,
+               c.full_name, c.mobile, c.email,
+               COALESCE((
+                   SELECT SUM(CASE
+                       WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                       WHEN fle.entry_type = 'PAYMENT_REVERSAL' THEN -fle.amount_paise
+                       ELSE 0
+                   END)
+                   FROM financial_ledger_entries fle WHERE fle.payment_id = p.id
+               ), 0)::bigint AS currently_credited_paise,
+               (
+                   SELECT MIN(b.reservation_expires_at)
+                   FROM payment_allocations pa
+                   JOIN bookings b ON b.id = pa.booking_id
+                   WHERE pa.payment_id = p.id
+               ) AS earliest_hold_expires_at
         FROM payments p
         JOIN customers c ON c.id = p.customer_id
-        ORDER BY p.created_at DESC
+        ORDER BY
+            CASE WHEN p.status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION') THEN 0 ELSE 1 END ASC,
+            earliest_hold_expires_at ASC NULLS LAST,
+            p.created_at ASC
         LIMIT 100
         "#,
     )
@@ -592,6 +1155,13 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
     let mut list: Vec<Value> = Vec::with_capacity(rows.len());
     for r in rows {
         let pid: Uuid = r.try_get("id")?;
+        let p_status: String = r.try_get("status").unwrap_or_default();
+        let raw_credited: i64 = r.try_get::<i64, _>("currently_credited_paise").unwrap_or(0).max(0);
+        let currently_credited = if p_status == "REVERSED" || p_status == "REJECTED" {
+            0
+        } else {
+            raw_credited
+        };
 
         let proof_rows = sqlx::query(
             "SELECT id, original_filename, content_type, file_size, sha256_hash, scan_status, created_at FROM payment_proofs WHERE payment_id = $1 ORDER BY created_at DESC",
@@ -617,7 +1187,17 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
 
         let alloc_rows = sqlx::query(
             r#"
-            SELECT b.id AS booking_id, b.public_reference, b.total_paise, b.required_advance_paise, b.booking_status::text
+            SELECT pa.allocated_paise, b.id AS booking_id, b.public_reference, b.total_paise,
+                   b.required_advance_paise, b.booking_status::text, b.payment_status::text,
+                   b.fulfilment_status::text, b.operational_hold_reason, b.reservation_expires_at,
+                   COALESCE((
+                       SELECT SUM(CASE
+                           WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                           WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                           ELSE 0
+                       END)
+                       FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+                   ), 0)::bigint AS net_verified_paise
             FROM payment_allocations pa
             JOIN bookings b ON b.id = pa.booking_id
             WHERE pa.payment_id = $1
@@ -627,20 +1207,51 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
         .fetch_all(&state.pool)
         .await?;
 
-        let allocations: Vec<Value> = alloc_rows
-            .into_iter()
-            .map(|al| {
-                json!({
-                    "booking": {
-                        "id": al.try_get::<Uuid, _>("booking_id").ok(),
-                        "publicReference": al.try_get::<String, _>("public_reference").ok(),
-                        "totalPaise": al.try_get::<i64, _>("total_paise").unwrap_or(0).to_string(),
-                        "requiredAdvancePaise": al.try_get::<i64, _>("required_advance_paise").unwrap_or(0).to_string(),
-                        "bookingStatus": al.try_get::<String, _>("booking_status").ok(),
-                    }
+        let mut allocations: Vec<Value> = Vec::with_capacity(alloc_rows.len());
+        for al in alloc_rows {
+            let bid: Uuid = al.try_get("booking_id")?;
+            let total_paise: i64 = al.try_get("total_paise").unwrap_or(0);
+            let net_verified: i64 = al.try_get::<i64, _>("net_verified_paise").unwrap_or(0).max(0);
+            let outstanding: i64 = total_paise.saturating_sub(net_verified).max(0);
+
+            let ledger_rows = sqlx::query(
+                "SELECT id, entry_type::text, amount_paise, source_reference, recorded_at FROM financial_ledger_entries WHERE booking_id = $1 ORDER BY recorded_at DESC LIMIT 12",
+            )
+            .bind(bid)
+            .fetch_all(&state.pool)
+            .await?;
+
+            let ledger_entries: Vec<Value> = ledger_rows
+                .into_iter()
+                .map(|le| {
+                    json!({
+                        "id": le.try_get::<Uuid, _>("id").ok(),
+                        "entryType": le.try_get::<String, _>("entry_type").ok(),
+                        "amountPaise": le.try_get::<i64, _>("amount_paise").unwrap_or(0).to_string(),
+                        "sourceReference": le.try_get::<Option<String>, _>("source_reference").ok().flatten(),
+                        "recordedAt": le.try_get::<chrono::DateTime<Utc>, _>("recorded_at").ok(),
+                    })
                 })
-            })
-            .collect();
+                .collect();
+
+            allocations.push(json!({
+                "allocatedPaise": al.try_get::<i64, _>("allocated_paise").unwrap_or(0).to_string(),
+                "booking": {
+                    "id": bid,
+                    "publicReference": al.try_get::<String, _>("public_reference").ok(),
+                    "totalPaise": total_paise.to_string(),
+                    "requiredAdvancePaise": al.try_get::<i64, _>("required_advance_paise").unwrap_or(0).to_string(),
+                    "netVerifiedPaise": net_verified.to_string(),
+                    "outstandingPaise": outstanding.to_string(),
+                    "bookingStatus": al.try_get::<String, _>("booking_status").ok(),
+                    "paymentStatus": al.try_get::<String, _>("payment_status").ok(),
+                    "fulfilmentStatus": al.try_get::<String, _>("fulfilment_status").ok(),
+                    "operationalHoldReason": al.try_get::<Option<String>, _>("operational_hold_reason").ok().flatten(),
+                    "reservationExpiresAt": al.try_get::<chrono::DateTime<Utc>, _>("reservation_expires_at").ok(),
+                    "ledgerEntries": ledger_entries
+                }
+            }));
+        }
 
         list.push(json!({
             "id": pid,
@@ -648,13 +1259,18 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
             "paymentMethod": r.try_get::<String, _>("payment_method").ok(),
             "claimedAmountPaise": r.try_get::<i64, _>("claimed_amount_paise").unwrap_or(0).to_string(),
             "verifiedAmountPaise": r.try_get::<Option<i64>, _>("verified_amount_paise").ok().flatten().map(|v| v.to_string()),
+            "currentlyCreditedPaise": currently_credited.to_string(),
             "transactionReference": r.try_get::<String, _>("transaction_reference").ok(),
             "paymentDate": r.try_get::<chrono::DateTime<chrono::Utc>, _>("payment_date").ok(),
             "createdAt": r.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
             "verifiedAt": r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("verified_at").ok().flatten(),
             "verificationNotes": r.try_get::<Option<String>, _>("verification_notes").ok().flatten(),
-            "status": r.try_get::<String, _>("status").ok(),
+            "receivingAccountId": r.try_get::<Option<Uuid>, _>("receiving_account_id").ok().flatten(),
+            "receivingAccountLabel": r.try_get::<Option<String>, _>("receiving_account_label").ok().flatten(),
+            "clarificationReason": r.try_get::<Option<String>, _>("clarification_reason").ok().flatten(),
+            "status": p_status,
             "isDuplicateFlagged": r.try_get::<bool, _>("is_duplicate_flagged").unwrap_or(false),
+            "earliestHoldExpiresAt": r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("earliest_hold_expires_at").ok().flatten(),
             "customer": {
                 "fullName": r.try_get::<String, _>("full_name").ok(),
                 "mobile": r.try_get::<String, _>("mobile").ok(),
@@ -782,7 +1398,8 @@ pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap) -
 
     let rows = sqlx::query(
         r#"
-        SELECT ib.id, ib.projected_qty, ib.physical_qty, ib.quality_approved_qty,
+        SELECT ib.id, ib.season_id, ib.plant_variety_id, ib.nursery_location_id,
+               ib.projected_qty, ib.physical_qty, ib.quality_approved_qty,
                ib.damaged_qty, ib.rejected_qty, ib.mortality_qty,
                ib.safety_buffer_qty, ib.bookable_future_qty,
                ib.reserved_qty, ib.allocated_qty, ib.dispatched_qty,
@@ -800,25 +1417,36 @@ pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap) -
     let list: Vec<Value> = rows
         .into_iter()
         .map(|r| {
+            let qa = r.try_get::<i32, _>("quality_approved_qty").unwrap_or(0);
+            let sb = r.try_get::<i32, _>("safety_buffer_qty").unwrap_or(0);
+            let res = r.try_get::<i32, _>("reserved_qty").unwrap_or(0);
+            let alloc = r.try_get::<i32, _>("allocated_qty").unwrap_or(0);
+            let future = r.try_get::<i32, _>("bookable_future_qty").unwrap_or(0);
+            let ready_sellable = (qa - sb - res - alloc).max(0);
             json!({
                 "id": r.try_get::<Uuid, _>("id").ok(),
+                "seasonId": r.try_get::<Uuid, _>("season_id").ok(),
+                "plantVarietyId": r.try_get::<Uuid, _>("plant_variety_id").ok(),
+                "nurseryLocationId": r.try_get::<Uuid, _>("nursery_location_id").ok(),
                 "projectedQty": r.try_get::<i32, _>("projected_qty").unwrap_or(0),
                 "physicalQty": r.try_get::<i32, _>("physical_qty").unwrap_or(0),
-                "qualityApprovedQty": r.try_get::<i32, _>("quality_approved_qty").unwrap_or(0),
+                "qualityApprovedQty": qa,
                 "damagedQty": r.try_get::<i32, _>("damaged_qty").unwrap_or(0),
                 "rejectedQty": r.try_get::<i32, _>("rejected_qty").unwrap_or(0),
                 "mortalityQty": r.try_get::<i32, _>("mortality_qty").unwrap_or(0),
-                "safetyBufferQty": r.try_get::<i32, _>("safety_buffer_qty").unwrap_or(0),
-                "bookableFutureQty": r.try_get::<i32, _>("bookable_future_qty").unwrap_or(0),
-                "reservedQty": r.try_get::<i32, _>("reserved_qty").unwrap_or(0),
-                "allocatedQty": r.try_get::<i32, _>("allocated_qty").unwrap_or(0),
+                "safetyBufferQty": sb,
+                "bookableFutureQty": future,
+                "readySellableQty": ready_sellable,
+                "reservedQty": res,
+                "allocatedQty": alloc,
                 "dispatchedQty": r.try_get::<i32, _>("dispatched_qty").unwrap_or(0),
                 "plantVariety": {
+                    "id": r.try_get::<Uuid, _>("plant_variety_id").ok(),
                     "name": r.try_get::<String, _>("variety_name").ok(),
                     "varietyCode": r.try_get::<String, _>("variety_code").ok(),
                 },
-                "season": { "name": r.try_get::<String, _>("season_name").ok() },
-                "nurseryLocation": { "name": r.try_get::<String, _>("nursery_name").ok() },
+                "season": { "id": r.try_get::<Uuid, _>("season_id").ok(), "name": r.try_get::<String, _>("season_name").ok() },
+                "nurseryLocation": { "id": r.try_get::<Uuid, _>("nursery_location_id").ok(), "name": r.try_get::<String, _>("nursery_name").ok() },
             })
         })
         .collect();
@@ -866,8 +1494,24 @@ pub async fn list_refunds(State(state): State<AppState>, headers: HeaderMap) -> 
 
     let rows = sqlx::query(
         r#"
-        SELECT rr.id, rr.public_reference, rr.status::text, rr.requested_amount_paise, rr.reason,
-               b.public_reference AS booking_ref, c.full_name AS customer_name
+        SELECT rr.id, rr.public_reference, rr.booking_id, rr.status::text, rr.requested_amount_paise,
+               rr.approved_amount_paise, rr.reason, rr.decision_reason, rr.payout_reference, rr.payout_reason,
+               rr.decided_at, rr.paid_out_at, rr.created_at,
+               b.public_reference AS booking_ref, b.total_paise, b.booking_status::text,
+               c.full_name AS customer_name, c.mobile AS customer_mobile,
+               COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS stock_to_release,
+               COALESCE((
+                   SELECT SUM(CASE
+                       WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                       WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                       ELSE 0
+                   END) FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+               ), 0)::bigint AS net_verified_paise,
+               COALESCE((
+                   SELECT SUM(p.claimed_amount_paise)
+                   FROM payment_allocations pa JOIN payments p ON p.id = pa.payment_id
+                   WHERE pa.booking_id = b.id AND p.status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')
+               ), 0)::bigint AS pending_credits_paise
         FROM refund_requests rr
         JOIN bookings b ON b.id = rr.booking_id
         JOIN customers c ON c.id = b.customer_id
@@ -884,12 +1528,29 @@ pub async fn list_refunds(State(state): State<AppState>, headers: HeaderMap) -> 
             json!({
                 "id": r.try_get::<Uuid, _>("id").ok(),
                 "publicReference": r.try_get::<String, _>("public_reference").ok(),
+                "bookingId": r.try_get::<Uuid, _>("booking_id").ok(),
                 "status": r.try_get::<String, _>("status").ok(),
                 "requestedAmountPaise": r.try_get::<i64, _>("requested_amount_paise").unwrap_or(0).to_string(),
+                "approvedAmountPaise": r.try_get::<Option<i64>, _>("approved_amount_paise").ok().flatten().map(|v| v.to_string()),
                 "reason": r.try_get::<String, _>("reason").ok(),
+                "decisionReason": r.try_get::<Option<String>, _>("decision_reason").ok().flatten(),
+                "payoutReference": r.try_get::<Option<String>, _>("payout_reference").ok().flatten(),
+                "payoutReason": r.try_get::<Option<String>, _>("payout_reason").ok().flatten(),
+                "decidedAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("decided_at").ok().flatten(),
+                "paidOutAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("paid_out_at").ok().flatten(),
+                "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
+                "netVerifiedPaise": r.try_get::<i64, _>("net_verified_paise").unwrap_or(0).max(0).to_string(),
+                "pendingCreditsPaise": r.try_get::<i64, _>("pending_credits_paise").unwrap_or(0).max(0).to_string(),
+                "stockToRelease": r.try_get::<i64, _>("stock_to_release").unwrap_or(0),
                 "booking": {
+                    "id": r.try_get::<Uuid, _>("booking_id").ok(),
                     "publicReference": r.try_get::<String, _>("booking_ref").ok(),
-                    "customer": { "fullName": r.try_get::<String, _>("customer_name").ok() }
+                    "totalPaise": r.try_get::<i64, _>("total_paise").unwrap_or(0).to_string(),
+                    "bookingStatus": r.try_get::<String, _>("booking_status").ok(),
+                    "customer": {
+                        "fullName": r.try_get::<String, _>("customer_name").ok(),
+                        "mobile": r.try_get::<String, _>("customer_mobile").ok()
+                    }
                 }
             })
         })
@@ -974,6 +1635,272 @@ pub async fn reject_payment(
     Ok(Json(json!({ "ok": true, "data": { "status": "REJECTED" } })))
 }
 
+pub async fn request_clarification(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(payment_id): Path<Uuid>,
+    Json(req): Json<ReasonReq>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("payment:verify")?;
+    let reason = req.reason.trim();
+    if reason.is_empty() {
+        return Err(AppError::bad_request("REASON_REQUIRED", "Clarification reason is required."));
+    }
+
+    let mut tx = state.pool.begin().await?;
+    let status: String = sqlx::query_scalar("SELECT status::text FROM payments WHERE id = $1 FOR UPDATE")
+        .bind(payment_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::not_found("PAYMENT_NOT_FOUND", "Payment not found."))?;
+    assert_individual_payment_transition(&status, "NEEDS_CLARIFICATION")?;
+
+    sqlx::query(
+        "UPDATE payments SET status = 'NEEDS_CLARIFICATION', clarification_reason = $1, verification_notes = $1, verified_by = $2, updated_at = NOW() WHERE id = $3",
+    )
+    .bind(reason)
+    .bind(auth.user_id.to_string())
+    .bind(payment_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, new_values, created_at) VALUES ($1, $2, $3, 'PAYMENT_CLARIFICATION_REQUESTED', 'PAYMENT', $4, $5, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(auth.user_id.to_string())
+    .bind(auth.roles.join(","))
+    .bind(payment_id.to_string())
+    .bind(json!({ "reason": reason }))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "data": { "status": "NEEDS_CLARIFICATION" } })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordBookingPaymentReq {
+    pub payment_method: String,
+    pub amount_paise: Value,
+    pub transaction_reference: String,
+    pub payment_date: String,
+    pub receiving_account_id: Option<Uuid>,
+    pub receiving_account_label: Option<String>,
+    pub notes: Option<String>,
+}
+
+pub async fn record_booking_payment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(booking_id): Path<Uuid>,
+    Json(req): Json<RecordBookingPaymentReq>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("payment:verify")?;
+
+    let amount_paise: i64 = match &req.amount_paise {
+        Value::Number(n) => n.as_i64().unwrap_or(0),
+        Value::String(s) => s.parse::<i64>().unwrap_or(0),
+        _ => 0,
+    };
+    if amount_paise <= 0 {
+        return Err(AppError::bad_request("INVALID_AMOUNT", "Received amount must be positive."));
+    }
+    let tx_ref = req.transaction_reference.trim();
+    let norm_ref = crate::crypto::normalize_transaction_reference(tx_ref);
+    if norm_ref.len() < 4 {
+        return Err(AppError::bad_request("INVALID_REFERENCE", "Valid UTR / bank / receipt reference is required."));
+    }
+
+    let pay_date = chrono::NaiveDate::parse_from_str(&req.payment_date[..10.min(req.payment_date.len())], "%Y-%m-%d")
+        .map(|d| d.and_hms_opt(0, 0, 0).unwrap().and_utc())
+        .unwrap_or_else(|_| Utc::now());
+
+    let method = match req.payment_method.as_str() {
+        "BANK_TRANSFER" => "BANK_TRANSFER",
+        "NEFT_RTGS_IMPS" => "NEFT_RTGS_IMPS",
+        "CASH_AT_NURSERY" => "CASH_AT_NURSERY",
+        _ => "UPI",
+    };
+
+    let mut tx = state.pool.begin().await?;
+    let dup_verified: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM payments WHERE normalized_transaction_reference = $1 AND status = 'VERIFIED' LIMIT 1",
+    )
+    .bind(&norm_ref)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if dup_verified.is_some() {
+        return Err(AppError::conflict(
+            "DUPLICATE_VERIFIED_UTR",
+            "This transaction reference has already been verified on another payment.",
+        ));
+    }
+
+    let b_row = sqlx::query(
+        "SELECT customer_id, season_id, booking_status::text, total_paise, required_advance_paise FROM bookings WHERE id = $1 FOR UPDATE",
+    )
+    .bind(booking_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
+
+    let customer_id: Uuid = b_row.try_get("customer_id")?;
+    let season_id: Uuid = b_row.try_get("season_id")?;
+    let mut b_status: String = b_row.try_get("booking_status")?;
+    let total_paise: i64 = b_row.try_get("total_paise")?;
+    let req_adv: i64 = b_row.try_get("required_advance_paise")?;
+
+    if b_status == "CANCELLED" {
+        return Err(AppError::conflict("BOOKING_CANCELLED", "Cannot record payment on a cancelled booking."));
+    }
+    if b_status == "EXPIRED" {
+        let items = sqlx::query("SELECT plant_variety_id, quantity, variety_name_snapshot FROM booking_items WHERE booking_id = $1")
+            .bind(booking_id)
+            .fetch_all(&mut *tx)
+            .await?;
+        for it in items {
+            let vid: Uuid = it.try_get("plant_variety_id")?;
+            let qty: i32 = it.try_get("quantity")?;
+            let vname: String = it.try_get("variety_name_snapshot")?;
+            let avail: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(GREATEST(0, quality_approved_qty + bookable_future_qty - safety_buffer_qty - reserved_qty - allocated_qty)), 0)::bigint FROM inventory_balances WHERE season_id = $1 AND plant_variety_id = $2",
+            )
+            .bind(season_id)
+            .bind(vid)
+            .fetch_one(&mut *tx)
+            .await?;
+            if avail < i64::from(qty) {
+                return Err(AppError::conflict(
+                    "EXPIRED_HOLD_NO_STOCK",
+                    format!("Hold expired and {vname} no longer has {qty} plants available ({avail} left)."),
+                ));
+            }
+        }
+        assert_booking_transition("EXPIRED", "AWAITING_ADVANCE")?;
+        b_status = "AWAITING_ADVANCE".to_string();
+    }
+
+    let pay_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO payments (
+            id, public_reference, customer_id, payment_method, claimed_amount_paise, verified_amount_paise,
+            currency, transaction_reference, normalized_transaction_reference, payment_date,
+            status, submitted_by, verified_by, verified_at, verification_notes,
+            receiving_account_id, receiving_account_label, created_at, updated_at
+        )
+        VALUES ($1, $2, $3, $4::"PaymentMethod", $5, $5, 'INR', $6, $7, $8, 'VERIFIED', $9, $9, NOW(), $10, $11, $12, NOW(), NOW())
+        "#,
+    )
+    .bind(pay_id)
+    .bind(generate_public_ref("KGN-PAY"))
+    .bind(customer_id)
+    .bind(method)
+    .bind(amount_paise)
+    .bind(tx_ref)
+    .bind(&norm_ref)
+    .bind(pay_date)
+    .bind(auth.user_id.to_string())
+    .bind(&req.notes)
+    .bind(req.receiving_account_id)
+    .bind(&req.receiving_account_label)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO payment_allocations (id, payment_id, booking_id, allocated_paise, created_at) VALUES ($1, $2, $3, $4, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(pay_id)
+    .bind(booking_id)
+    .bind(amount_paise)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO financial_ledger_entries (id, booking_id, payment_id, entry_type, amount_paise, currency, source_reference, recorded_by, recorded_at)
+        VALUES ($1, $2, $3, 'VERIFIED_RECEIPT', $4, 'INR', $5, $6, NOW())
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(booking_id)
+    .bind(pay_id)
+    .bind(amount_paise)
+    .bind(tx_ref)
+    .bind(auth.user_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    let ledger = sqlx::query("SELECT entry_type::text, amount_paise FROM financial_ledger_entries WHERE booking_id = $1")
+        .bind(booking_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let (mut r_sum, mut ref_sum, mut rev_sum) = (0_i64, 0_i64, 0_i64);
+    for l in ledger {
+        let et: String = l.try_get("entry_type")?;
+        let amt: i64 = l.try_get("amount_paise")?;
+        match et.as_str() {
+            "VERIFIED_RECEIPT" => r_sum += amt,
+            "REFUND_COMPLETED" => ref_sum += amt,
+            "PAYMENT_REVERSAL" => rev_sum += amt,
+            _ => {}
+        }
+    }
+    let net = calculate_net_verified_paise(r_sum, ref_sum, rev_sum);
+    let new_pay_status = derive_payment_status(total_paise, req_adv, net).as_str();
+
+    let mut next_b_status = b_status.clone();
+    if net > 0 && req_adv > 0 && net >= req_adv && (b_status == "AWAITING_ADVANCE" || b_status == "ADVANCE_UNDER_REVIEW") {
+        assert_booking_transition(&b_status, "CONFIRMED")?;
+        next_b_status = "CONFIRMED".to_string();
+        sqlx::query("UPDATE bookings SET confirmed_at = COALESCE(confirmed_at, NOW()) WHERE id = $1")
+            .bind(booking_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    sqlx::query(
+        r#"
+        UPDATE bookings
+        SET booking_status = $1::"BookingStatus",
+            payment_status = $2::"PaymentStatus",
+            operational_hold_reason = CASE
+                WHEN operational_hold_reason IN ('PAYMENT_REVERSED_REVIEW_REQUIRED', 'PAYMENT_REVERSED_AFTER_HANDOVER') AND $4 >= $5 THEN NULL
+                ELSE operational_hold_reason
+            END,
+            version = version + 1,
+            updated_at = NOW()
+        WHERE id = $3
+        "#,
+    )
+    .bind(&next_b_status)
+    .bind(new_pay_status)
+    .bind(booking_id)
+    .bind(net)
+    .bind(req_adv)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, new_values, created_at) VALUES ($1, $2, $3, 'DIRECT_PAYMENT_RECORDED', 'BOOKING', $4, $5, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(auth.user_id.to_string())
+    .bind(auth.roles.join(","))
+    .bind(booking_id.to_string())
+    .bind(json!({ "paymentId": pay_id, "amountPaise": amount_paise, "newBookingStatus": next_b_status, "newPaymentStatus": new_pay_status }))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "data": { "id": pay_id, "netVerifiedPaise": net.to_string(), "bookingStatus": next_b_status, "paymentStatus": new_pay_status } })))
+}
+
 pub async fn reverse_payment(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1031,12 +1958,13 @@ pub async fn reverse_payment(
         .await?;
 
         let b_row = sqlx::query(
-            "SELECT booking_status::text, total_paise, required_advance_paise FROM bookings WHERE id = $1 FOR UPDATE",
+            "SELECT booking_status::text, fulfilment_status::text, total_paise, required_advance_paise FROM bookings WHERE id = $1 FOR UPDATE",
         )
         .bind(booking_id)
         .fetch_one(&mut *tx)
         .await?;
         let b_status: String = b_row.try_get("booking_status")?;
+        let f_status: String = b_row.try_get("fulfilment_status")?;
         let total_paise: i64 = b_row.try_get("total_paise")?;
         let req_adv: i64 = b_row.try_get("required_advance_paise")?;
 
@@ -1057,8 +1985,35 @@ pub async fn reverse_payment(
         }
         let net = calculate_net_verified_paise(r_sum, ref_sum, rev_sum);
         let new_pay_status = derive_payment_status(total_paise, req_adv, net).as_str();
+        let already_handed_over = matches!(f_status.as_str(), "DISPATCHED" | "COLLECTED" | "DELIVERED" | "COMPLETED");
 
-        if b_status == "CONFIRMED" && net < req_adv {
+        if already_handed_over {
+            sqlx::query(
+                r#"
+                UPDATE bookings
+                SET payment_status = $1::"PaymentStatus",
+                    operational_hold_reason = 'PAYMENT_REVERSED_AFTER_HANDOVER',
+                    version = version + 1,
+                    updated_at = NOW()
+                WHERE id = $2
+                "#,
+            )
+            .bind(new_pay_status)
+            .bind(booking_id)
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                "INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, new_values, created_at) VALUES ($1, $2, $3, 'PAYMENT_REVERSED_AFTER_HANDOVER', 'BOOKING', $4, $5, NOW())",
+            )
+            .bind(Uuid::new_v4())
+            .bind(auth.user_id.to_string())
+            .bind(auth.roles.join(","))
+            .bind(booking_id.to_string())
+            .bind(json!({ "fulfilmentStatus": f_status, "newPaymentStatus": new_pay_status, "netVerifiedPaise": net, "reason": req.reason.trim() }))
+            .execute(&mut *tx)
+            .await?;
+        } else if b_status == "CONFIRMED" && net < req_adv {
             sqlx::query(
                 r#"
                 UPDATE bookings
@@ -1428,6 +2383,7 @@ pub async fn mark_plants_ready(
 pub struct DecideRefundReq {
     pub decision: String,
     pub decision_reason: String,
+    pub approved_amount_paise: Option<Value>,
 }
 
 pub async fn decide_refund(
@@ -1439,12 +2395,33 @@ pub async fn decide_refund(
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("refund:approve")?;
 
+    let reason = req.decision_reason.trim();
+    if reason.is_empty() {
+        return Err(AppError::bad_request("REASON_REQUIRED", "Decision reason is required."));
+    }
+
     let next = if req.decision == "APPROVE" { "APPROVED" } else { "REJECTED" };
+    let approved_amt: Option<i64> = req.approved_amount_paise.as_ref().and_then(|v| match v {
+        Value::Number(n) => n.as_i64(),
+        Value::String(s) => s.parse::<i64>().ok(),
+        _ => None,
+    });
+
     sqlx::query(
-        r#"UPDATE refund_requests SET status = $1::"RefundStatus", decision_reason = $2, decided_by = $3, decided_at = NOW(), updated_at = NOW() WHERE id = $4"#,
+        r#"
+        UPDATE refund_requests
+        SET status = $1::"RefundStatus",
+            approved_amount_paise = CASE WHEN $1 = 'APPROVED' THEN COALESCE($2, requested_amount_paise) ELSE approved_amount_paise END,
+            decision_reason = $3,
+            decided_by = $4,
+            decided_at = NOW(),
+            updated_at = NOW()
+        WHERE id = $5 AND status IN ('REQUESTED', 'UNDER_REVIEW')
+        "#,
     )
     .bind(next)
-    .bind(req.decision_reason.trim())
+    .bind(approved_amt)
+    .bind(reason)
     .bind(auth.user_id.to_string())
     .bind(refund_id)
     .execute(&state.pool)
@@ -1453,13 +2430,158 @@ pub async fn decide_refund(
     Ok(Json(json!({ "ok": true, "data": { "status": next } })))
 }
 
-pub async fn list_audit_logs(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordRefundPayoutReq {
+    pub payout_reference: String,
+    pub payout_reason: String,
+    pub payout_amount_paise: Option<Value>,
+}
+
+pub async fn record_refund_payout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(refund_id): Path<Uuid>,
+    Json(req): Json<RecordRefundPayoutReq>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("refund:approve")?;
+
+    let payout_ref = req.payout_reference.trim();
+    let payout_reason = req.payout_reason.trim();
+    if payout_ref.len() < 3 || payout_reason.is_empty() {
+        return Err(AppError::bad_request(
+            "PAYOUT_DETAILS_REQUIRED",
+            "Payout reference and payout reason are both required.",
+        ));
+    }
+
+    let mut tx = state.pool.begin().await?;
+    let rr = sqlx::query(
+        "SELECT booking_id, status::text, COALESCE(approved_amount_paise, requested_amount_paise) AS amt FROM refund_requests WHERE id = $1 FOR UPDATE",
+    )
+    .bind(refund_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("REFUND_NOT_FOUND", "Refund request not found."))?;
+
+    let st: String = rr.try_get("status")?;
+    if st != "APPROVED" {
+        return Err(AppError::conflict(
+            "REFUND_NOT_APPROVED",
+            "Refund must be APPROVED before recording payout.",
+        ));
+    }
+    let booking_id: Uuid = rr.try_get("booking_id")?;
+    let default_amt: i64 = rr.try_get("amt")?;
+    let payout_amt: i64 = req
+        .payout_amount_paise
+        .as_ref()
+        .and_then(|v| match v {
+            Value::Number(n) => n.as_i64(),
+            Value::String(s) => s.parse::<i64>().ok(),
+            _ => None,
+        })
+        .unwrap_or(default_amt);
+
+    sqlx::query(
+        r#"
+        UPDATE refund_requests
+        SET status = 'COMPLETED'::"RefundStatus",
+            payout_reference = $1,
+            payout_reason = $2,
+            paid_out_by = $3,
+            paid_out_at = NOW(),
+            updated_at = NOW()
+        WHERE id = $4
+        "#,
+    )
+    .bind(payout_ref)
+    .bind(payout_reason)
+    .bind(auth.user_id.to_string())
+    .bind(refund_id)
+    .execute(&mut *tx)
+    .await?;
+
+    if payout_amt > 0 {
+        sqlx::query(
+            r#"
+            INSERT INTO financial_ledger_entries (id, booking_id, entry_type, amount_paise, currency, source_reference, recorded_by, recorded_at)
+            VALUES ($1, $2, 'REFUND_COMPLETED', $3, 'INR', $4, $5, NOW())
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(booking_id)
+        .bind(payout_amt)
+        .bind(payout_ref)
+        .bind(auth.user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"UPDATE bookings SET booking_status = 'CANCELLED'::"BookingStatus", cancelled_at = COALESCE(cancelled_at, NOW()), updated_at = NOW() WHERE id = $1"#,
+    )
+    .bind(booking_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, new_values, reason, created_at) VALUES ($1, $2, $3, 'REFUND_PAID_OUT', 'REFUND_REQUEST', $4, $5, $6, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(auth.user_id.to_string())
+    .bind(auth.roles.join(","))
+    .bind(refund_id.to_string())
+    .bind(json!({ "bookingId": booking_id, "payoutReference": payout_ref, "payoutAmountPaise": payout_amt }))
+    .bind(payout_reason)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "data": { "status": "COMPLETED" } })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogQuery {
+    pub actor: Option<String>,
+    pub action: Option<String>,
+    pub q: Option<String>,
+}
+
+pub async fn list_audit_logs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(params): axum::extract::Query<AuditLogQuery>,
+) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("audit:view")?;
 
+    let actor = params.actor.unwrap_or_default().trim().to_string();
+    let action = params.action.unwrap_or_default().trim().to_string();
+    let q = params.q.unwrap_or_default().trim().to_string();
+    let actor_like = format!("%{actor}%");
+    let action_like = format!("%{action}%");
+    let q_like = format!("%{q}%");
+
     let rows = sqlx::query(
-        "SELECT id, action, entity_type, actor_role, reason, created_at FROM audit_logs ORDER BY created_at DESC LIMIT 100",
+        r#"
+        SELECT id, actor_id, actor_role, action, entity_type, entity_id, old_values, new_values, reason, created_at
+        FROM audit_logs
+        WHERE ($1 = '' OR actor_id ILIKE $2 OR actor_role ILIKE $2)
+          AND ($3 = '' OR action ILIKE $4)
+          AND ($5 = '' OR entity_id ILIKE $6 OR reason ILIKE $6)
+        ORDER BY created_at DESC
+        LIMIT 150
+        "#,
     )
+    .bind(&actor)
+    .bind(&actor_like)
+    .bind(&action)
+    .bind(&action_like)
+    .bind(&q)
+    .bind(&q_like)
     .fetch_all(&state.pool)
     .await?;
 
@@ -1468,9 +2590,13 @@ pub async fn list_audit_logs(State(state): State<AppState>, headers: HeaderMap) 
         .map(|r| {
             json!({
                 "id": r.try_get::<Uuid, _>("id").ok(),
+                "actorId": r.try_get::<Option<String>, _>("actor_id").ok().flatten(),
+                "actorRole": r.try_get::<String, _>("actor_role").ok(),
                 "action": r.try_get::<String, _>("action").ok(),
                 "entityType": r.try_get::<String, _>("entity_type").ok(),
-                "actorRole": r.try_get::<String, _>("actor_role").ok(),
+                "entityId": r.try_get::<Option<String>, _>("entity_id").ok().flatten(),
+                "oldValues": r.try_get::<Option<Value>, _>("old_values").ok().flatten(),
+                "newValues": r.try_get::<Option<Value>, _>("new_values").ok().flatten(),
                 "reason": r.try_get::<Option<String>, _>("reason").ok().flatten(),
                 "createdAt": r.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
             })
@@ -1543,29 +2669,76 @@ fn sanitize_csv_cell(s: &str) -> String {
     format!("\"{}\"", escaped.replace('"', "\"\""))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportCsvQuery {
+    pub season_id: Option<Uuid>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
 pub async fn export_reports_csv(
     State(state): State<AppState>,
     headers: HeaderMap,
+    axum::extract::Query(params): axum::extract::Query<ExportCsvQuery>,
 ) -> Result<(HeaderMap, String), AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("reports:export")?;
 
+    let from_dt = params
+        .from
+        .as_deref()
+        .and_then(|d| chrono::NaiveDate::parse_from_str(&d[..10.min(d.len())], "%Y-%m-%d").ok())
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map(|dt| dt.and_utc());
+    let to_dt = params
+        .to
+        .as_deref()
+        .and_then(|d| chrono::NaiveDate::parse_from_str(&d[..10.min(d.len())], "%Y-%m-%d").ok())
+        .and_then(|d| d.and_hms_opt(23, 59, 59))
+        .map(|dt| dt.and_utc());
+
     let rows = sqlx::query(
         r#"
         SELECT b.public_reference, c.full_name, c.mobile, s.name AS season_name,
-               b.booking_status::text, b.payment_status::text, b.fulfilment_status::text, b.total_paise
+               b.booking_status::text, b.payment_status::text, b.fulfilment_status::text,
+               b.total_paise,
+               COALESCE((
+                   SELECT SUM(CASE
+                       WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                       WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                       ELSE 0
+                   END) FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+               ), 0)::bigint AS net_verified_paise
         FROM bookings b
         JOIN customers c ON c.id = b.customer_id
         JOIN seasons s ON s.id = b.season_id
+        WHERE b.is_archived = false
+          AND ($1::uuid IS NULL OR b.season_id = $1)
+          AND ($2::timestamptz IS NULL OR b.created_at >= $2)
+          AND ($3::timestamptz IS NULL OR b.created_at <= $3)
         ORDER BY b.created_at DESC
         LIMIT 5000
         "#,
     )
+    .bind(params.season_id)
+    .bind(from_dt)
+    .bind(to_dt)
     .fetch_all(&state.pool)
     .await?;
 
-    let mut csv = String::from("Booking Ref,Customer,Mobile,Season,Status,Payment Status,Fulfilment,Total Paise\n");
+    let range_label = format!(
+        "Date Range: {} to {} | Season: {}",
+        params.from.as_deref().filter(|s| !s.is_empty()).unwrap_or("All"),
+        params.to.as_deref().filter(|s| !s.is_empty()).unwrap_or("All"),
+        params.season_id.map(|id| id.to_string()).unwrap_or_else(|| "All".to_string())
+    );
+    let mut csv = format!("{}\n", sanitize_csv_cell(&range_label));
+    csv.push_str("Booking Ref,Customer,Mobile,Season,Status,Payment Status,Fulfilment,Total Paise,Net Verified Paise,Remaining Paise\n");
     for r in rows {
+        let total_p = r.try_get::<i64, _>("total_paise").unwrap_or(0);
+        let net_p = r.try_get::<i64, _>("net_verified_paise").unwrap_or(0).max(0);
+        let rem_p = total_p.saturating_sub(net_p).max(0);
         let line = [
             sanitize_csv_cell(&r.try_get::<String, _>("public_reference").unwrap_or_default()),
             sanitize_csv_cell(&r.try_get::<String, _>("full_name").unwrap_or_default()),
@@ -1574,7 +2747,9 @@ pub async fn export_reports_csv(
             sanitize_csv_cell(&r.try_get::<String, _>("booking_status").unwrap_or_default()),
             sanitize_csv_cell(&r.try_get::<String, _>("payment_status").unwrap_or_default()),
             sanitize_csv_cell(&r.try_get::<String, _>("fulfilment_status").unwrap_or_default()),
-            r.try_get::<i64, _>("total_paise").unwrap_or(0).to_string(),
+            total_p.to_string(),
+            net_p.to_string(),
+            rem_p.to_string(),
         ]
         .join(",");
         csv.push_str(&line);
@@ -1591,4 +2766,1687 @@ pub async fn export_reports_csv(
         axum::http::HeaderValue::from_static("attachment; filename=\"kgnuts-bookings-export.csv\""),
     );
     Ok((out_headers, csv))
+}
+
+pub async fn list_nursery_locations(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("inventory:view")?;
+
+    let rows = sqlx::query(
+        "SELECT id, code, name, district, state, address, is_active FROM nursery_locations ORDER BY name ASC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.try_get::<Uuid, _>("id").ok(),
+                "code": r.try_get::<String, _>("code").ok(),
+                "name": r.try_get::<String, _>("name").ok(),
+                "district": r.try_get::<Option<String>, _>("district").ok().flatten(),
+                "state": r.try_get::<Option<String>, _>("state").ok().flatten(),
+                "address": r.try_get::<Option<String>, _>("address").ok().flatten(),
+                "isActive": r.try_get::<bool, _>("is_active").unwrap_or(true),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "ok": true, "data": list })))
+}
+
+pub async fn list_inventory_lots(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("inventory:view")?;
+
+    let rows = sqlx::query(
+        r#"
+        SELECT il.id, il.lot_code, il.season_id, il.plant_variety_id, il.nursery_location_id,
+               il.initial_qty, il.available_qty, il.qc_status, il.readiness_type,
+               il.expected_ready_date, il.notes, il.received_by, il.inspected_by, il.inspected_at, il.created_at,
+               pv.name AS variety_name, pv.variety_code, s.name AS season_name, nl.name AS location_name
+        FROM inventory_lots il
+        JOIN plant_varieties pv ON pv.id = il.plant_variety_id
+        JOIN seasons s ON s.id = il.season_id
+        JOIN nursery_locations nl ON nl.id = il.nursery_location_id
+        ORDER BY il.created_at DESC
+        LIMIT 200
+        "#,
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.try_get::<Uuid, _>("id").ok(),
+                "lotCode": r.try_get::<String, _>("lot_code").ok(),
+                "seasonId": r.try_get::<Uuid, _>("season_id").ok(),
+                "plantVarietyId": r.try_get::<Uuid, _>("plant_variety_id").ok(),
+                "nurseryLocationId": r.try_get::<Uuid, _>("nursery_location_id").ok(),
+                "initialQty": r.try_get::<i32, _>("initial_qty").unwrap_or(0),
+                "availableQty": r.try_get::<i32, _>("available_qty").unwrap_or(0),
+                "qcStatus": r.try_get::<String, _>("qc_status").ok(),
+                "readinessType": r.try_get::<String, _>("readiness_type").ok(),
+                "expectedReadyDate": r.try_get::<Option<chrono::DateTime<Utc>>, _>("expected_ready_date").ok().flatten(),
+                "notes": r.try_get::<Option<String>, _>("notes").ok().flatten(),
+                "receivedBy": r.try_get::<String, _>("received_by").ok(),
+                "inspectedBy": r.try_get::<Option<String>, _>("inspected_by").ok().flatten(),
+                "inspectedAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("inspected_at").ok().flatten(),
+                "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
+                "varietyName": r.try_get::<String, _>("variety_name").ok(),
+                "varietyCode": r.try_get::<String, _>("variety_code").ok(),
+                "seasonName": r.try_get::<String, _>("season_name").ok(),
+                "locationName": r.try_get::<String, _>("location_name").ok(),
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "ok": true, "data": list })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiveLotReq {
+    pub lot_code: Option<String>,
+    pub season_id: Uuid,
+    pub plant_variety_id: Uuid,
+    pub nursery_location_id: Uuid,
+    pub quantity: i32,
+    pub qc_status: Option<String>,
+    pub readiness_type: Option<String>,
+    pub expected_ready_date: Option<String>,
+    pub reason: Option<String>,
+}
+
+pub async fn receive_inventory_lot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ReceiveLotReq>,
+) -> Result<(axum::http::StatusCode, Json<Value>), AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("inventory:manage")?;
+
+    if req.quantity <= 0 {
+        return Err(AppError::bad_request("INVALID_QUANTITY", "Lot quantity must be positive."));
+    }
+    let qc_status = match req.qc_status.as_deref() {
+        Some("QC_PASSED") => "QC_PASSED",
+        Some("QC_HOLD") => "QC_HOLD",
+        _ => "PENDING_QC",
+    };
+    let readiness_type = if req.readiness_type.as_deref() == Some("FUTURE_SEASON") {
+        "FUTURE_SEASON"
+    } else {
+        "READY_NOW"
+    };
+    let lot_code = req
+        .lot_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| generate_public_ref("LOT"));
+    let exp_date = req
+        .expected_ready_date
+        .as_deref()
+        .and_then(|d| chrono::NaiveDate::parse_from_str(&d[..10.min(d.len())], "%Y-%m-%d").ok())
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map(|dt| dt.and_utc());
+    let reason = req.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Lot received at nursery");
+
+    let mut tx = state.pool.begin().await?;
+    let lot_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO inventory_lots (
+            id, lot_code, season_id, plant_variety_id, nursery_location_id,
+            initial_qty, available_qty, qc_status, readiness_type, expected_ready_date,
+            notes, received_by, created_at, updated_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, NOW(), NOW())
+        "#,
+    )
+    .bind(lot_id)
+    .bind(&lot_code)
+    .bind(req.season_id)
+    .bind(req.plant_variety_id)
+    .bind(req.nursery_location_id)
+    .bind(req.quantity)
+    .bind(qc_status)
+    .bind(readiness_type)
+    .bind(exp_date)
+    .bind(reason)
+    .bind(auth.user_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    // Sync inventory_balances
+    let qa_add = if qc_status == "QC_PASSED" && readiness_type == "READY_NOW" { req.quantity } else { 0 };
+    let fut_add = if readiness_type == "FUTURE_SEASON" { req.quantity } else { 0 };
+
+    sqlx::query(
+        r#"
+        INSERT INTO inventory_balances (id, nursery_location_id, season_id, plant_variety_id, physical_qty, quality_approved_qty, bookable_future_qty, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+        ON CONFLICT (nursery_location_id, season_id, plant_variety_id) DO UPDATE
+        SET physical_qty = inventory_balances.physical_qty + $5,
+            quality_approved_qty = inventory_balances.quality_approved_qty + $6,
+            bookable_future_qty = inventory_balances.bookable_future_qty + $7,
+            version = inventory_balances.version + 1,
+            updated_at = NOW()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(req.nursery_location_id)
+    .bind(req.season_id)
+    .bind(req.plant_variety_id)
+    .bind(req.quantity)
+    .bind(qa_add)
+    .bind(fut_add)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, to_location_id, reason, actor_id, created_at) VALUES ($1, $2, 'RECEIVE', $3, 0, $3, $4, $5, $6, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(lot_id)
+    .bind(req.quantity)
+    .bind(req.nursery_location_id)
+    .bind(reason)
+    .bind(auth.user_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok((axum::http::StatusCode::CREATED, Json(json!({ "ok": true, "data": { "id": lot_id, "lotCode": lot_code } }))))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectLotReq {
+    pub qc_status: String,
+    pub reason: String,
+}
+
+pub async fn inspect_inventory_lot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(lot_id): Path<Uuid>,
+    Json(req): Json<InspectLotReq>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("inventory:manage")?;
+
+    let next_qc = match req.qc_status.as_str() {
+        "QC_PASSED" | "QC_HOLD" | "REJECTED" => req.qc_status.as_str(),
+        _ => return Err(AppError::bad_request("INVALID_QC_STATUS", "QC status must be QC_PASSED, QC_HOLD, or REJECTED.")),
+    };
+    let reason = req.reason.trim();
+    if reason.is_empty() {
+        return Err(AppError::bad_request("REASON_REQUIRED", "Inspection reason is required."));
+    }
+
+    let mut tx = state.pool.begin().await?;
+    let lot = sqlx::query(
+        "SELECT season_id, plant_variety_id, nursery_location_id, available_qty, qc_status, readiness_type FROM inventory_lots WHERE id = $1 FOR UPDATE",
+    )
+    .bind(lot_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("LOT_NOT_FOUND", "Inventory lot not found."))?;
+
+    let old_qc: String = lot.try_get("qc_status")?;
+    let avail: i32 = lot.try_get("available_qty")?;
+    let season_id: Uuid = lot.try_get("season_id")?;
+    let variety_id: Uuid = lot.try_get("plant_variety_id")?;
+    let location_id: Uuid = lot.try_get("nursery_location_id")?;
+    let readiness: String = lot.try_get("readiness_type")?;
+
+    sqlx::query(
+        "UPDATE inventory_lots SET qc_status = $1, inspected_by = $2, inspected_at = NOW(), notes = $3, updated_at = NOW() WHERE id = $4",
+    )
+    .bind(next_qc)
+    .bind(auth.user_id.to_string())
+    .bind(reason)
+    .bind(lot_id)
+    .execute(&mut *tx)
+    .await?;
+
+    if readiness == "READY_NOW" && old_qc != next_qc {
+        if next_qc == "QC_PASSED" {
+            sqlx::query(
+                "UPDATE inventory_balances SET quality_approved_qty = quality_approved_qty + $1, version = version + 1, updated_at = NOW() WHERE nursery_location_id = $2 AND season_id = $3 AND plant_variety_id = $4",
+            )
+            .bind(avail)
+            .bind(location_id)
+            .bind(season_id)
+            .bind(variety_id)
+            .execute(&mut *tx)
+            .await?;
+        } else if old_qc == "QC_PASSED" {
+            sqlx::query(
+                "UPDATE inventory_balances SET quality_approved_qty = GREATEST(0, quality_approved_qty - $1), rejected_qty = rejected_qty + CASE WHEN $5 = 'REJECTED' THEN $1 ELSE 0 END, version = version + 1, updated_at = NOW() WHERE nursery_location_id = $2 AND season_id = $3 AND plant_variety_id = $4",
+            )
+            .bind(avail)
+            .bind(location_id)
+            .bind(season_id)
+            .bind(variety_id)
+            .bind(next_qc)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
+    sqlx::query(
+        "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, reason, actor_id, created_at) VALUES ($1, $2, 'QC_INSPECT', 0, $3, $3, $4, $5, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(lot_id)
+    .bind(avail)
+    .bind(format!("{old_qc} -> {next_qc}: {reason}"))
+    .bind(auth.user_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "data": { "qcStatus": next_qc } })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferLotReq {
+    pub to_location_id: Uuid,
+    pub quantity: i32,
+    pub reason: String,
+}
+
+pub async fn transfer_inventory_lot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(lot_id): Path<Uuid>,
+    Json(req): Json<TransferLotReq>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("inventory:manage")?;
+
+    if req.quantity <= 0 || req.reason.trim().is_empty() {
+        return Err(AppError::bad_request("INVALID_TRANSFER", "Positive quantity and reason are required."));
+    }
+
+    let mut tx = state.pool.begin().await?;
+    let lot = sqlx::query(
+        "SELECT lot_code, season_id, plant_variety_id, nursery_location_id, available_qty, qc_status, readiness_type FROM inventory_lots WHERE id = $1 FOR UPDATE",
+    )
+    .bind(lot_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("LOT_NOT_FOUND", "Inventory lot not found."))?;
+
+    let avail: i32 = lot.try_get("available_qty")?;
+    let from_loc: Uuid = lot.try_get("nursery_location_id")?;
+    let season_id: Uuid = lot.try_get("season_id")?;
+    let variety_id: Uuid = lot.try_get("plant_variety_id")?;
+    let qc_status: String = lot.try_get("qc_status")?;
+    let readiness: String = lot.try_get("readiness_type")?;
+    let lot_code: String = lot.try_get("lot_code")?;
+
+    if from_loc == req.to_location_id {
+        return Err(AppError::bad_request("SAME_LOCATION", "Destination location must differ from current location."));
+    }
+    if req.quantity > avail {
+        return Err(AppError::conflict("INSUFFICIENT_LOT_QTY", format!("Only {avail} available in lot {lot_code}.")));
+    }
+
+    let new_avail = avail - req.quantity;
+    sqlx::query("UPDATE inventory_lots SET available_qty = $1, updated_at = NOW() WHERE id = $2")
+        .bind(new_avail)
+        .bind(lot_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let dest_lot_id = Uuid::new_v4();
+    let dest_lot_code = format!("{lot_code}-T{}", &dest_lot_id.to_string()[..4].to_uppercase());
+    sqlx::query(
+        r#"
+        INSERT INTO inventory_lots (id, lot_code, season_id, plant_variety_id, nursery_location_id, initial_qty, available_qty, qc_status, readiness_type, notes, received_by, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, NOW(), NOW())
+        "#,
+    )
+    .bind(dest_lot_id)
+    .bind(&dest_lot_code)
+    .bind(season_id)
+    .bind(variety_id)
+    .bind(req.to_location_id)
+    .bind(req.quantity)
+    .bind(&qc_status)
+    .bind(&readiness)
+    .bind(format!("Transferred from {lot_code}: {}", req.reason.trim()))
+    .bind(auth.user_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    let qa_delta = if qc_status == "QC_PASSED" && readiness == "READY_NOW" { req.quantity } else { 0 };
+    let fut_delta = if readiness == "FUTURE_SEASON" { req.quantity } else { 0 };
+
+    sqlx::query(
+        "UPDATE inventory_balances SET physical_qty = GREATEST(0, physical_qty - $1), quality_approved_qty = GREATEST(0, quality_approved_qty - $2), bookable_future_qty = GREATEST(0, bookable_future_qty - $3), version = version + 1, updated_at = NOW() WHERE nursery_location_id = $4 AND season_id = $5 AND plant_variety_id = $6",
+    )
+    .bind(req.quantity)
+    .bind(qa_delta)
+    .bind(fut_delta)
+    .bind(from_loc)
+    .bind(season_id)
+    .bind(variety_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO inventory_balances (id, nursery_location_id, season_id, plant_variety_id, physical_qty, quality_approved_qty, bookable_future_qty, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+        ON CONFLICT (nursery_location_id, season_id, plant_variety_id) DO UPDATE
+        SET physical_qty = inventory_balances.physical_qty + $5,
+            quality_approved_qty = inventory_balances.quality_approved_qty + $6,
+            bookable_future_qty = inventory_balances.bookable_future_qty + $7,
+            version = inventory_balances.version + 1,
+            updated_at = NOW()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(req.to_location_id)
+    .bind(season_id)
+    .bind(variety_id)
+    .bind(req.quantity)
+    .bind(qa_delta)
+    .bind(fut_delta)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, from_location_id, to_location_id, reason, actor_id, created_at) VALUES ($1, $2, 'TRANSFER', $3, $4, $5, $6, $7, $8, $9, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(lot_id)
+    .bind(-req.quantity)
+    .bind(avail)
+    .bind(new_avail)
+    .bind(from_loc)
+    .bind(req.to_location_id)
+    .bind(req.reason.trim())
+    .bind(auth.user_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "data": { "transferredLotId": dest_lot_id, "lotCode": dest_lot_code } })))
+}
+
+pub async fn list_lot_movements(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(lot_id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("inventory:view")?;
+
+    let rows = sqlx::query(
+        r#"
+        SELECT lm.id, lm.movement_type, lm.quantity_delta, lm.old_qty, lm.new_qty,
+               lm.reason, lm.actor_id, lm.created_at,
+               fl.name AS from_location, tl.name AS to_location
+        FROM lot_movements lm
+        LEFT JOIN nursery_locations fl ON fl.id = lm.from_location_id
+        LEFT JOIN nursery_locations tl ON tl.id = lm.to_location_id
+        WHERE lm.lot_id = $1
+        ORDER BY lm.created_at DESC
+        "#,
+    )
+    .bind(lot_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.try_get::<Uuid, _>("id").ok(),
+                "movementType": r.try_get::<String, _>("movement_type").ok(),
+                "quantityDelta": r.try_get::<i32, _>("quantity_delta").unwrap_or(0),
+                "oldQty": r.try_get::<i32, _>("old_qty").unwrap_or(0),
+                "newQty": r.try_get::<i32, _>("new_qty").unwrap_or(0),
+                "reason": r.try_get::<String, _>("reason").ok(),
+                "actorId": r.try_get::<String, _>("actor_id").ok(),
+                "fromLocation": r.try_get::<Option<String>, _>("from_location").ok().flatten(),
+                "toLocation": r.try_get::<Option<String>, _>("to_location").ok().flatten(),
+                "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "ok": true, "data": list })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssignBookingLotReq {
+    pub lot_id: Uuid,
+    pub quantity: i32,
+}
+
+pub async fn assign_booking_lot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(booking_id): Path<Uuid>,
+    Json(req): Json<AssignBookingLotReq>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("dispatch:create")?;
+
+    if req.quantity <= 0 {
+        return Err(AppError::bad_request("INVALID_QUANTITY", "Quantity must be positive."));
+    }
+
+    let mut tx = state.pool.begin().await?;
+    let lot = sqlx::query(
+        "SELECT lot_code, available_qty, qc_status, plant_variety_id FROM inventory_lots WHERE id = $1 FOR UPDATE",
+    )
+    .bind(req.lot_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("LOT_NOT_FOUND", "Inventory lot not found."))?;
+
+    let avail: i32 = lot.try_get("available_qty")?;
+    let lot_code: String = lot.try_get("lot_code")?;
+    let qc_status: String = lot.try_get("qc_status")?;
+    if qc_status == "REJECTED" {
+        return Err(AppError::conflict("LOT_REJECTED", "Cannot assign a rejected lot."));
+    }
+    if req.quantity > avail {
+        return Err(AppError::conflict("INSUFFICIENT_LOT_QTY", format!("Lot {lot_code} only has {avail} plants available.")));
+    }
+
+    let new_avail = avail - req.quantity;
+    sqlx::query("UPDATE inventory_lots SET available_qty = $1, updated_at = NOW() WHERE id = $2")
+        .bind(new_avail)
+        .bind(req.lot_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO booking_lot_allocations (id, booking_id, lot_id, quantity, assigned_by, assigned_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
+        ON CONFLICT (booking_id, lot_id) DO UPDATE SET quantity = booking_lot_allocations.quantity + EXCLUDED.quantity
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(booking_id)
+    .bind(req.lot_id)
+    .bind(req.quantity)
+    .bind(auth.user_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, booking_id, reason, actor_id, created_at) VALUES ($1, $2, 'ASSIGN', $3, $4, $5, $6, 'Assigned to booking', $7, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(req.lot_id)
+    .bind(-req.quantity)
+    .bind(avail)
+    .bind(new_avail)
+    .bind(booking_id)
+    .bind(auth.user_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "data": { "lotCode": lot_code, "assignedQty": req.quantity } })))
+}
+
+pub async fn get_dispatch_pick_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(booking_id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("dispatch:create")?;
+
+    let b = sqlx::query(
+        r#"
+        SELECT b.public_reference, b.delivery_preference::text, b.booking_status::text, b.payment_status::text, b.fulfilment_status::text,
+               c.full_name, c.mobile, b.delivery_address_snapshot
+        FROM bookings b
+        JOIN customers c ON c.id = b.customer_id
+        WHERE b.id = $1
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
+
+    let items = sqlx::query(
+        "SELECT variety_name_snapshot, quantity FROM booking_items WHERE booking_id = $1",
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let lots = sqlx::query(
+        r#"
+        SELECT bla.quantity, il.lot_code, il.qc_status, nl.name AS location_name, pv.name AS variety_name
+        FROM booking_lot_allocations bla
+        JOIN inventory_lots il ON il.id = bla.lot_id
+        JOIN nursery_locations nl ON nl.id = il.nursery_location_id
+        JOIN plant_varieties pv ON pv.id = il.plant_variety_id
+        WHERE bla.booking_id = $1
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "bookingId": booking_id,
+            "publicReference": b.try_get::<String, _>("public_reference").ok(),
+            "deliveryPreference": b.try_get::<String, _>("delivery_preference").ok(),
+            "bookingStatus": b.try_get::<String, _>("booking_status").ok(),
+            "paymentStatus": b.try_get::<String, _>("payment_status").ok(),
+            "fulfilmentStatus": b.try_get::<String, _>("fulfilment_status").ok(),
+            "customerName": b.try_get::<String, _>("full_name").ok(),
+            "customerMobile": b.try_get::<String, _>("mobile").ok(),
+            "deliveryAddress": b.try_get::<Value, _>("delivery_address_snapshot").ok(),
+            "items": items.into_iter().map(|i| json!({
+                "varietyName": i.try_get::<String, _>("variety_name_snapshot").ok(),
+                "quantity": i.try_get::<i32, _>("quantity").unwrap_or(0),
+            })).collect::<Vec<_>>(),
+            "assignedLots": lots.into_iter().map(|l| json!({
+                "lotCode": l.try_get::<String, _>("lot_code").ok(),
+                "varietyName": l.try_get::<String, _>("variety_name").ok(),
+                "locationName": l.try_get::<String, _>("location_name").ok(),
+                "qcStatus": l.try_get::<String, _>("qc_status").ok(),
+                "quantity": l.try_get::<i32, _>("quantity").unwrap_or(0),
+            })).collect::<Vec<_>>()
+        }
+    })))
+}
+
+pub async fn season_launch_readiness(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(season_id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("settings:manage")?;
+
+    let priced_varieties: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM season_prices sp JOIN plant_varieties pv ON pv.id = sp.plant_variety_id WHERE sp.season_id = $1 AND sp.is_active = true AND sp.unit_price_paise > 0 AND pv.is_active = true",
+    )
+    .bind(season_id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let active_varieties: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plant_varieties WHERE is_active = true")
+        .fetch_one(&state.pool)
+        .await?;
+
+    let sellable_stock: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(GREATEST(0, quality_approved_qty + bookable_future_qty - safety_buffer_qty - reserved_qty - allocated_qty)), 0)::bigint FROM inventory_balances WHERE season_id = $1",
+    )
+    .bind(season_id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let has_policy: bool = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM policy_versions WHERE is_active = true")
+        .fetch_one(&state.pool)
+        .await?
+        > 0;
+
+    let has_payment_account: bool = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM payment_accounts WHERE is_active = true")
+        .fetch_one(&state.pool)
+        .await?
+        > 0;
+
+    let ready = priced_varieties > 0 && sellable_stock > 0 && has_policy && has_payment_account;
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "ready": ready,
+            "pricedVarieties": priced_varieties,
+            "activeVarieties": active_varieties,
+            "sellableStock": sellable_stock,
+            "hasPolicy": has_policy,
+            "hasPaymentAccount": has_payment_account
+        }
+    })))
+}
+
+pub async fn request_final_payment_preview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(season_id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("settings:manage")?;
+
+    let eligible_count: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*) FROM bookings b
+        WHERE b.season_id = $1 AND b.booking_status = 'CONFIRMED'
+          AND b.payment_status IN ('ADVANCE_PAID', 'PARTIALLY_PAID', 'ADVANCE_PARTIALLY_PAID')
+          AND NOT EXISTS (
+              SELECT 1 FROM payment_allocations pa JOIN payments p ON p.id = pa.payment_id
+              WHERE pa.booking_id = b.id AND p.status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')
+          )
+        "#,
+    )
+    .bind(season_id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let excluded_under_review: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*) FROM bookings b
+        WHERE b.season_id = $1 AND b.booking_status = 'CONFIRMED'
+          AND EXISTS (
+              SELECT 1 FROM payment_allocations pa JOIN payments p ON p.id = pa.payment_id
+              WHERE pa.booking_id = b.id AND p.status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')
+          )
+        "#,
+    )
+    .bind(season_id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "recipientCount": eligible_count,
+            "excludedCount": excluded_under_review,
+            "exclusionReason": "Bookings with proofs already under review are excluded",
+            "channels": ["IN_APP", "EMAIL"],
+            "sampleCopy": "Your advance is confirmed. Please complete the remaining balance before dispatch so we can clear your plants for handover."
+        }
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodaysWorkQuery {
+    pub season_id: Option<Uuid>,
+    pub location_id: Option<Uuid>,
+    pub scope: Option<String>,
+    pub q: Option<String>,
+}
+
+pub async fn todays_work(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(params): axum::extract::Query<TodaysWorkQuery>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("dashboard:view")?;
+
+    let can_verify_payment = auth.has_permission("payment:verify");
+    let can_view_payment = can_verify_payment || auth.has_permission("payment:view");
+    let can_reverse_payment = auth.has_permission("payment:reverse");
+    let can_manage_inventory = auth.has_permission("inventory:manage");
+    let can_dispatch = auth.has_permission("dispatch:create");
+    let can_view_bookings = auth.has_permission("booking:view");
+
+    let q = params.q.unwrap_or_default().trim().to_string();
+    let like = format!("%{q}%");
+    let mine_only = params.scope.as_deref().unwrap_or("ALL").eq_ignore_ascii_case("MINE");
+    let my_id = auth.user_id.to_string();
+
+    let rows = sqlx::query(
+        r#"
+        SELECT b.id, b.public_reference, b.booking_status::text, b.payment_status::text,
+               b.fulfilment_status::text, b.total_paise, b.required_advance_paise,
+               b.operational_hold_reason, b.delivery_preference::text,
+               b.reservation_expires_at, b.assigned_staff_id, b.created_at,
+               c.full_name, c.mobile, c.preferred_lang,
+               s.id AS season_id, s.name AS season_name, s.dispatch_status::text AS season_dispatch_status,
+               s.expected_dispatch_start,
+               COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS total_qty,
+               (SELECT string_agg(bi.quantity::text || ' ' || bi.variety_name_snapshot, ', ') FROM booking_items bi WHERE bi.booking_id = b.id) AS variety_summary,
+               COALESCE((
+                   SELECT SUM(CASE
+                       WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                       WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                       ELSE 0
+                   END)
+                   FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+               ), 0)::bigint AS net_verified_paise,
+               COALESCE((SELECT SUM(bla.quantity) FROM booking_lot_allocations bla WHERE bla.booking_id = b.id), 0)::bigint AS assigned_lot_qty,
+               (
+                   SELECT nl.name FROM booking_lot_allocations bla
+                   JOIN inventory_lots il ON il.id = bla.lot_id
+                   JOIN nursery_locations nl ON nl.id = il.nursery_location_id
+                   WHERE bla.booking_id = b.id LIMIT 1
+               ) AS lot_location_name,
+               (
+                   SELECT p.id FROM payment_allocations pa
+                   JOIN payments p ON p.id = pa.payment_id
+                   WHERE pa.booking_id = b.id AND p.status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')
+                   ORDER BY p.created_at ASC LIMIT 1
+               ) AS pending_payment_id,
+               (
+                   SELECT p.status::text FROM payment_allocations pa
+                   JOIN payments p ON p.id = pa.payment_id
+                   WHERE pa.booking_id = b.id AND p.status IN ('REJECTED', 'REVERSED')
+                   ORDER BY p.updated_at DESC LIMIT 1
+               ) AS exception_payment_status,
+               (
+                   SELECT MAX(n.created_at) FROM notifications n
+                   WHERE n.booking_id = b.id AND n.notification_type = 'BALANCE_REQUEST'
+               ) AS last_balance_requested_at
+        FROM bookings b
+        JOIN customers c ON c.id = b.customer_id
+        JOIN seasons s ON s.id = b.season_id
+        WHERE b.is_archived = false
+          AND b.booking_status NOT IN ('CANCELLED', 'COMPLETED')
+          AND ($1::uuid IS NULL OR b.season_id = $1)
+          AND ($2 = '' OR b.public_reference ILIKE $3 OR c.full_name ILIKE $3 OR (CASE WHEN $4 THEN c.mobile ILIKE $3 ELSE false END))
+          AND (
+              $5::uuid IS NULL
+              OR EXISTS (
+                  SELECT 1 FROM booking_lot_allocations bla
+                  JOIN inventory_lots il ON il.id = bla.lot_id
+                  WHERE bla.booking_id = b.id AND il.nursery_location_id = $5
+              )
+              OR NOT EXISTS (SELECT 1 FROM booking_lot_allocations bla WHERE bla.booking_id = b.id)
+          )
+        ORDER BY b.reservation_expires_at ASC, b.created_at ASC
+        LIMIT 150
+        "#,
+    )
+    .bind(params.season_id)
+    .bind(&q)
+    .bind(&like)
+    .bind(can_view_bookings || can_verify_payment)
+    .bind(params.location_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let now = Utc::now();
+    let urgent_cutoff = now + chrono::Duration::hours(6);
+
+    let mut tasks: Vec<Value> = Vec::new();
+    let mut urgent_count = 0_i64;
+    let mut payments_count = 0_i64;
+    let mut balances_count = 0_i64;
+    let mut prep_count = 0_i64;
+    let mut handover_count = 0_i64;
+    let mut exceptions_count = 0_i64;
+    let mut upcoming_schedule: Vec<Value> = Vec::new();
+
+    for r in rows {
+        let booking_id: Uuid = r.try_get("id")?;
+        let public_ref: String = r.try_get("public_reference")?;
+        let b_status: String = r.try_get("booking_status")?;
+        let p_status: String = r.try_get("payment_status")?;
+        let f_status: String = r.try_get("fulfilment_status")?;
+        let total_paise: i64 = r.try_get("total_paise")?;
+        let req_adv: i64 = r.try_get("required_advance_paise")?;
+        let net_verified: i64 = r.try_get::<i64, _>("net_verified_paise").unwrap_or(0).max(0);
+        let outstanding = total_paise.saturating_sub(net_verified).max(0);
+        let hold_reason: Option<String> = r.try_get("operational_hold_reason")?;
+        let delivery_pref: String = r.try_get("delivery_preference")?;
+        let res_expires: chrono::DateTime<Utc> = r.try_get("reservation_expires_at")?;
+        let assigned_staff: Option<String> = r.try_get("assigned_staff_id")?;
+        let customer_name: String = r.try_get("full_name")?;
+        let customer_lang: String = r.try_get::<Option<String>, _>("preferred_lang")?.unwrap_or_else(|| "en".to_string());
+        let season_id: Uuid = r.try_get("season_id")?;
+        let season_name: String = r.try_get("season_name")?;
+        let season_disp: String = r.try_get("season_dispatch_status")?;
+        let expected_disp: chrono::DateTime<Utc> = r.try_get("expected_dispatch_start")?;
+        let total_qty: i64 = r.try_get("total_qty")?;
+        let variety_summary: String = r.try_get::<Option<String>, _>("variety_summary")?.unwrap_or_else(|| format!("{total_qty} plants"));
+        let assigned_lot_qty: i64 = r.try_get("assigned_lot_qty")?;
+        let location_name: String = r.try_get::<Option<String>, _>("lot_location_name")?.unwrap_or_else(|| "Main Nursery".to_string());
+        let pending_pay_id: Option<Uuid> = r.try_get("pending_payment_id")?;
+        let exc_pay_status: Option<String> = r.try_get("exception_payment_status")?;
+        let last_bal_req: Option<chrono::DateTime<Utc>> = r.try_get("last_balance_requested_at")?;
+
+        if mine_only && assigned_staff.as_deref() != Some(&my_id) {
+            continue;
+        }
+
+        let mut pending_pay_json = Value::Null;
+        if can_view_payment {
+            if let Some(pid) = pending_pay_id {
+                if let Ok(Some(pr)) = sqlx::query(
+                    "SELECT public_reference, payment_method::text, claimed_amount_paise, transaction_reference, status::text, created_at FROM payments WHERE id = $1",
+                )
+                .bind(pid)
+                .fetch_optional(&state.pool)
+                .await
+                {
+                    pending_pay_json = json!({
+                        "id": pid,
+                        "publicReference": pr.try_get::<String, _>("public_reference").ok(),
+                        "paymentMethod": pr.try_get::<String, _>("payment_method").ok(),
+                        "claimedAmountPaise": pr.try_get::<i64, _>("claimed_amount_paise").unwrap_or(0).to_string(),
+                        "transactionReference": pr.try_get::<String, _>("transaction_reference").ok(),
+                        "status": pr.try_get::<String, _>("status").ok(),
+                        "createdAt": pr.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
+                    });
+                }
+            }
+        }
+
+        let is_hold_urgent = matches!(b_status.as_str(), "AWAITING_ADVANCE" | "ADVANCE_UNDER_REVIEW") && res_expires <= urgent_cutoff;
+        let readiness_label = match f_status.as_str() {
+            "READY" => "Plants ready",
+            "DISPATCHED" => "Dispatched",
+            "COLLECTED" => "Collected",
+            _ if assigned_lot_qty > 0 => "Lot assigned · QC pending",
+            _ => "Lot needed",
+        };
+
+        let make_base = |queue: &str, owner: &str, urgent: bool, action_code: &str, action_label: &str, blocker: Option<String>| {
+            json!({
+                "taskId": format!("{booking_id}:{queue}"),
+                "queue": queue,
+                "isUrgent": urgent,
+                "bookingId": booking_id,
+                "publicReference": public_ref,
+                "customerName": customer_name,
+                "customerLang": customer_lang,
+                "varietySummary": variety_summary,
+                "totalQuantity": total_qty,
+                "totalPaise": total_paise.to_string(),
+                "requiredAdvancePaise": req_adv.to_string(),
+                "netVerifiedPaise": net_verified.to_string(),
+                "outstandingPaise": outstanding.to_string(),
+                "bookingStatus": b_status,
+                "paymentStatus": p_status,
+                "fulfilmentStatus": f_status,
+                "operationalHoldReason": hold_reason,
+                "deliveryPreference": delivery_pref,
+                "seasonId": season_id,
+                "seasonName": season_name,
+                "locationName": location_name,
+                "dueAt": if matches!(b_status.as_str(), "AWAITING_ADVANCE" | "ADVANCE_UNDER_REVIEW") { res_expires } else { expected_disp },
+                "defaultOwner": owner,
+                "assignedStaffId": assigned_staff,
+                "assignedToMe": assigned_staff.as_deref() == Some(&my_id),
+                "readinessLabel": readiness_label,
+                "assignedLotQty": assigned_lot_qty,
+                "blockerReason": blocker,
+                "primaryAction": { "code": action_code, "label": action_label },
+                "pendingPayment": pending_pay_json,
+                "lastBalanceRequestedAt": last_bal_req,
+            })
+        };
+
+        // 1. Exceptions
+        let is_exception = hold_reason.is_some()
+            || b_status == "EXPIRED"
+            || exc_pay_status.as_deref() == Some("REVERSED")
+            || exc_pay_status.as_deref() == Some("REJECTED");
+        if is_exception {
+            let reason_txt = hold_reason
+                .clone()
+                .or_else(|| if b_status == "EXPIRED" { Some("24h hold expired".to_string()) } else { None })
+                .or_else(|| exc_pay_status.as_ref().map(|s| format!("Payment {s}")))
+                .unwrap_or_else(|| "Requires operational review".to_string());
+            exceptions_count += 1;
+            if is_hold_urgent || hold_reason.is_some() {
+                urgent_count += 1;
+            }
+            tasks.push(make_base(
+                "EXCEPTIONS",
+                "Payment Reviewer",
+                true,
+                "REVIEW_EXCEPTION",
+                "Review exception",
+                Some(reason_txt),
+            ));
+        }
+
+        // 2. Payments to review
+        if pending_pay_id.is_some() {
+            payments_count += 1;
+            if is_hold_urgent {
+                urgent_count += 1;
+            }
+            tasks.push(make_base(
+                "PAYMENTS_TO_REVIEW",
+                "Payment Reviewer",
+                is_hold_urgent,
+                "REVIEW_PROOF",
+                "Review proof",
+                Some("Proof uploaded — verify against bank/UPI statement".to_string()),
+            ));
+        }
+
+        // 3. Plant prep (parallel workstream for confirmed bookings not yet ready)
+        if b_status == "CONFIRMED" && matches!(f_status.as_str(), "NOT_STARTED" | "PREPARING") {
+            prep_count += 1;
+            let (code, lbl) = if assigned_lot_qty <= 0 {
+                ("ASSIGN_LOT", "Assign lot")
+            } else {
+                ("MARK_READY", "Mark plants ready")
+            };
+            tasks.push(make_base("PLANT_PREP", "Nursery Lead", false, code, lbl, None));
+        }
+
+        // 4. Balances to request (advance verified, money due, plants ready, no unresolved proof)
+        if b_status == "CONFIRMED"
+            && net_verified >= req_adv
+            && outstanding > 0
+            && f_status == "READY"
+            && pending_pay_id.is_none()
+        {
+            balances_count += 1;
+            let inr = outstanding / 100;
+            let lbl = format!("Request ₹{inr} balance");
+            tasks.push(make_base(
+                "BALANCES_TO_REQUEST",
+                "Payment Reviewer",
+                false,
+                "REQUEST_BALANCE",
+                &lbl,
+                Some(format!("₹{inr} due before handover")),
+            ));
+        }
+
+        // 5. Ready for handover
+        if b_status == "CONFIRMED"
+            && outstanding == 0
+            && f_status == "READY"
+            && hold_reason.is_none()
+            && season_disp == "OPEN"
+        {
+            handover_count += 1;
+            let lbl = if delivery_pref == "SELF_PICKUP" {
+                "Record pickup"
+            } else {
+                "Record dispatch"
+            };
+            tasks.push(make_base(
+                "READY_FOR_HANDOVER",
+                "Dispatch Operator",
+                false,
+                "RECORD_HANDOVER",
+                lbl,
+                None,
+            ));
+            upcoming_schedule.push(json!({
+                "bookingId": booking_id,
+                "publicReference": public_ref,
+                "customerName": customer_name,
+                "varietySummary": variety_summary,
+                "deliveryPreference": delivery_pref,
+                "scheduledAt": expected_disp,
+            }));
+        }
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "lastUpdatedAt": now,
+            "permissions": {
+                "canVerifyPayment": can_verify_payment,
+                "canViewPayment": can_view_payment,
+                "canReversePayment": can_reverse_payment,
+                "canManageInventory": can_manage_inventory,
+                "canDispatch": can_dispatch,
+                "canViewBookings": can_view_bookings
+            },
+            "counts": {
+                "urgent": urgent_count,
+                "paymentsToReview": payments_count,
+                "balancesToRequest": balances_count,
+                "plantPrep": prep_count,
+                "readyForHandover": handover_count,
+                "exceptions": exceptions_count
+            },
+            "tasks": tasks,
+            "upcomingSchedule": upcoming_schedule.into_iter().take(6).collect::<Vec<_>>()
+        }
+    })))
+}
+
+pub async fn request_single_booking_balance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(booking_id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("booking:view")?;
+
+    let b = sqlx::query(
+        r#"
+        SELECT b.public_reference, b.total_paise, c.id AS customer_id, c.full_name, c.preferred_lang,
+               COALESCE((
+                   SELECT SUM(CASE
+                       WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                       WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                       ELSE 0
+                   END) FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+               ), 0)::bigint AS net_verified_paise
+        FROM bookings b
+        JOIN customers c ON c.id = b.customer_id
+        WHERE b.id = $1
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
+
+    let total_paise: i64 = b.try_get("total_paise")?;
+    let net_verified: i64 = b.try_get::<i64, _>("net_verified_paise").unwrap_or(0).max(0);
+    let outstanding = total_paise.saturating_sub(net_verified).max(0);
+    if outstanding <= 0 {
+        return Err(AppError::conflict("NO_BALANCE_DUE", "This booking has no remaining balance due."));
+    }
+
+    let public_ref: String = b.try_get("public_reference")?;
+    let customer_id: Uuid = b.try_get("customer_id")?;
+    let lang: String = b.try_get::<Option<String>, _>("preferred_lang")?.unwrap_or_else(|| "en".to_string());
+    let inr = outstanding / 100;
+
+    let now = Utc::now();
+    sqlx::query(
+        r#"
+        INSERT INTO notifications (id, customer_id, booking_id, channel, notification_type, title, body, language, status, sent_at, created_at)
+        VALUES ($1, $2, $3, 'IN_APP', 'BALANCE_REQUEST', $4, $5, $6, 'SENT', $7, $7)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(customer_id)
+    .bind(booking_id)
+    .bind(format!("Balance due for {public_ref}"))
+    .bind(format!("Please complete your remaining ₹{inr} balance for booking {public_ref} so we can release your plants."))
+    .bind(&lang)
+    .bind(now)
+    .execute(&state.pool)
+    .await?;
+
+    Ok(Json(json!({ "ok": true, "data": { "requestedAt": now, "amountPaise": outstanding.to_string() } })))
+}
+
+pub async fn assign_booking_to_me(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(booking_id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("dashboard:view")?;
+
+    sqlx::query("UPDATE bookings SET assigned_staff_id = $1, updated_at = NOW() WHERE id = $2")
+        .bind(auth.user_id.to_string())
+        .bind(booking_id)
+        .execute(&state.pool)
+        .await?;
+
+    Ok(Json(json!({ "ok": true, "data": { "assignedStaffId": auth.user_id.to_string() } })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalyticsSummaryQuery {
+    pub season_id: Option<Uuid>,
+    pub variety_id: Option<Uuid>,
+    pub location_id: Option<Uuid>,
+    pub source: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+pub async fn analytics_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(params): axum::extract::Query<AnalyticsSummaryQuery>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("dashboard:view")?;
+
+    let can_view_financials = auth.has_permission("payment:view")
+        || auth.has_permission("payment:verify")
+        || auth.has_permission("reports:export");
+
+    let source_filter = params.source.unwrap_or_default().trim().to_uppercase();
+    let from_dt = params
+        .from
+        .as_deref()
+        .and_then(|d| chrono::NaiveDate::parse_from_str(&d[..10.min(d.len())], "%Y-%m-%d").ok())
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map(|dt| dt.and_utc());
+    let to_dt = params
+        .to
+        .as_deref()
+        .and_then(|d| chrono::NaiveDate::parse_from_str(&d[..10.min(d.len())], "%Y-%m-%d").ok())
+        .and_then(|d| d.and_hms_opt(23, 59, 59))
+        .map(|dt| dt.and_utc());
+
+    // 1. Booking cohort rows (filtered)
+    let booking_rows = sqlx::query(
+        r#"
+        SELECT b.id, b.public_reference, b.booking_source::text, b.booking_status::text,
+               b.payment_status::text, b.fulfilment_status::text, b.total_paise,
+               b.required_advance_paise, b.operational_hold_reason, b.delivery_preference::text,
+               b.created_at, s.final_payment_deadline, s.expected_dispatch_start, s.dispatch_status::text AS season_dispatch_status,
+               c.full_name AS customer_name,
+               COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS total_qty,
+               COALESCE((
+                   SELECT SUM(CASE WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise ELSE 0 END)
+                   FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+               ), 0)::bigint AS receipts_paise,
+               COALESCE((
+                   SELECT SUM(CASE WHEN fle.entry_type = 'REFUND_COMPLETED' THEN fle.amount_paise ELSE 0 END)
+                   FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+               ), 0)::bigint AS refunds_paise,
+               COALESCE((
+                   SELECT SUM(CASE WHEN fle.entry_type = 'PAYMENT_REVERSAL' THEN fle.amount_paise ELSE 0 END)
+                   FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+               ), 0)::bigint AS reversals_paise,
+               EXISTS(
+                   SELECT 1 FROM payment_allocations pa JOIN payments p ON p.id = pa.payment_id
+                   WHERE pa.booking_id = b.id AND p.status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')
+               ) AS has_pending_proof
+        FROM bookings b
+        JOIN seasons s ON s.id = b.season_id
+        JOIN customers c ON c.id = b.customer_id
+        WHERE b.is_archived = false
+          AND ($1::uuid IS NULL OR b.season_id = $1)
+          AND ($2 = '' OR $2 = 'ALL' OR b.booking_source::text = $2)
+          AND ($3::timestamptz IS NULL OR b.created_at >= $3)
+          AND ($4::timestamptz IS NULL OR b.created_at <= $4)
+          AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM booking_items bi WHERE bi.booking_id = b.id AND bi.plant_variety_id = $5))
+        ORDER BY b.created_at DESC
+        "#,
+    )
+    .bind(params.season_id)
+    .bind(&source_filter)
+    .bind(from_dt)
+    .bind(to_dt)
+    .bind(params.variety_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let now = Utc::now();
+    let in_7_days = now + chrono::Duration::days(7);
+
+    let mut cash_in_paise = 0_i64;
+    let mut refunds_out_paise = 0_i64;
+    let mut reversals_paise = 0_i64;
+    let mut confirmed_order_value_paise = 0_i64;
+    let mut cancelled_order_value_paise = 0_i64;
+    let mut balance_still_due_paise = 0_i64;
+    let mut plants_confirmed = 0_i64;
+    let mut handover_due_7d = 0_i64;
+
+    let mut aging_not_requested = 0_i64;
+    let mut aging_not_due = 0_i64;
+    let mut aging_due_today = 0_i64;
+    let mut aging_1_7 = 0_i64;
+    let mut aging_8_30 = 0_i64;
+    let mut aging_31_plus = 0_i64;
+    let mut aging_no_due_date = 0_i64;
+
+    let mut awaiting_advance_count = 0_i64;
+    let mut proof_under_review_count = 0_i64;
+    let mut under_10_pct_count = 0_i64;
+
+    let mut cohort_reserved = 0_i64;
+    let mut cohort_advance_verified = 0_i64;
+    let mut cohort_fully_paid = 0_i64;
+    let mut cohort_handed_over = 0_i64;
+
+    let mut due_this_week = 0_i64;
+    let mut ready_but_unpaid = 0_i64;
+    let mut paid_but_not_ready = 0_i64;
+    let mut authorized_to_load = 0_i64;
+    let mut handed_over_pickup = 0_i64;
+    let mut handed_over_transporter = 0_i64;
+    let mut without_promise_date = 0_i64;
+
+    let mut overdue_rows: Vec<Value> = Vec::new();
+    let mut blocked_orders: Vec<Value> = Vec::new();
+
+    #[derive(Default)]
+    struct SourceAgg {
+        valid_bookings: i64,
+        confirmed_bookings: i64,
+        fulfilled_plants: i64,
+    }
+    let mut source_map: std::collections::BTreeMap<String, SourceAgg> = std::collections::BTreeMap::new();
+
+    for r in &booking_rows {
+        let b_id: Uuid = r.try_get("id")?;
+        let pub_ref: String = r.try_get("public_reference")?;
+        let source: String = r.try_get("booking_source")?;
+        let b_status: String = r.try_get("booking_status")?;
+        let f_status: String = r.try_get("fulfilment_status")?;
+        let total_paise: i64 = r.try_get("total_paise")?;
+        let req_adv: i64 = r.try_get("required_advance_paise")?;
+        let hold_reason: Option<String> = r.try_get("operational_hold_reason")?;
+        let deliv_pref: String = r.try_get("delivery_preference")?;
+        let deadline: Option<chrono::DateTime<Utc>> = r.try_get("final_payment_deadline")?;
+        let disp_start: Option<chrono::DateTime<Utc>> = r.try_get("expected_dispatch_start").ok();
+        let season_disp: String = r.try_get("season_dispatch_status")?;
+        let cust_name: String = r.try_get("customer_name")?;
+        let qty: i64 = r.try_get("total_qty")?;
+        let rec: i64 = r.try_get("receipts_paise")?;
+        let ref_p: i64 = r.try_get("refunds_paise")?;
+        let rev_p: i64 = r.try_get("reversals_paise")?;
+        let has_pending: bool = r.try_get("has_pending_proof")?;
+
+        cash_in_paise += rec;
+        refunds_out_paise += ref_p;
+        reversals_paise += rev_p;
+
+        let net_credited = calculate_net_verified_paise(rec, ref_p, rev_p);
+        let due = total_paise.saturating_sub(net_credited).max(0);
+
+        if b_status != "CANCELLED" && b_status != "EXPIRED" {
+            cohort_reserved += 1;
+            let sa = source_map.entry(source.clone()).or_default();
+            sa.valid_bookings += 1;
+            if b_status == "CONFIRMED" || b_status == "COMPLETED" {
+                sa.confirmed_bookings += 1;
+            }
+            if matches!(f_status.as_str(), "DISPATCHED" | "COLLECTED" | "DELIVERED" | "COMPLETED") {
+                sa.fulfilled_plants += qty;
+            }
+        }
+
+        if b_status == "CANCELLED" {
+            cancelled_order_value_paise += total_paise;
+        } else if b_status == "CONFIRMED" || b_status == "COMPLETED" {
+            confirmed_order_value_paise += total_paise;
+            plants_confirmed += qty;
+            cohort_advance_verified += 1;
+            if due == 0 {
+                cohort_fully_paid += 1;
+            }
+            if matches!(f_status.as_str(), "DISPATCHED" | "COLLECTED" | "DELIVERED" | "COMPLETED") {
+                cohort_handed_over += 1;
+            }
+
+            if due > 0 && b_status == "CONFIRMED" {
+                balance_still_due_paise += due;
+                match deadline {
+                    None => aging_no_due_date += due,
+                    Some(dl) => {
+                        let days_past = (now - dl).num_days();
+                        if days_past < 0 {
+                            if f_status == "READY" {
+                                aging_not_due += due;
+                            } else {
+                                aging_not_requested += due;
+                            }
+                        } else if days_past == 0 {
+                            aging_due_today += due;
+                        } else if days_past <= 7 {
+                            aging_1_7 += due;
+                        } else if days_past <= 30 {
+                            aging_8_30 += due;
+                        } else {
+                            aging_31_plus += due;
+                        }
+                        if days_past >= 0 {
+                            overdue_rows.push(json!({
+                                "bookingId": b_id,
+                                "publicReference": pub_ref,
+                                "customerName": cust_name,
+                                "duePaise": due.to_string(),
+                                "daysPastDue": days_past,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+
+        if b_status == "AWAITING_ADVANCE" {
+            awaiting_advance_count += 1;
+        } else if b_status == "ADVANCE_UNDER_REVIEW" || has_pending {
+            proof_under_review_count += 1;
+        }
+        if net_credited > 0 && net_credited < req_adv {
+            under_10_pct_count += 1;
+        }
+
+        let is_handed_over = matches!(f_status.as_str(), "DISPATCHED" | "COLLECTED" | "DELIVERED" | "COMPLETED");
+        if is_handed_over {
+            if deliv_pref == "SELF_PICKUP" {
+                handed_over_pickup += 1;
+            } else {
+                handed_over_transporter += 1;
+            }
+        } else if b_status == "CONFIRMED" {
+            match disp_start {
+                None => without_promise_date += 1,
+                Some(ds) if ds <= in_7_days => {
+                    handover_due_7d += 1;
+                    due_this_week += 1;
+                }
+                _ => {}
+            }
+            if f_status == "READY" && due > 0 {
+                ready_but_unpaid += 1;
+            }
+            if due == 0 && f_status != "READY" {
+                paid_but_not_ready += 1;
+            }
+            if due == 0 && f_status == "READY" && hold_reason.is_none() && season_disp == "OPEN" {
+                authorized_to_load += 1;
+            } else {
+                let mut blockers = Vec::new();
+                if due > 0 { blockers.push("Balance due"); }
+                if f_status != "READY" { blockers.push("Plants not ready"); }
+                if hold_reason.is_some() { blockers.push("Operational hold"); }
+                if season_disp != "OPEN" { blockers.push("Season dispatch paused"); }
+                if !blockers.is_empty() {
+                    blocked_orders.push(json!({
+                        "bookingId": b_id,
+                        "publicReference": pub_ref,
+                        "customerName": cust_name,
+                        "blockers": blockers,
+                        "duePaise": due.to_string(),
+                    }));
+                }
+            }
+        }
+    }
+
+    // 2. Variety Demand & Stock by stable plant_variety_id
+    let variety_rows = sqlx::query(
+        r#"
+        SELECT pv.id, pv.slug, pv.name, pv.variety_code,
+               COALESCE((
+                   SELECT array_agg(DISTINCT r.old_slug) FROM plant_variety_slug_redirects r WHERE r.plant_variety_id = pv.id
+               ), ARRAY[]::text[]) AS label_history,
+               COALESCE((
+                   SELECT SUM(bi.quantity) FROM booking_items bi
+                   JOIN bookings b ON b.id = bi.booking_id
+                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false
+                     AND ($1::uuid IS NULL OR b.season_id = $1)
+               ), 0)::bigint AS requested_units,
+               COALESCE((
+                   SELECT SUM(bi.quantity) FROM booking_items bi
+                   JOIN bookings b ON b.id = bi.booking_id
+                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false AND b.booking_status IN ('CONFIRMED', 'COMPLETED')
+                     AND ($1::uuid IS NULL OR b.season_id = $1)
+               ), 0)::bigint AS confirmed_units,
+               COALESCE((
+                   SELECT SUM(bi.quantity) FROM booking_items bi
+                   JOIN bookings b ON b.id = bi.booking_id
+                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false AND b.booking_status IN ('AWAITING_ADVANCE', 'ADVANCE_UNDER_REVIEW', 'EXPIRED')
+                     AND ($1::uuid IS NULL OR b.season_id = $1)
+               ), 0)::bigint AS unpaid_expired_units,
+               COALESCE((
+                   SELECT SUM(bi.quantity) FROM booking_items bi
+                   JOIN bookings b ON b.id = bi.booking_id
+                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false AND b.booking_status = 'CANCELLED'
+                     AND ($1::uuid IS NULL OR b.season_id = $1)
+               ), 0)::bigint AS cancelled_units,
+               COALESCE((
+                   SELECT SUM(bi.quantity) FROM booking_items bi
+                   JOIN bookings b ON b.id = bi.booking_id
+                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false AND b.fulfilment_status IN ('DISPATCHED', 'COLLECTED', 'DELIVERED', 'COMPLETED')
+                     AND ($1::uuid IS NULL OR b.season_id = $1)
+               ), 0)::bigint AS handover_units,
+               COALESCE((
+                   SELECT SUM(bi.line_total_paise) / NULLIF(SUM(bi.quantity), 0)
+                   FROM booking_items bi
+                   JOIN bookings b ON b.id = bi.booking_id
+                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false AND b.booking_status != 'CANCELLED'
+               ), 0)::bigint AS avg_agreed_price_paise
+        FROM plant_varieties pv
+        WHERE pv.is_active = true
+          AND ($2::uuid IS NULL OR pv.id = $2)
+        ORDER BY pv.name ASC
+        "#,
+    )
+    .bind(params.season_id)
+    .bind(params.variety_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut variety_demand: Vec<Value> = Vec::with_capacity(variety_rows.len());
+    for vr in variety_rows {
+        let vid: Uuid = vr.try_get("id")?;
+        let ready_stock: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(quality_approved_qty - safety_buffer_qty - reserved_qty - allocated_qty), 0)::bigint FROM inventory_balances WHERE plant_variety_id = $1 AND ($2::uuid IS NULL OR season_id = $2) AND ($3::uuid IS NULL OR nursery_location_id = $3)",
+        )
+        .bind(vid)
+        .bind(params.season_id)
+        .bind(params.location_id)
+        .fetch_one(&state.pool)
+        .await?;
+
+        variety_demand.push(json!({
+            "varietyId": vid,
+            "slug": vr.try_get::<String, _>("slug").ok(),
+            "name": vr.try_get::<String, _>("name").ok(),
+            "varietyCode": vr.try_get::<String, _>("variety_code").ok(),
+            "labelHistory": vr.try_get::<Vec<String>, _>("label_history").unwrap_or_default(),
+            "requestedUnits": vr.try_get::<i64, _>("requested_units").unwrap_or(0),
+            "confirmedUnits": vr.try_get::<i64, _>("confirmed_units").unwrap_or(0),
+            "unpaidExpiredUnits": vr.try_get::<i64, _>("unpaid_expired_units").unwrap_or(0),
+            "cancelledUnits": vr.try_get::<i64, _>("cancelled_units").unwrap_or(0),
+            "handoverUnits": vr.try_get::<i64, _>("handover_units").unwrap_or(0),
+            "readyStock": ready_stock,
+            "avgAgreedPricePaise": vr.try_get::<i64, _>("avg_agreed_price_paise").unwrap_or(0).to_string(),
+        }));
+    }
+
+    // 3. Stock & Quality rows (preserve negative discrepancies!)
+    let stock_rows = sqlx::query(
+        r#"
+        SELECT ib.id, pv.id AS variety_id, pv.name AS variety_name, nl.name AS location_name,
+               ib.physical_qty, ib.quality_approved_qty, ib.safety_buffer_qty,
+               ib.reserved_qty, ib.allocated_qty, ib.bookable_future_qty,
+               ib.damaged_qty, ib.rejected_qty, ib.mortality_qty
+        FROM inventory_balances ib
+        JOIN plant_varieties pv ON pv.id = ib.plant_variety_id
+        JOIN nursery_locations nl ON nl.id = ib.nursery_location_id
+        WHERE ($1::uuid IS NULL OR ib.season_id = $1)
+          AND ($2::uuid IS NULL OR ib.plant_variety_id = $2)
+          AND ($3::uuid IS NULL OR ib.nursery_location_id = $3)
+        ORDER BY pv.name ASC
+        "#,
+    )
+    .bind(params.season_id)
+    .bind(params.variety_id)
+    .bind(params.location_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut uncommitted_ready_total = 0_i64;
+    let stock_breakdown: Vec<Value> = stock_rows
+        .into_iter()
+        .map(|sr| {
+            let qa = sr.try_get::<i32, _>("quality_approved_qty").unwrap_or(0);
+            let sb = sr.try_get::<i32, _>("safety_buffer_qty").unwrap_or(0);
+            let res = sr.try_get::<i32, _>("reserved_qty").unwrap_or(0);
+            let alloc = sr.try_get::<i32, _>("allocated_qty").unwrap_or(0);
+            let uncommitted = qa - sb - res - alloc;
+            uncommitted_ready_total += i64::from(uncommitted);
+            json!({
+                "id": sr.try_get::<Uuid, _>("id").ok(),
+                "varietyId": sr.try_get::<Uuid, _>("variety_id").ok(),
+                "varietyName": sr.try_get::<String, _>("variety_name").ok(),
+                "locationName": sr.try_get::<String, _>("location_name").ok(),
+                "physicalQty": sr.try_get::<i32, _>("physical_qty").unwrap_or(0),
+                "qcPassedQty": qa,
+                "safetyBufferQty": sb,
+                "activeHoldsQty": res,
+                "allocatedQty": alloc,
+                "uncommittedReadyQty": uncommitted,
+                "hasNegativeDiscrepancy": uncommitted < 0,
+                "bookableFutureQty": sr.try_get::<i32, _>("bookable_future_qty").unwrap_or(0),
+                "lossQty": sr.try_get::<i32, _>("damaged_qty").unwrap_or(0)
+                    + sr.try_get::<i32, _>("rejected_qty").unwrap_or(0)
+                    + sr.try_get::<i32, _>("mortality_qty").unwrap_or(0),
+            })
+        })
+        .collect();
+
+    // 4. Financial Exceptions & Weekly Cash Series (gated by can_view_financials)
+    let mut weekly_cash: Vec<Value> = Vec::new();
+    let mut method_totals: Vec<Value> = Vec::new();
+    let mut exceptions_summary = json!({ "restricted": true });
+
+    if can_view_financials {
+        let wk_rows = sqlx::query(
+            r#"
+            SELECT date_trunc('week', recorded_at AT TIME ZONE 'Asia/Kolkata')::date AS wk,
+                   COALESCE(SUM(CASE WHEN entry_type = 'VERIFIED_RECEIPT' THEN amount_paise ELSE 0 END), 0)::bigint AS cash_in,
+                   COALESCE(SUM(CASE WHEN entry_type = 'REFUND_COMPLETED' THEN amount_paise ELSE 0 END), 0)::bigint AS refunds_out
+            FROM financial_ledger_entries
+            GROUP BY 1
+            ORDER BY 1 ASC
+            LIMIT 26
+            "#,
+        )
+        .fetch_all(&state.pool)
+        .await?;
+
+        weekly_cash = wk_rows
+            .into_iter()
+            .map(|w| {
+                json!({
+                    "weekStart": w.try_get::<chrono::NaiveDate, _>("wk").ok(),
+                    "cashInPaise": w.try_get::<i64, _>("cash_in").unwrap_or(0).to_string(),
+                    "refundsOutPaise": w.try_get::<i64, _>("refunds_out").unwrap_or(0).to_string(),
+                })
+            })
+            .collect();
+
+        let meth_rows = sqlx::query(
+            r#"
+            SELECT payment_method::text, COALESCE(receiving_account_label, 'Default Official Account') AS account_label,
+                   COUNT(*)::bigint AS tx_count,
+                   COALESCE(SUM(verified_amount_paise), 0)::bigint AS total_paise
+            FROM payments
+            WHERE status = 'VERIFIED'
+            GROUP BY 1, 2
+            ORDER BY total_paise DESC
+            "#,
+        )
+        .fetch_all(&state.pool)
+        .await?;
+
+        method_totals = meth_rows
+            .into_iter()
+            .map(|m| {
+                json!({
+                    "paymentMethod": m.try_get::<String, _>("payment_method").ok(),
+                    "accountLabel": m.try_get::<String, _>("account_label").ok(),
+                    "count": m.try_get::<i64, _>("tx_count").unwrap_or(0),
+                    "totalPaise": m.try_get::<i64, _>("total_paise").unwrap_or(0).to_string(),
+                })
+            })
+            .collect();
+
+        let dup_utr: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE is_duplicate_flagged = true AND status != 'REJECTED'")
+            .fetch_one(&state.pool)
+            .await?;
+        let reversed_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE status = 'REVERSED'")
+            .fetch_one(&state.pool)
+            .await?;
+        let approved_unpaid_refunds: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM refund_requests WHERE status = 'APPROVED'")
+            .fetch_one(&state.pool)
+            .await?;
+        let claimed_pending_paise: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(claimed_amount_paise), 0)::bigint FROM payments WHERE status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')",
+        )
+        .fetch_one(&state.pool)
+        .await?;
+
+        exceptions_summary = json!({
+            "restricted": false,
+            "duplicateReferences": dup_utr,
+            "reversedPayments": reversed_cnt,
+            "approvedUnpaidRefunds": approved_unpaid_refunds,
+            "claimedPendingPaise": claimed_pending_paise.to_string(),
+        });
+    }
+
+    let net_cash_movement = cash_in_paise - refunds_out_paise;
+    let net_credited_paise = calculate_net_verified_paise(cash_in_paise, refunds_out_paise, reversals_paise);
+
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "asOf": now,
+            "canViewFinancials": can_view_financials,
+            "overview": {
+                "cashInPaise": if can_view_financials { Some(cash_in_paise.to_string()) } else { None },
+                "refundsOutPaise": if can_view_financials { Some(refunds_out_paise.to_string()) } else { None },
+                "netCashMovementPaise": if can_view_financials { Some(net_cash_movement.to_string()) } else { None },
+                "netCreditedPaise": if can_view_financials { Some(net_credited_paise.to_string()) } else { None },
+                "reversalsPaise": if can_view_financials { Some(reversals_paise.to_string()) } else { None },
+                "confirmedOrderValuePaise": confirmed_order_value_paise.to_string(),
+                "cancelledOrderValuePaise": cancelled_order_value_paise.to_string(),
+                "balanceStillDuePaise": balance_still_due_paise.to_string(),
+                "plantsConfirmed": plants_confirmed,
+                "uncommittedReadyStock": uncommitted_ready_total,
+                "handoverDue7Days": handover_due_7d
+            },
+            "money": {
+                "weeklyCashSeries": weekly_cash,
+                "methodTotals": method_totals,
+                "exceptions": exceptions_summary,
+                "pipeline": {
+                    "awaitingAdvanceCount": awaiting_advance_count,
+                    "proofUnderReviewCount": proof_under_review_count,
+                    "under10PercentCount": under_10_pct_count
+                },
+                "agingBuckets": {
+                    "notRequestedPaise": aging_not_requested.to_string(),
+                    "requestedNotDuePaise": aging_not_due.to_string(),
+                    "dueTodayPaise": aging_due_today.to_string(),
+                    "overdue1To7Paise": aging_1_7.to_string(),
+                    "overdue8To30Paise": aging_8_30.to_string(),
+                    "overdue31PlusPaise": aging_31_plus.to_string(),
+                    "noDueDatePaise": aging_no_due_date.to_string(),
+                },
+                "overdueRows": overdue_rows.into_iter().take(15).collect::<Vec<_>>()
+            },
+            "demand": {
+                "varieties": variety_demand,
+                "cohortFunnel": {
+                    "reserved": cohort_reserved,
+                    "advanceVerified": cohort_advance_verified,
+                    "fullyPaid": cohort_fully_paid,
+                    "handedOver": cohort_handed_over
+                },
+                "sources": source_map.into_iter().map(|(k, v)| json!({
+                    "source": k,
+                    "validBookings": v.valid_bookings,
+                    "confirmedBookings": v.confirmed_bookings,
+                    "fulfilledPlants": v.fulfilled_plants,
+                })).collect::<Vec<_>>()
+            },
+            "stockAndQuality": {
+                "breakdown": stock_breakdown
+            },
+            "dispatchAndPickup": {
+                "dueThisWeek": due_this_week,
+                "readyButUnpaid": ready_but_unpaid,
+                "paidButNotReady": paid_but_not_ready,
+                "authorizedToLoad": authorized_to_load,
+                "handedOverPickup": handed_over_pickup,
+                "handedOverTransporter": handed_over_transporter,
+                "withoutPromiseDate": without_promise_date,
+                "blockedOrders": blocked_orders.into_iter().take(15).collect::<Vec<_>>()
+            }
+        }
+    })))
 }

@@ -1,3 +1,4 @@
+import { PlantImage } from '../../components/PlantImage';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -243,7 +244,7 @@ export function BookingCheckoutPage() {
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-3">
                           {v.imageUrl && (
-                            <img
+                            <PlantImage
                               src={v.imageUrl}
                               alt={isHi ? v.nameHi : v.name}
                               className="w-12 h-12 rounded-xl object-cover border border-[#DAD3C5] shrink-0"

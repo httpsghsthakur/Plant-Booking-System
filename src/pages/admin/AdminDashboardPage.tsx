@@ -6,14 +6,24 @@ import {
   Boxes,
   CalendarRange,
   CheckSquare,
-  Download,
   FileSpreadsheet,
   Plus,
   Search,
   Send,
   Truck,
 } from 'lucide-react';
-import { apiFetch, formatInrFromPaise } from '../../lib/api';
+import {
+  apiFetch,
+  formatInrFromPaise,
+  formatIstDate,
+  getBookingStatusDisplay,
+  getPaymentStatusDisplay,
+} from '../../lib/api';
+
+interface WorkQueueTile {
+  count: number;
+  topBlocker: string;
+}
 
 interface DashboardData {
   kpis: {
@@ -35,6 +45,14 @@ interface DashboardData {
     pendingCancellations: number;
     duplicateTransactionReferences: number;
   };
+  workQueue?: {
+    proofsToVerify: WorkQueueTile;
+    balancesDue: WorkQueueTile;
+    qcPending: WorkQueueTile;
+    blockedDispatch: WorkQueueTile;
+    readyToLoad: WorkQueueTile;
+    holdExpiring: WorkQueueTile;
+  };
 }
 
 interface SeasonItem {
@@ -55,7 +73,10 @@ interface BookingRow {
   publicReference: string;
   bookingStatus: string;
   paymentStatus: string;
+  fulfilmentStatus: string;
+  operationalHoldReason?: string | null;
   totalPaise: string;
+  netVerifiedPaise?: string;
   customer: { fullName: string; mobile: string };
   items: Array<{ quantity: number }>;
 }
@@ -67,6 +88,8 @@ interface InventoryRow {
   allocatedQty: number;
   qualityApprovedQty: number;
   safetyBufferQty: number;
+  readySellableQty?: number;
+  bookableFutureQty?: number;
   plantVariety: { name: string };
 }
 
@@ -76,9 +99,8 @@ export function AdminDashboardPage() {
   const [bookings, setBookings] = useState<BookingRow[]>([]);
   const [inventory, setInventory] = useState<InventoryRow[]>([]);
   const [demand, setDemand] = useState<Array<{ variety: string; totalPlants: number }>>([]);
-  const [activeTab, setActiveTab] = useState<'BOOKINGS' | 'PAYMENTS' | 'DISPATCH'>('BOOKINGS');
   const [search, setSearch] = useState('');
-  const [msg, setMsg] = useState('');
+  const [searching, setSearching] = useState(false);
 
   const loadAll = () => {
     apiFetch<DashboardData>('/admin/dashboard').then(setData).catch(() => {});
@@ -94,10 +116,12 @@ export function AdminDashboardPage() {
   }, []);
 
   useEffect(() => {
+    setSearching(true);
     const timer = window.setTimeout(() => {
       apiFetch<{ items: BookingRow[] }>(`/admin/bookings?q=${encodeURIComponent(search)}`)
-        .then((r) => setBookings(r.items.slice(0, 6)))
-        .catch(() => {});
+        .then((r) => setBookings(r.items.slice(0, 8)))
+        .catch(() => {})
+        .finally(() => setSearching(false));
     }, search ? 180 : 0);
     return () => window.clearTimeout(timer);
   }, [search]);
@@ -117,6 +141,52 @@ export function AdminDashboardPage() {
     );
   }
 
+  const wq = data.workQueue;
+  const queueTiles = [
+    {
+      title: 'Proofs to verify',
+      count: wq?.proofsToVerify.count ?? data.alerts.paymentsAwaitingVerification,
+      blocker: wq?.proofsToVerify.topBlocker ?? 'Awaiting bank/UPI match',
+      to: '/admin/payments/verification?tab=REVIEW',
+      tone: 'bg-amber-50/90 border-amber-200 text-amber-950',
+    },
+    {
+      title: 'Balances due',
+      count: wq?.balancesDue.count ?? 0,
+      blocker: wq?.balancesDue.topBlocker ?? 'Full payment required before dispatch',
+      to: '/admin/bookings?status=CONFIRMED',
+      tone: 'bg-stone-50 border-stone-200 text-[#17231C]',
+    },
+    {
+      title: 'QC pending',
+      count: wq?.qcPending.count ?? 0,
+      blocker: wq?.qcPending.topBlocker ?? 'Assign lot & mark QC ready',
+      to: '/admin/dispatch?filter=QC_PENDING',
+      tone: 'bg-stone-50 border-stone-200 text-[#17231C]',
+    },
+    {
+      title: 'Blocked dispatch',
+      count: wq?.blockedDispatch.count ?? 0,
+      blocker: wq?.blockedDispatch.topBlocker ?? 'Unpaid, hold, or plants not ready',
+      to: '/admin/dispatch?filter=BLOCKED',
+      tone: 'bg-red-50/80 border-red-200 text-red-950',
+    },
+    {
+      title: 'Ready to load',
+      count: wq?.readyToLoad.count ?? 0,
+      blocker: wq?.readyToLoad.topBlocker ?? 'Cleared for pick list & handover',
+      to: '/admin/dispatch?filter=READY',
+      tone: 'bg-[#E7F2EA]/80 border-[#14452B]/25 text-[#0F3822]',
+    },
+    {
+      title: 'Hold expiring',
+      count: wq?.holdExpiring.count ?? 0,
+      blocker: wq?.holdExpiring.topBlocker ?? '24h hold expiring within 6h',
+      to: '/admin/bookings?status=HOLD_EXPIRING',
+      tone: 'bg-amber-50/70 border-amber-200 text-amber-950',
+    },
+  ];
+
   return (
     <div className="space-y-6">
       {/* Top Bar */}
@@ -130,34 +200,36 @@ export function AdminDashboardPage() {
 
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative">
+            <label htmlFor="dashboard-booking-search" className="sr-only">
+              Search bookings
+            </label>
             <Search className="w-4 h-4 absolute left-3 top-2.5 text-[#17231C]/45" />
             <input
+              id="dashboard-booking-search"
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search bookings, customers..."
-              className="pl-9 pr-3 py-2 rounded-lg bg-white border border-[#214B35]/15 text-xs w-56 sm:w-64"
+              placeholder="Search bookings (ref, grower, mobile)..."
+              className="pl-9 pr-3 py-2 rounded-lg bg-white border border-[#214B35]/15 text-xs w-64 sm:w-72"
             />
           </div>
-          <a
-            href="/api/v1/admin/reports/export"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#14452B] text-white text-xs font-semibold hover:bg-[#0F3822]"
+          <Link
+            to="/admin/bookings?new=1"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#14452B] text-white text-xs font-semibold hover:bg-[#0F3822]"
           >
-            <Download className="w-3.5 h-3.5" />
-            Export CSV
-          </a>
+            <Plus className="w-3.5 h-3.5" />
+            New booking
+          </Link>
         </div>
       </div>
-
-      {msg && <div className="p-3 rounded-lg bg-emerald-50 text-emerald-800 text-xs font-medium">{msg}</div>}
 
       {/* 7 KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
         {[
           { label: 'Total Bookings', value: data.kpis.totalBookings.toLocaleString() },
           { label: 'Plants Booked', value: data.kpis.plantsBooked.toLocaleString() },
-          { label: 'Total Booking Value', value: formatInrFromPaise(data.kpis.totalBookingValuePaise) },
-          { label: 'Verified Collected', value: formatInrFromPaise(data.kpis.netVerifiedPaymentsPaise) },
+          { label: 'Gross Booking Value', value: formatInrFromPaise(data.kpis.totalBookingValuePaise) },
+          { label: 'Net Verified Collected', value: formatInrFromPaise(data.kpis.netVerifiedPaymentsPaise) },
           { label: 'Outstanding', value: formatInrFromPaise(data.kpis.outstandingBalancePaise) },
           { label: 'Fully Paid', value: data.kpis.fullyPaidBookings.toLocaleString() },
           { label: 'Plants Dispatched', value: data.kpis.plantsDispatched.toLocaleString() },
@@ -169,75 +241,41 @@ export function AdminDashboardPage() {
         ))}
       </div>
 
-      {/* Prioritized Work Queue — Leads with actionable blockers */}
+      {/* Work Queue */}
       <div className="bg-white rounded-xl border border-[#214B35]/15 p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-bold text-sm text-[#14452B]">Operations Work Queue — Needs Action</h2>
-          <span className="text-[11px] text-[#17231C]/60">Prioritized blockers across payments, readiness &amp; refunds</span>
+          <h2 className="font-bold text-sm text-[#14452B]">Operations Work Queue</h2>
+          <span className="text-[11px] text-[#17231C]/60">
+            Live blockers across payment verification, 24h holds, QC &amp; dispatch
+          </span>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-          <Link
-            to="/admin/payments/verification"
-            className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 hover:bg-amber-100/70 transition-colors flex flex-col justify-between gap-2"
-          >
-            <div>
-              <p className="font-bold text-amber-900">Pending Payment Reviews</p>
-              <p className="text-xl font-extrabold text-amber-950 mt-0.5 tabular-nums">
-                {data.alerts.paymentsAwaitingVerification}
-              </p>
-            </div>
-            <span className="font-semibold text-amber-900 underline">Review Proofs →</span>
-          </Link>
-
-          <Link
-            to="/admin/dispatch"
-            className="p-3.5 rounded-xl bg-[#E7F2EA]/70 border border-[#14452B]/20 hover:bg-[#E7F2EA] transition-colors flex flex-col justify-between gap-2"
-          >
-            <div>
-              <p className="font-bold text-[#14452B]">Fully Paid / Readiness Queue</p>
-              <p className="text-xl font-extrabold text-[#0F3822] mt-0.5 tabular-nums">
-                {data.kpis.fullyPaidBookings}
-              </p>
-            </div>
-            <span className="font-semibold text-[#14452B] underline">Mark Ready / Dispatch →</span>
-          </Link>
-
-          <Link
-            to="/admin/refunds"
-            className="p-3.5 rounded-xl bg-stone-50 border border-stone-200 hover:bg-stone-100 transition-colors flex flex-col justify-between gap-2"
-          >
-            <div>
-              <p className="font-bold text-[#17231C]">Pending Cancellations / Refunds</p>
-              <p className="text-xl font-extrabold text-[#17231C] mt-0.5 tabular-nums">
-                {data.alerts.pendingCancellations}
-              </p>
-            </div>
-            <span className="font-semibold text-[#14452B] underline">Review Requests →</span>
-          </Link>
-
-          <Link
-            to="/admin/bookings"
-            className="p-3.5 rounded-xl bg-stone-50 border border-stone-200 hover:bg-stone-100 transition-colors flex flex-col justify-between gap-2"
-          >
-            <div>
-              <p className="font-bold text-[#17231C]">24h Unpaid / Pending Bookings</p>
-              <p className="text-xl font-extrabold text-[#17231C] mt-0.5 tabular-nums">
-                {data.kpis.pendingBookings}
-              </p>
-            </div>
-            <span className="font-semibold text-[#14452B] underline">Inspect Bookings →</span>
-          </Link>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+          {queueTiles.map((tile) => (
+            <Link
+              key={tile.title}
+              to={tile.to}
+              className={`p-3.5 rounded-xl border transition-colors hover:brightness-95 flex flex-col justify-between gap-2 ${tile.tone}`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="font-bold">{tile.title}</p>
+                  <p className="text-[11px] opacity-75 mt-0.5">{tile.blocker}</p>
+                </div>
+                <span className="text-xl font-extrabold tabular-nums">{tile.count}</span>
+              </div>
+              <span className="font-semibold underline text-[11px]">Open queue →</span>
+            </Link>
+          ))}
         </div>
       </div>
 
-      {/* Middle Grid: Season Control Centre + Season Timeline + Seasonal Analytics + Quick Actions */}
+      {/* Middle Grid: Season Status (Read-Only) + Demand Chart + Quick Actions */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Season Control Centre */}
         <div className="lg:col-span-5 bg-white rounded-xl border border-[#214B35]/10 p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <CalendarRange className="w-4 h-4 text-[#14452B]" />
-              <h2 className="font-bold text-sm text-[#17231C]">Season Control Centre</h2>
+              <h2 className="font-bold text-sm text-[#17231C]">Active Season Summary</h2>
               {activeSeason && (
                 <span className="px-2 py-0.5 rounded-full bg-[#E7F2EA] text-[#14452B] text-[11px] font-semibold">
                   {activeSeason.status}
@@ -245,58 +283,45 @@ export function AdminDashboardPage() {
               )}
             </div>
             <Link to="/admin/seasons" className="text-xs font-semibold text-[#14452B] hover:underline">
-              Manage All →
+              Seasons &amp; Booking →
             </Link>
           </div>
 
           {activeSeason ? (
-            <>
-              <div className="grid grid-cols-2 gap-3 text-xs bg-[#F5F7F5] p-3 rounded-lg">
-                <div>
-                  <p className="text-[#17231C]/60">Booking Status</p>
-                  <p className="font-bold text-[#14452B]">{activeSeason.status}</p>
-                </div>
-                <div>
-                  <p className="text-[#17231C]/60">Dispatch Operations</p>
-                  <p className="font-bold text-[#17231C]">{activeSeason.dispatchStatus}</p>
-                </div>
-                <div>
-                  <p className="text-[#17231C]/60">Booking Opens</p>
-                  <p className="font-semibold">{new Date(activeSeason.bookingOpensAt).toLocaleDateString('en-IN')}</p>
-                </div>
-                <div>
-                  <p className="text-[#17231C]/60">Booking Closes</p>
-                  <p className="font-semibold">{new Date(activeSeason.bookingClosesAt).toLocaleDateString('en-IN')}</p>
-                </div>
-                <div>
-                  <p className="text-[#17231C]/60">Dispatch Start</p>
-                  <p className="font-semibold">{new Date(activeSeason.expectedDispatchStart).toLocaleDateString('en-IN')}</p>
-                </div>
-                <div>
-                  <p className="text-[#17231C]/60">Dispatch End</p>
-                  <p className="font-semibold">{new Date(activeSeason.expectedDispatchEnd).toLocaleDateString('en-IN')}</p>
-                </div>
+            <div className="grid grid-cols-2 gap-3 text-xs bg-[#F5F7F5] p-3 rounded-lg">
+              <div>
+                <p className="text-[#17231C]/60">Booking Status</p>
+                <p className="font-bold text-[#14452B]">{activeSeason.status}</p>
               </div>
-
-              <div className="flex items-center justify-between pt-1 text-xs">
-                <p className="text-[#17231C]/65">Season &amp; dispatch changes require confirmation</p>
-                <Link
-                  to="/admin/seasons"
-                  className="px-3 py-1.5 rounded-lg font-semibold bg-[#14452B] text-white hover:bg-[#0F3822]"
-                >
-                  Manage Season →
-                </Link>
+              <div>
+                <p className="text-[#17231C]/60">Dispatch Operations</p>
+                <p className="font-bold text-[#17231C]">{activeSeason.dispatchStatus}</p>
               </div>
-            </>
+              <div>
+                <p className="text-[#17231C]/60">Booking Opens</p>
+                <p className="font-semibold">{formatIstDate(activeSeason.bookingOpensAt)}</p>
+              </div>
+              <div>
+                <p className="text-[#17231C]/60">Booking Closes</p>
+                <p className="font-semibold">{formatIstDate(activeSeason.bookingClosesAt)}</p>
+              </div>
+              <div>
+                <p className="text-[#17231C]/60">Dispatch Start</p>
+                <p className="font-semibold">{formatIstDate(activeSeason.expectedDispatchStart)}</p>
+              </div>
+              <div>
+                <p className="text-[#17231C]/60">Dispatch End</p>
+                <p className="font-semibold">{formatIstDate(activeSeason.expectedDispatchEnd)}</p>
+              </div>
+            </div>
           ) : (
             <p className="text-xs text-[#17231C]/65">No season configured yet.</p>
           )}
         </div>
 
-        {/* Seasonal Analytics Chart */}
         <div className="lg:col-span-4 bg-white rounded-xl border border-[#214B35]/10 p-5 space-y-3">
           <h2 className="font-bold text-sm text-[#17231C]">Seasonal Variety Demand</h2>
-          <div className="h-52">
+          <div className="h-44">
             {demand.length === 0 ? (
               <p className="text-xs text-[#17231C]/60">No booking demand data yet.</p>
             ) : (
@@ -312,7 +337,6 @@ export function AdminDashboardPage() {
           </div>
         </div>
 
-        {/* Quick Actions */}
         <div className="lg:col-span-3 bg-white rounded-xl border border-[#214B35]/10 p-5 space-y-3">
           <h2 className="font-bold text-sm text-[#17231C]">Quick Actions</h2>
           <div className="grid grid-cols-2 gap-2 text-xs">
@@ -334,11 +358,11 @@ export function AdminDashboardPage() {
             </Link>
             <Link to="/admin/imports" className="p-2.5 rounded-lg bg-[#F5F7F5] hover:bg-[#E7F2EA] flex flex-col items-center gap-1 text-center font-medium">
               <FileSpreadsheet className="w-4 h-4 text-[#14452B]" />
-              <span>Import CSV</span>
+              <span>CSV Imports</span>
             </Link>
-            <Link to="/admin/seasons" className="p-2.5 rounded-lg bg-[#F5F7F5] hover:bg-[#E7F2EA] flex flex-col items-center gap-1 text-center font-medium">
+            <Link to="/admin/analytics" className="p-2.5 rounded-lg bg-[#F5F7F5] hover:bg-[#E7F2EA] flex flex-col items-center gap-1 text-center font-medium">
               <Send className="w-4 h-4 text-[#14452B]" />
-              <span>Reminders</span>
+              <span>Reports</span>
             </Link>
             <Link to="/admin/refunds" className="p-2.5 rounded-lg bg-[#F5F7F5] hover:bg-[#E7F2EA] flex flex-col items-center gap-1 text-center font-medium">
               <Bell className="w-4 h-4 text-[#14452B]" />
@@ -352,64 +376,90 @@ export function AdminDashboardPage() {
         </div>
       </div>
 
-      {/* Bottom Grid: Recent Bookings Table + Inventory & Variety Availability */}
+      {/* Bottom Grid: Recent Bookings Search Results + Ready vs Future Stock */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-7 bg-white rounded-xl border border-[#214B35]/10 p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex gap-3 text-xs font-semibold items-center">
-              <button
-                type="button"
-                onClick={() => setActiveTab('BOOKINGS')}
-                className={activeTab === 'BOOKINGS' ? 'text-[#14452B] border-b-2 border-[#14452B] pb-1' : 'text-[#17231C]/60 pb-1'}
-              >
-                Recent Bookings ({bookings.length})
-              </button>
-              <Link to="/admin/payments/verification" className="text-[#17231C]/60 hover:text-[#14452B] pb-1">
-                Payment Verification ({data.alerts.paymentsAwaitingVerification})
-              </Link>
-              <Link to="/admin/dispatch" className="text-[#17231C]/60 hover:text-[#14452B] pb-1">
-                Dispatch Queue
-              </Link>
+            <div>
+              <h2 className="font-bold text-sm text-[#17231C]">
+                {search.trim() ? `Booking Search Results (${bookings.length})` : `Recent Bookings (${bookings.length})`}
+              </h2>
+              <p className="text-[11px] text-[#17231C]/60">
+                Scope: active bookings by booking reference, customer name, or mobile.
+              </p>
             </div>
+            <Link to="/admin/bookings" className="text-xs font-semibold text-[#14452B] hover:underline">
+              All Bookings →
+            </Link>
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-[#214B35]/10 text-[#17231C]/60 uppercase">
-                <tr>
-                  <th className="py-2 pr-3">Booking ID</th>
-                  <th className="py-2 pr-3">Customer</th>
-                  <th className="py-2 pr-3">Qty</th>
-                  <th className="py-2 pr-3">Total Value</th>
-                  <th className="py-2 pr-3">Payment</th>
-                  <th className="py-2">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#214B35]/10">
-                {bookings.map((b) => (
-                  <tr key={b.id}>
-                    <td className="py-2.5 pr-3 font-semibold text-[#14452B]">{b.publicReference}</td>
-                    <td className="py-2.5 pr-3">{b.customer.fullName}</td>
-                    <td className="py-2.5 pr-3">{b.items.reduce((s, i) => s + i.quantity, 0)}</td>
-                    <td className="py-2.5 pr-3 font-semibold">{formatInrFromPaise(b.totalPaise)}</td>
-                    <td className="py-2.5 pr-3">{b.paymentStatus}</td>
-                    <td className="py-2.5">
-                      <span className="px-2 py-0.5 rounded-full bg-[#E7F2EA] text-[#14452B] font-semibold">
-                        {b.bookingStatus}
-                      </span>
-                    </td>
+            {searching ? (
+              <p className="py-6 text-center text-xs text-[#17231C]/60">Searching bookings...</p>
+            ) : bookings.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[#17231C]/65 space-y-2">
+                <p>No bookings matched "{search.trim()}".</p>
+                {search.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    className="px-3 py-1 rounded-lg border border-stone-300 font-semibold hover:bg-stone-50"
+                  >
+                    Clear search
+                  </button>
+                )}
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[#214B35]/10 text-[#17231C]/60 uppercase">
+                  <tr>
+                    <th className="py-2 pr-3">Booking ID</th>
+                    <th className="py-2 pr-3">Customer</th>
+                    <th className="py-2 pr-3">Net Verified</th>
+                    <th className="py-2 pr-3">Total</th>
+                    <th className="py-2 pr-3">Payment</th>
+                    <th className="py-2">Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-[#214B35]/10">
+                  {bookings.map((b) => {
+                    const disp = getBookingStatusDisplay(b.bookingStatus, b.operationalHoldReason);
+                    const badgeClass =
+                      disp.tone === 'emerald'
+                        ? 'bg-[#E7F2EA] text-[#14452B]'
+                        : disp.tone === 'red'
+                          ? 'bg-red-100 text-red-800'
+                          : disp.tone === 'amber'
+                            ? 'bg-amber-100 text-amber-900'
+                            : 'bg-stone-100 text-stone-700';
+                    return (
+                      <tr key={b.id}>
+                        <td className="py-2.5 pr-3 font-semibold text-[#14452B]">{b.publicReference}</td>
+                        <td className="py-2.5 pr-3">{b.customer.fullName}</td>
+                        <td className="py-2.5 pr-3 font-semibold tabular-nums">
+                          {formatInrFromPaise(b.netVerifiedPaise ?? '0')}
+                        </td>
+                        <td className="py-2.5 pr-3 tabular-nums">{formatInrFromPaise(b.totalPaise)}</td>
+                        <td className="py-2.5 pr-3">{getPaymentStatusDisplay(b.paymentStatus)}</td>
+                        <td className="py-2.5">
+                          <span className={`px-2 py-0.5 rounded-full font-semibold ${badgeClass}`}>
+                            {disp.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
 
         <div className="lg:col-span-5 bg-white rounded-xl border border-[#214B35]/10 p-5 space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="font-bold text-sm text-[#17231C]">Inventory &amp; Variety Availability</h2>
+            <h2 className="font-bold text-sm text-[#17231C]">Stock Readiness</h2>
             <Link to="/admin/inventory" className="text-xs font-semibold text-[#14452B] hover:underline">
-              Manage →
+              Manage Lots →
             </Link>
           </div>
           <div className="overflow-x-auto">
@@ -417,23 +467,22 @@ export function AdminDashboardPage() {
               <thead className="border-b border-[#214B35]/10 text-[#17231C]/60 uppercase">
                 <tr>
                   <th className="py-2 pr-2">Variety</th>
-                  <th className="py-2 pr-2">Physical</th>
-                  <th className="py-2 pr-2">Reserved</th>
-                  <th className="py-2">Available</th>
+                  <th className="py-2 pr-2">Sellable Now</th>
+                  <th className="py-2 pr-2">Future</th>
+                  <th className="py-2">Reserved</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#214B35]/10">
                 {inventory.map((inv) => {
-                  const avail = Math.max(
-                    0,
-                    inv.qualityApprovedQty - inv.safetyBufferQty - inv.reservedQty - inv.allocatedQty
-                  );
+                  const readyNow =
+                    inv.readySellableQty ??
+                    Math.max(0, inv.qualityApprovedQty - inv.safetyBufferQty - inv.reservedQty - inv.allocatedQty);
                   return (
                     <tr key={inv.id}>
                       <td className="py-2.5 pr-2 font-medium">{inv.plantVariety.name}</td>
-                      <td className="py-2.5 pr-2">{inv.physicalQty.toLocaleString()}</td>
-                      <td className="py-2.5 pr-2">{inv.reservedQty.toLocaleString()}</td>
-                      <td className="py-2.5 font-semibold text-[#14452B]">{avail.toLocaleString()}</td>
+                      <td className="py-2.5 pr-2 font-semibold text-[#14452B]">{readyNow.toLocaleString()}</td>
+                      <td className="py-2.5 pr-2 text-[#17231C]/75">{(inv.bookableFutureQty ?? 0).toLocaleString()}</td>
+                      <td className="py-2.5">{inv.reservedQty.toLocaleString()}</td>
                     </tr>
                   );
                 })}

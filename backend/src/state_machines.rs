@@ -34,8 +34,9 @@ pub fn assert_individual_payment_transition(from: &str, to: &str) -> Result<(), 
         return Ok(());
     }
     let allowed = match from {
-        "SUBMITTED" => matches!(to, "UNDER_REVIEW" | "VERIFIED" | "REJECTED"),
-        "UNDER_REVIEW" => matches!(to, "VERIFIED" | "REJECTED"),
+        "SUBMITTED" => matches!(to, "UNDER_REVIEW" | "NEEDS_CLARIFICATION" | "VERIFIED" | "REJECTED"),
+        "UNDER_REVIEW" => matches!(to, "NEEDS_CLARIFICATION" | "VERIFIED" | "REJECTED"),
+        "NEEDS_CLARIFICATION" => matches!(to, "SUBMITTED" | "UNDER_REVIEW" | "VERIFIED" | "REJECTED"),
         "VERIFIED" => matches!(to, "REVERSED"),
         _ => false,
     };

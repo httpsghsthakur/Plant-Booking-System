@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Eye, X } from 'lucide-react';
-import { apiFetch, formatInrFromPaise } from '../../lib/api';
+import { apiFetch, formatInrFromPaise, formatIstDateTime } from '../../lib/api';
+import { getSupabaseAccessToken } from '../../lib/supabase';
 import { Modal } from '../../components/Modal';
 
 interface PaymentProof {
@@ -13,39 +14,79 @@ interface PaymentProof {
   createdAt?: string;
 }
 
+interface LedgerEntry {
+  id: string;
+  entryType: string;
+  amountPaise: string;
+  sourceReference?: string | null;
+  recordedAt: string;
+}
+
 interface PaymentQueueItem {
   id: string;
   publicReference: string;
   paymentMethod: string;
   claimedAmountPaise: string;
   verifiedAmountPaise: string | null;
+  currentlyCreditedPaise?: string;
   transactionReference: string;
   paymentDate: string;
   createdAt?: string;
   verifiedAt?: string | null;
   verificationNotes?: string | null;
+  receivingAccountId?: string | null;
+  receivingAccountLabel?: string | null;
+  clarificationReason?: string | null;
   status: string;
   isDuplicateFlagged: boolean;
+  earliestHoldExpiresAt?: string | null;
   customer: { fullName: string; mobile: string; email?: string | null };
   proofs: PaymentProof[];
   allocations: Array<{
+    allocatedPaise?: string;
     booking: {
       id: string;
       publicReference: string;
       totalPaise: string;
       requiredAdvancePaise?: string;
+      netVerifiedPaise?: string;
+      outstandingPaise?: string;
       bookingStatus?: string;
+      paymentStatus?: string;
+      fulfilmentStatus?: string;
+      operationalHoldReason?: string | null;
+      reservationExpiresAt?: string;
+      ledgerEntries?: LedgerEntry[];
     };
   }>;
 }
 
+type TabKey = 'ALL' | 'REVIEW' | 'AWAITING_PROOF' | 'VERIFIED' | 'NEEDS_CLARIFICATION' | 'REJECTED' | 'REVERSED';
+
+const TABS: Array<{ key: TabKey; label: string }> = [
+  { key: 'REVIEW', label: 'Proofs to review' },
+  { key: 'AWAITING_PROOF', label: 'Awaiting proof' },
+  { key: 'NEEDS_CLARIFICATION', label: 'Needs clarification' },
+  { key: 'VERIFIED', label: 'Verified' },
+  { key: 'REJECTED', label: 'Rejected' },
+  { key: 'REVERSED', label: 'Reversed' },
+  { key: 'ALL', label: 'All' },
+];
+
 export function AdminPaymentsPage() {
   const [payments, setPayments] = useState<PaymentQueueItem[]>([]);
+  const [activeTab, setActiveTab] = useState<TabKey>('REVIEW');
   const [selected, setSelected] = useState<PaymentQueueItem | null>(null);
   const [proofUrl, setProofUrl] = useState<string | null>(null);
   const [verifiedInr, setVerifiedInr] = useState('');
+  const [editMethod, setEditMethod] = useState('UPI');
+  const [editUtr, setEditUtr] = useState('');
+  const [editPayDate, setEditPayDate] = useState('');
+  const [receivingAccount, setReceivingAccount] = useState('Primary Nursery UPI / Bank');
   const [notes, setNotes] = useState('');
-  const [reasonModal, setReasonModal] = useState<{ item: PaymentQueueItem; mode: 'REJECT' | 'REVERSE' } | null>(null);
+  const [accounts, setAccounts] = useState<Array<{ id: string; label: string; upiId?: string; bankName?: string }>>([]);
+  const [confirmVerifyOpen, setConfirmVerifyOpen] = useState(false);
+  const [reasonModal, setReasonModal] = useState<{ item: PaymentQueueItem; mode: 'REJECT' | 'CLARIFY' | 'REVERSE' } | null>(null);
   const [actionReason, setActionReason] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -56,66 +97,133 @@ export function AdminPaymentsPage() {
 
   useEffect(() => {
     load();
+    apiFetch<{ paymentAccounts?: Array<{ id: string; label: string; upiId?: string; bankName?: string }> }>('/company')
+      .then((c) => {
+        if (c.paymentAccounts && c.paymentAccounts.length > 0) {
+          setAccounts(c.paymentAccounts);
+        }
+      })
+      .catch(() => {});
   }, []);
 
+  const filteredPayments = useMemo(() => {
+    return payments.filter((p) => {
+      if (activeTab === 'ALL') return true;
+      if (activeTab === 'REVIEW') {
+        return (p.status === 'SUBMITTED' || p.status === 'UNDER_REVIEW') && p.proofs.length > 0;
+      }
+      if (activeTab === 'AWAITING_PROOF') {
+        return (p.status === 'SUBMITTED' || p.status === 'UNDER_REVIEW') && p.proofs.length === 0;
+      }
+      return p.status === activeTab;
+    });
+  }, [payments, activeTab]);
+
+  const tabCounts = useMemo(() => {
+    const counts: Record<TabKey, number> = {
+      ALL: payments.length,
+      REVIEW: 0,
+      AWAITING_PROOF: 0,
+      VERIFIED: 0,
+      NEEDS_CLARIFICATION: 0,
+      REJECTED: 0,
+      REVERSED: 0,
+    };
+    for (const p of payments) {
+      if (p.status === 'SUBMITTED' || p.status === 'UNDER_REVIEW') {
+        if (p.proofs.length > 0) counts.REVIEW += 1;
+        else counts.AWAITING_PROOF += 1;
+      } else if (p.status in counts) {
+        counts[p.status as TabKey] += 1;
+      }
+    }
+    return counts;
+  }, [payments]);
+
+  const closeSelected = () => {
+    if (proofUrl && proofUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(proofUrl);
+    }
+    setProofUrl(null);
+    setSelected(null);
+  };
+
   const openDetails = async (p: PaymentQueueItem) => {
+    if (proofUrl && proofUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(proofUrl);
+    }
     setSelected(p);
     setProofUrl(null);
     setVerifiedInr((Number(p.claimedAmountPaise) / 100).toString());
+    setEditMethod(p.paymentMethod);
+    setEditUtr(p.transactionReference);
+    setEditPayDate(p.paymentDate.slice(0, 10));
+    setReceivingAccount(p.receivingAccountLabel ?? accounts[0]?.label ?? 'Primary Nursery UPI / Bank');
     setNotes(p.verificationNotes ?? 'Verified against bank/UPI statement');
     if (p.proofs.length > 0 && p.proofs[0]) {
       try {
         const res = await apiFetch<{ url: string }>(`/payments/${p.id}/proofs/${p.proofs[0].id}/url`);
-        setProofUrl(res.url);
+        const token = getSupabaseAccessToken();
+        const apiBase = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '';
+        const targetUrl = res.url.startsWith('http') ? res.url : `${apiBase}${res.url}`;
+        const fileRes = await fetch(targetUrl, {
+          credentials: 'include',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (!fileRes.ok) {
+          throw new Error(`Proof download failed (${fileRes.status})`);
+        }
+        const blob = await fileRes.blob();
+        setProofUrl(URL.createObjectURL(blob));
       } catch {
         setProofUrl(null);
       }
     }
   };
 
-  const handleVerify = async (p: PaymentQueueItem, customInr?: string, customNotes?: string) => {
+  const executeVerify = async () => {
+    if (!selected) return;
     setError('');
     setMessage('');
     try {
-      const paise = customInr ? Math.round(Number(customInr) * 100).toString() : p.claimedAmountPaise;
-      await apiFetch(`/admin/payments/${p.id}/verify`, {
+      const paise = Math.round(Number(verifiedInr) * 100).toString();
+      await apiFetch(`/admin/payments/${selected.id}/verify`, {
         method: 'POST',
         body: JSON.stringify({
           verifiedAmountPaise: paise,
-          notes: customNotes ?? 'Verified against bank/UPI statement',
+          paymentMethod: editMethod,
+          transactionReference: editUtr,
+          paymentDate: editPayDate,
+          receivingAccountLabel: receivingAccount,
+          notes,
         }),
       });
-      setMessage(`Payment ${p.publicReference} verified and posted to ledger.`);
+      setMessage(`Payment ${selected.publicReference} verified and posted to ledger.`);
+      setConfirmVerifyOpen(false);
       setSelected(null);
       load();
     } catch (err) {
+      setConfirmVerifyOpen(false);
       setError(err instanceof Error ? err.message : 'Verification failed');
     }
-  };
-
-  const handleReject = (p: PaymentQueueItem) => {
-    setActionReason('');
-    setReasonModal({ item: p, mode: 'REJECT' });
-  };
-
-  const handleReverse = (p: PaymentQueueItem) => {
-    setActionReason('');
-    setReasonModal({ item: p, mode: 'REVERSE' });
   };
 
   const submitReasonAction = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reasonModal || !actionReason.trim()) return;
     const { item, mode } = reasonModal;
+    const endpoint = mode === 'REJECT' ? 'reject' : mode === 'CLARIFY' ? 'clarify' : 'reverse';
     try {
-      await apiFetch(`/admin/payments/${item.id}/${mode === 'REJECT' ? 'reject' : 'reverse'}`, {
+      await apiFetch(`/admin/payments/${item.id}/${endpoint}`, {
         method: 'POST',
         body: JSON.stringify({ reason: actionReason.trim() }),
       });
       setMessage(
         mode === 'REJECT'
           ? `Payment ${item.publicReference} rejected.`
-          : `Payment ${item.publicReference} reversed and dispatch eligibility recalculated.`
+          : mode === 'CLARIFY'
+            ? `Clarification requested for ${item.publicReference}.`
+            : `Payment ${item.publicReference} reversed and booking/dispatch eligibility recalculated.`,
       );
       setReasonModal(null);
       setSelected(null);
@@ -125,199 +233,314 @@ export function AdminPaymentsPage() {
     }
   };
 
+  const primaryBooking = selected?.allocations[0]?.booking;
+  const verifyAmountPaise = BigInt(Math.max(0, Math.round((Number(verifiedInr) || 0) * 100)));
+  const currentNetPaise = BigInt(primaryBooking?.netVerifiedPaise ?? '0');
+  const projectedNetPaise = currentNetPaise + verifyAmountPaise;
+  const bookingTotalPaise = BigInt(primaryBooking?.totalPaise ?? '0');
+  const reqAdvPaise = BigInt(primaryBooking?.requiredAdvancePaise ?? '0');
+  const projectedOutstanding = bookingTotalPaise > projectedNetPaise ? bookingTotalPaise - projectedNetPaise : 0n;
+  const willConfirm = projectedNetPaise >= reqAdvPaise && reqAdvPaise > 0n;
+
   return (
     <div className="space-y-5">
-      <h1 className="text-2xl font-bold text-[#17231C]">Payment Verification Queue</h1>
+      <div>
+        <h1 className="text-2xl font-bold text-[#17231C]">Payment Verification Queue</h1>
+        <p className="text-xs text-[#17231C]/65">
+          Proof submitted is not money received. Match each transfer against official bank/UPI statements before crediting.
+        </p>
+      </div>
+
+      {/* Status Tabs */}
+      <div className="flex flex-wrap gap-2">
+        {TABS.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            onClick={() => setActiveTab(t.key)}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
+              activeTab === t.key
+                ? 'bg-[#14452B] text-white border-[#14452B]'
+                : 'bg-white text-[#17231C]/75 border-stone-200 hover:bg-stone-50'
+            }`}
+          >
+            {t.label} ({tabCounts[t.key]})
+          </button>
+        ))}
+      </div>
+
       {message && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">{message}</div>}
       {error && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm">{error}</div>}
 
       <div className="space-y-4">
-        {payments.length === 0 ? (
+        {filteredPayments.length === 0 ? (
           <div className="bg-white rounded-xl border border-stone-200 p-8 text-center text-sm text-[#17231C]/65">
-            No payment submissions yet.
+            No payments in this queue.
           </div>
         ) : (
-          payments.map((p) => (
-            <div key={p.id} className="bg-white rounded-xl border border-stone-200 p-5 flex flex-wrap items-center justify-between gap-4 shadow-xs">
-              <div className="space-y-1 text-sm">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-bold text-[#14452B]">{p.publicReference}</span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-[#F6F4EC] text-xs font-semibold">{p.status}</span>
-                  {p.isDuplicateFlagged && (
-                    <span className="px-2 py-0.5 rounded bg-red-100 text-red-800 text-xs font-semibold">
-                      DUPLICATE UTR / IMAGE FLAG
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-[#17231C]/75">
-                  Customer: <strong>{p.customer.fullName}</strong> ({p.customer.mobile}) • Booking:{' '}
-                  <strong>
-                    {p.allocations.length > 0
-                      ? p.allocations.map((a) => `${a.booking.publicReference} (${formatInrFromPaise(a.booking.totalPaise)})`).join(', ')
-                      : 'Unlinked'}
-                  </strong>
-                </p>
-                <p className="text-xs">
-                  UTR: <span className="font-mono font-semibold">{p.transactionReference}</span> • Method: {p.paymentMethod} • Date:{' '}
-                  {new Date(p.paymentDate).toLocaleDateString('en-IN')}
-                </p>
-                <p className="font-bold text-base tabular-nums">
-                  Claimed: {formatInrFromPaise(p.claimedAmountPaise)}
-                  {p.verifiedAmountPaise && (
-                    <span className="ml-3 text-emerald-700 text-xs">
-                      Verified: {formatInrFromPaise(p.verifiedAmountPaise)}
-                    </span>
-                  )}
-                </p>
-              </div>
+          filteredPayments.map((p) => {
+            const isPending = p.status === 'SUBMITTED' || p.status === 'UNDER_REVIEW' || p.status === 'NEEDS_CLARIFICATION';
+            const credited = p.currentlyCreditedPaise ?? (p.status === 'VERIFIED' ? p.verifiedAmountPaise ?? '0' : '0');
+            const firstAlloc = p.allocations[0]?.booking;
+            const expectedAmount = firstAlloc
+              ? BigInt(firstAlloc.netVerifiedPaise ?? '0') < BigInt(firstAlloc.requiredAdvancePaise ?? '0')
+                ? firstAlloc.requiredAdvancePaise ?? firstAlloc.totalPaise
+                : firstAlloc.outstandingPaise ?? firstAlloc.totalPaise
+              : null;
 
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => openDetails(p)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-stone-300 bg-[#F6F4EC] text-xs font-semibold hover:bg-stone-200/70"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  View Details &amp; Proof
-                </button>
-                {(p.status === 'SUBMITTED' || p.status === 'UNDER_REVIEW') && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => handleVerify(p)}
-                      className="px-4 py-2 rounded-lg bg-[#14452B] text-white text-xs font-semibold hover:bg-[#0F3822]"
+            return (
+              <div key={p.id} className="bg-white rounded-xl border border-stone-200 p-5 flex flex-wrap items-center justify-between gap-4 shadow-xs">
+                <div className="space-y-1 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-sm text-[#14452B]">{p.publicReference}</span>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full font-semibold ${
+                        p.status === 'REVERSED' || p.status === 'REJECTED'
+                          ? 'bg-red-100 text-red-800'
+                          : p.status === 'VERIFIED'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-amber-100 text-amber-900'
+                      }`}
                     >
-                      Verify &amp; Post to Ledger
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleReject(p)}
-                      className="px-4 py-2 rounded-lg border border-red-300 text-red-700 text-xs font-semibold"
-                    >
-                      Reject
-                    </button>
-                  </>
-                )}
-                {p.status === 'VERIFIED' && (
+                      {p.status}
+                    </span>
+                    {p.isDuplicateFlagged && (
+                      <span className="px-2 py-0.5 rounded bg-red-100 text-red-800 font-semibold">
+                        DUPLICATE UTR / IMAGE FLAG
+                      </span>
+                    )}
+                    {p.earliestHoldExpiresAt && isPending && (
+                      <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-900 font-semibold">
+                        Hold expires: {formatIstDateTime(p.earliestHoldExpiresAt)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[#17231C]/80">
+                    Customer: <strong>{p.customer.fullName}</strong> ({p.customer.mobile}) • Booking:{' '}
+                    <strong>
+                      {p.allocations.length > 0
+                        ? p.allocations.map((a) => `${a.booking.publicReference} (Total ${formatInrFromPaise(a.booking.totalPaise)})`).join(', ')
+                        : 'Unlinked'}
+                    </strong>
+                  </p>
+                  <p>
+                    UTR: <span className="font-mono font-semibold">{p.transactionReference}</span> • Method: {p.paymentMethod} • Submitted:{' '}
+                    {formatIstDateTime(p.createdAt ?? p.paymentDate)}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-4 pt-1 text-sm font-bold tabular-nums">
+                    <span>Claimed: {formatInrFromPaise(p.claimedAmountPaise)}</span>
+                    {expectedAmount && (
+                      <span className="text-[#17231C]/70 text-xs font-semibold">
+                        Expected due: {formatInrFromPaise(expectedAmount)}
+                      </span>
+                    )}
+                    <span className={Number(credited) > 0 ? 'text-emerald-700' : 'text-red-700'}>
+                      Currently Credited: {formatInrFromPaise(credited)}
+                    </span>
+                    {p.status === 'REVERSED' && p.verifiedAmountPaise && (
+                      <span className="text-xs font-medium text-red-700">
+                        (Previously verified {formatInrFromPaise(p.verifiedAmountPaise)} — Reversed)
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => handleReverse(p)}
-                    className="px-4 py-2 rounded-lg border border-amber-400 text-amber-800 text-xs font-semibold"
+                    onClick={() => openDetails(p)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold ${
+                      isPending
+                        ? 'bg-[#14452B] text-white hover:bg-[#0F3822]'
+                        : 'border border-stone-300 bg-[#F6F4EC] hover:bg-stone-200/70'
+                    }`}
                   >
-                    Reverse Payment
+                    <Eye className="w-3.5 h-3.5" />
+                    {isPending ? 'Review payment' : 'View Details & Proof'}
                   </button>
-                )}
+                  {p.status === 'VERIFIED' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionReason('');
+                        setReasonModal({ item: p, mode: 'REVERSE' });
+                      }}
+                      className="px-4 py-2 rounded-lg border border-amber-400 text-amber-800 text-xs font-semibold"
+                    >
+                      Reverse Payment
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
 
-      {/* Full Payment & Proof Details Modal */}
+      {/* Review / Details Modal */}
       {selected && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-xl">
+          <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-y-auto p-6 space-y-5 shadow-xl text-xs">
             <div className="flex items-center justify-between border-b border-stone-200 pb-3">
               <div>
-                <h2 className="text-lg font-bold text-[#14452B]">{selected.publicReference} — Full Details</h2>
-                <p className="text-xs text-[#17231C]/65">Status: {selected.status}</p>
+                <h2 className="text-lg font-bold text-[#14452B]">{selected.publicReference} — Payment Review</h2>
+                <p className="text-[#17231C]/65">
+                  Status: <strong>{selected.status}</strong> • Currently Credited:{' '}
+                  <strong>{formatInrFromPaise(selected.currentlyCreditedPaise ?? '0')}</strong>
+                </p>
               </div>
-              <button type="button" onClick={() => setSelected(null)} className="p-1.5 rounded-lg hover:bg-stone-100">
+              <button type="button" onClick={closeSelected} className="p-1.5 rounded-lg hover:bg-stone-100">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs bg-[#F6F4EC] p-4 rounded-xl">
-              <div>
-                <p className="text-[#17231C]/60">Customer Name</p>
-                <p className="font-bold text-sm">{selected.customer.fullName}</p>
-              </div>
-              <div>
-                <p className="text-[#17231C]/60">Mobile / Email</p>
-                <p className="font-semibold">
-                  {selected.customer.mobile} {selected.customer.email ? `• ${selected.customer.email}` : ''}
-                </p>
-              </div>
-              <div>
-                <p className="text-[#17231C]/60">Linked Booking(s)</p>
-                <p className="font-bold">
-                  {selected.allocations.map((a) => `${a.booking.publicReference} (Total ${formatInrFromPaise(a.booking.totalPaise)})`).join(', ') || '—'}
-                </p>
-              </div>
-              <div>
-                <p className="text-[#17231C]/60">UTR / Transaction Reference</p>
-                <p className="font-mono font-bold text-sm">{selected.transactionReference}</p>
-              </div>
-              <div>
-                <p className="text-[#17231C]/60">Claimed Amount &amp; Method</p>
-                <p className="font-bold text-sm">
-                  {formatInrFromPaise(selected.claimedAmountPaise)} ({selected.paymentMethod})
-                </p>
-              </div>
-              <div>
-                <p className="text-[#17231C]/60">Payment Date / Submitted</p>
-                <p className="font-semibold">
-                  {new Date(selected.paymentDate).toLocaleDateString('en-IN')}
-                  {selected.createdAt ? ` • Submitted ${new Date(selected.createdAt).toLocaleString('en-IN')}` : ''}
-                </p>
-              </div>
-            </div>
-
-            {/* Proof Preview */}
-            <div className="space-y-2">
-              <h3 className="text-sm font-bold text-[#17231C]">Uploaded Payment Evidence</h3>
-              {selected.proofs.length === 0 ? (
-                <p className="text-xs text-amber-800 bg-amber-50 p-3 rounded-lg">No screenshot uploaded yet.</p>
-              ) : (
-                <div className="border border-stone-200 rounded-xl p-4 space-y-3">
-                  {selected.proofs.map((pr) => (
-                    <div key={pr.id} className="text-xs space-y-1">
-                      <p className="font-semibold">
-                        {pr.originalFilename} • {pr.scanStatus}
-                      </p>
-                      {pr.sha256Hash && (
-                        <p className="font-mono text-[11px] text-[#17231C]/60 break-all">
-                          SHA-256: {pr.sha256Hash}
+            {/* Side-by-side: Proof + Expected/Ledger */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {/* Left: Uploaded Proof */}
+              <div className="space-y-2">
+                <h3 className="text-sm font-bold text-[#17231C]">Uploaded Payment Proof</h3>
+                {selected.proofs.length === 0 ? (
+                  <p className="text-amber-800 bg-amber-50 p-3 rounded-lg">No screenshot uploaded yet.</p>
+                ) : (
+                  <div className="border border-stone-200 rounded-xl p-3 space-y-3">
+                    {selected.proofs.map((pr) => (
+                      <div key={pr.id} className="space-y-1">
+                        <p className="font-semibold">
+                          {pr.originalFilename} • {pr.scanStatus}
                         </p>
-                      )}
-                    </div>
-                  ))}
-                  {proofUrl && (
-                    <div className="space-y-2">
-                      <img
-                        src={proofUrl}
-                        alt="Payment proof"
-                        className="max-h-80 rounded-lg border border-stone-200 object-contain bg-stone-50"
-                      />
-                      <a
-                        href={proofUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-block text-xs font-semibold text-[#14452B] underline"
-                      >
-                        Open full resolution in new tab →
-                      </a>
-                    </div>
+                        {pr.sha256Hash && (
+                          <p className="font-mono text-[10px] text-[#17231C]/60 break-all">SHA-256: {pr.sha256Hash}</p>
+                        )}
+                      </div>
+                    ))}
+                    {proofUrl && (
+                      <div className="space-y-2">
+                        <img
+                          src={proofUrl}
+                          alt="Payment proof"
+                          className="max-h-72 w-full rounded-lg border border-stone-200 object-contain bg-stone-50"
+                        />
+                        <a
+                          href={proofUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-block font-semibold text-[#14452B] underline"
+                        >
+                          Open full resolution →
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Right: Booking Context, Previous Credits & Ledger */}
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-3 bg-[#F6F4EC] p-3.5 rounded-xl">
+                  <div>
+                    <p className="text-[#17231C]/60">Claimed by Customer</p>
+                    <p className="font-bold text-sm">{formatInrFromPaise(selected.claimedAmountPaise)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[#17231C]/60">Currently Credited (This Payment)</p>
+                    <p className="font-bold text-sm text-emerald-800">
+                      {formatInrFromPaise(selected.currentlyCreditedPaise ?? '0')}
+                    </p>
+                  </div>
+                  {primaryBooking && (
+                    <>
+                      <div>
+                        <p className="text-[#17231C]/60">Booking Total / 10% Advance</p>
+                        <p className="font-semibold">
+                          {formatInrFromPaise(primaryBooking.totalPaise)} /{' '}
+                          {formatInrFromPaise(primaryBooking.requiredAdvancePaise ?? '0')}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[#17231C]/60">Previous Net Credits / Remaining</p>
+                        <p className="font-semibold">
+                          {formatInrFromPaise(primaryBooking.netVerifiedPaise ?? '0')} /{' '}
+                          {formatInrFromPaise(primaryBooking.outstandingPaise ?? primaryBooking.totalPaise)}
+                        </p>
+                      </div>
+                    </>
                   )}
                 </div>
-              )}
+
+                {primaryBooking?.ledgerEntries && primaryBooking.ledgerEntries.length > 0 && (
+                  <div className="border border-stone-200 rounded-xl p-3 space-y-2">
+                    <p className="font-bold text-[#14452B]">Booking Payment Ledger</p>
+                    <div className="space-y-1 max-h-40 overflow-y-auto">
+                      {primaryBooking.ledgerEntries.map((le) => (
+                        <div key={le.id} className="flex justify-between text-[11px] py-1 border-b border-stone-100 last:border-0">
+                          <span>
+                            {le.entryType} {le.sourceReference ? `(${le.sourceReference})` : ''}
+                          </span>
+                          <span className="font-bold tabular-nums">{formatInrFromPaise(le.amountPaise)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
-            {(selected.status === 'SUBMITTED' || selected.status === 'UNDER_REVIEW') && (
-              <div className="border-t border-stone-200 pt-4 space-y-3 text-xs">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Reviewer Verification Controls (Pending Proofs Only) */}
+            {(selected.status === 'SUBMITTED' || selected.status === 'UNDER_REVIEW' || selected.status === 'NEEDS_CLARIFICATION') && (
+              <div className="border-t border-stone-200 pt-4 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block font-semibold mb-1">Verified Amount (₹)</label>
+                    <label className="block font-semibold mb-1">Amount Actually Received (₹)</label>
                     <input
                       type="number"
                       step="0.01"
                       value={verifiedInr}
                       onChange={(e) => setVerifiedInr(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Payment Method</label>
+                    <select
+                      value={editMethod}
+                      onChange={(e) => setEditMethod(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300"
+                    >
+                      <option value="UPI">UPI</option>
+                      <option value="BANK_TRANSFER">Bank Transfer</option>
+                      <option value="NEFT_RTGS_IMPS">NEFT / RTGS / IMPS</option>
+                      <option value="CASH_AT_NURSERY">Cash at Nursery</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">UTR / Bank Reference</label>
+                    <input
+                      type="text"
+                      value={editUtr}
+                      onChange={(e) => setEditUtr(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Credit Date</label>
+                    <input
+                      type="date"
+                      value={editPayDate}
+                      onChange={(e) => setEditPayDate(e.target.value)}
                       className="w-full px-3 py-2 rounded-lg border border-stone-300"
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold mb-1">Verification Notes</label>
+                    <label className="block font-semibold mb-1">Receiving Account</label>
+                    <input
+                      type="text"
+                      value={receivingAccount}
+                      onChange={(e) => setReceivingAccount(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Reviewer Note</label>
                     <input
                       type="text"
                       value={notes}
@@ -326,20 +549,34 @@ export function AdminPaymentsPage() {
                     />
                   </div>
                 </div>
-                <div className="flex justify-end gap-2">
+
+                <div className="flex flex-wrap justify-end gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => handleReject(selected)}
-                    className="px-4 py-2 rounded-lg border border-red-300 text-red-700 font-semibold"
+                    onClick={() => {
+                      setActionReason('');
+                      setReasonModal({ item: selected, mode: 'CLARIFY' });
+                    }}
+                    className="px-4 py-2 rounded-lg border border-amber-400 text-amber-800 font-semibold"
                   >
-                    Reject
+                    Request clarification
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleVerify(selected, verifiedInr, notes)}
-                    className="px-4 py-2 rounded-lg bg-[#14452B] text-white font-semibold"
+                    onClick={() => {
+                      setActionReason('');
+                      setReasonModal({ item: selected, mode: 'REJECT' });
+                    }}
+                    className="px-4 py-2 rounded-lg border border-red-300 text-red-700 font-semibold"
                   >
-                    Confirm &amp; Post to Ledger
+                    Reject proof
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmVerifyOpen(true)}
+                    className="px-5 py-2 rounded-lg bg-[#14452B] text-white font-bold hover:bg-[#0F3822]"
+                  >
+                    Verify received payment
                   </button>
                 </div>
               </div>
@@ -348,24 +585,79 @@ export function AdminPaymentsPage() {
         </div>
       )}
 
+      {/* Verify Confirmation Modal */}
+      <Modal
+        open={confirmVerifyOpen}
+        onClose={() => setConfirmVerifyOpen(false)}
+        title="Confirm Verified Payment Credit"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="bg-[#F6F4EC] p-4 rounded-xl space-y-2">
+            <div className="flex justify-between">
+              <span>Amount being applied</span>
+              <strong className="text-emerald-800">{formatInrFromPaise(verifyAmountPaise)}</strong>
+            </div>
+            <div className="flex justify-between">
+              <span>New net verified credit</span>
+              <strong>{formatInrFromPaise(projectedNetPaise)}</strong>
+            </div>
+            <div className="flex justify-between">
+              <span>New remaining balance</span>
+              <strong>{formatInrFromPaise(projectedOutstanding)}</strong>
+            </div>
+            <div className="flex justify-between border-t border-stone-200 pt-2">
+              <span>Booking confirmation impact</span>
+              <strong className={willConfirm ? 'text-emerald-800' : 'text-amber-800'}>
+                {willConfirm ? 'Booking will become CONFIRMED' : 'Below 10% advance — remains unconfirmed'}
+              </strong>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setConfirmVerifyOpen(false)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
+              Cancel
+            </button>
+            <button type="button" onClick={executeVerify} className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">
+              Confirm &amp; Post to Ledger
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Reason Modal for Reject / Clarify / Reverse */}
       <Modal
         open={Boolean(reasonModal)}
         onClose={() => setReasonModal(null)}
         title={
           reasonModal?.mode === 'REVERSE'
             ? `Reverse Verified Payment — ${reasonModal.item.publicReference}`
-            : `Reject Payment — ${reasonModal?.item.publicReference ?? ''}`
+            : reasonModal?.mode === 'CLARIFY'
+              ? `Request Clarification — ${reasonModal.item.publicReference}`
+              : `Reject Proof — ${reasonModal?.item.publicReference ?? ''}`
         }
         subtitle={
           reasonModal?.mode === 'REVERSE'
-            ? 'This appends a compensating ledger reversal and locks dispatch if a balance becomes due.'
-            : 'Provide a clear reason for the customer.'
+            ? 'Impact: Appends a compensating reversal entry, recalculates net verified balance, reverts booking to Payment reversed / needs review if below 10%, and blocks dispatch.'
+            : 'Provide a clear customer-facing reason.'
         }
       >
         <form onSubmit={submitReasonAction} className="space-y-4 text-xs">
+          {reasonModal?.mode === 'REVERSE' && reasonModal.item.allocations[0]?.booking && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 space-y-1">
+              <p className="font-bold">Reversal Impact Preview</p>
+              <p>
+                Booking: <strong>{reasonModal.item.allocations[0].booking.publicReference}</strong> • Current Fulfilment:{' '}
+                <strong>{reasonModal.item.allocations[0].booking.fulfilmentStatus}</strong>
+              </p>
+              <p>
+                Net credit will drop by{' '}
+                <strong>{formatInrFromPaise(reasonModal.item.currentlyCreditedPaise ?? reasonModal.item.verifiedAmountPaise ?? '0')}</strong>,
+                and dispatch release will be blocked.
+              </p>
+            </div>
+          )}
           <div>
             <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-              Reason
+              Documented Reason *
             </label>
             <textarea
               required
@@ -383,10 +675,18 @@ export function AdminPaymentsPage() {
             <button
               type="submit"
               className={`px-5 py-2 rounded-xl text-white font-bold ${
-                reasonModal?.mode === 'REVERSE' ? 'bg-amber-700 hover:bg-amber-800' : 'bg-red-700 hover:bg-red-800'
+                reasonModal?.mode === 'REVERSE'
+                  ? 'bg-amber-700 hover:bg-amber-800'
+                  : reasonModal?.mode === 'CLARIFY'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-red-700 hover:bg-red-800'
               }`}
             >
-              {reasonModal?.mode === 'REVERSE' ? 'Confirm Reversal' : 'Confirm Rejection'}
+              {reasonModal?.mode === 'REVERSE'
+                ? 'Confirm Reversal'
+                : reasonModal?.mode === 'CLARIFY'
+                  ? 'Send Clarification Request'
+                  : 'Confirm Rejection'}
             </button>
           </div>
         </form>

@@ -1,3 +1,4 @@
+import { PlantImage } from '../../components/PlantImage';
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -338,7 +339,7 @@ export function HomePage() {
 
                   {p.imageUrl && (
                     <div className="aspect-[16/10] w-full overflow-hidden bg-[#F3EFE4] border-b border-[#E2DDD0]">
-                      <img
+                      <PlantImage
                         src={p.imageUrl}
                         alt={isHi ? p.nameHi : p.name}
                         loading="lazy"

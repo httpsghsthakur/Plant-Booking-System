@@ -333,8 +333,17 @@ pub async fn list_my_bookings(
     let rows = sqlx::query(
         r#"
         SELECT b.id, b.public_reference, b.booking_status::text, b.payment_status::text, b.fulfilment_status::text,
-               b.total_paise, b.created_at, s.name AS season_name,
-               COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS total_qty
+               b.total_paise, b.required_advance_paise, b.reservation_expires_at, b.operational_hold_reason,
+               b.delivery_preference::text, b.created_at, s.name AS season_name,
+               COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS total_qty,
+               COALESCE((
+                   SELECT SUM(CASE
+                       WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                       WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                       ELSE 0
+                   END)
+                   FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+               ), 0)::bigint AS net_verified_paise
         FROM bookings b
         JOIN seasons s ON s.id = b.season_id
         WHERE b.customer_id = $1 AND b.is_archived = false
@@ -348,13 +357,22 @@ pub async fn list_my_bookings(
     let list: Vec<Value> = rows
         .into_iter()
         .map(|r| {
+            let total_paise = r.try_get::<i64, _>("total_paise").unwrap_or(0);
+            let net_verified = r.try_get::<i64, _>("net_verified_paise").unwrap_or(0).max(0);
+            let outstanding = total_paise.saturating_sub(net_verified).max(0);
             json!({
                 "id": r.try_get::<Uuid, _>("id").ok(),
                 "publicReference": r.try_get::<String, _>("public_reference").ok(),
                 "bookingStatus": r.try_get::<String, _>("booking_status").ok(),
                 "paymentStatus": r.try_get::<String, _>("payment_status").ok(),
                 "fulfilmentStatus": r.try_get::<String, _>("fulfilment_status").ok(),
-                "totalPaise": r.try_get::<i64, _>("total_paise").unwrap_or(0).to_string(),
+                "deliveryPreference": r.try_get::<String, _>("delivery_preference").ok(),
+                "operationalHoldReason": r.try_get::<Option<String>, _>("operational_hold_reason").ok().flatten(),
+                "reservationExpiresAt": r.try_get::<chrono::DateTime<Utc>, _>("reservation_expires_at").ok(),
+                "totalPaise": total_paise.to_string(),
+                "requiredAdvancePaise": r.try_get::<i64, _>("required_advance_paise").unwrap_or(0).to_string(),
+                "netVerifiedPaise": net_verified.to_string(),
+                "outstandingPaise": outstanding.to_string(),
                 "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
                 "season": { "name": r.try_get::<String, _>("season_name").ok() },
                 "items": [{ "quantity": r.try_get::<i64, _>("total_qty").unwrap_or(0) }]
@@ -375,6 +393,8 @@ pub async fn get_booking_detail(
         r#"
         SELECT b.id, b.public_reference, b.customer_id, b.booking_status::text, b.payment_status::text,
                b.fulfilment_status::text, b.total_paise, b.required_advance_paise,
+               b.reservation_expires_at, b.operational_hold_reason, b.delivery_preference::text,
+               b.confirmed_at, b.created_at,
                s.name AS season_name, s.final_payment_deadline, s.expected_dispatch_start, s.expected_dispatch_end
         FROM bookings b
         JOIN seasons s ON s.id = b.season_id
@@ -410,6 +430,102 @@ pub async fn get_booking_detail(
         })
         .collect();
 
+    let pay_rows = sqlx::query(
+        r#"
+        SELECT p.id, p.public_reference, p.payment_method::text, p.claimed_amount_paise,
+               p.verified_amount_paise, p.transaction_reference, p.payment_date, p.status::text,
+               p.verification_notes, p.clarification_reason, p.created_at, p.verified_at,
+               pa.allocated_paise
+        FROM payment_allocations pa
+        JOIN payments p ON p.id = pa.payment_id
+        WHERE pa.booking_id = $1
+        ORDER BY p.created_at DESC
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let payments_list: Vec<Value> = pay_rows
+        .into_iter()
+        .map(|pr| {
+            let p_status = pr.try_get::<String, _>("status").unwrap_or_default();
+            let verified_amt = pr.try_get::<Option<i64>, _>("verified_amount_paise").ok().flatten();
+            let alloc_amt = pr.try_get::<i64, _>("allocated_paise").unwrap_or(0);
+            let currently_credited = if p_status == "VERIFIED" {
+                verified_amt.unwrap_or(alloc_amt).min(alloc_amt)
+            } else {
+                0
+            };
+            json!({
+                "id": pr.try_get::<Uuid, _>("id").ok(),
+                "publicReference": pr.try_get::<String, _>("public_reference").ok(),
+                "paymentMethod": pr.try_get::<String, _>("payment_method").ok(),
+                "claimedAmountPaise": pr.try_get::<i64, _>("claimed_amount_paise").unwrap_or(0).to_string(),
+                "verifiedAmountPaise": verified_amt.map(|v| v.to_string()),
+                "currentlyCreditedPaise": currently_credited.to_string(),
+                "transactionReference": pr.try_get::<String, _>("transaction_reference").ok(),
+                "paymentDate": pr.try_get::<chrono::DateTime<Utc>, _>("payment_date").ok(),
+                "status": p_status,
+                "verificationNotes": pr.try_get::<Option<String>, _>("verification_notes").ok().flatten(),
+                "clarificationReason": pr.try_get::<Option<String>, _>("clarification_reason").ok().flatten(),
+                "createdAt": pr.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
+                "verifiedAt": pr.try_get::<Option<chrono::DateTime<Utc>>, _>("verified_at").ok().flatten(),
+            })
+        })
+        .collect();
+
+    let ledger_rows = sqlx::query(
+        r#"
+        SELECT id, entry_type::text, amount_paise, source_reference, recorded_at
+        FROM financial_ledger_entries
+        WHERE booking_id = $1
+        ORDER BY recorded_at DESC
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let ledger_list: Vec<Value> = ledger_rows
+        .into_iter()
+        .map(|l| {
+            json!({
+                "id": l.try_get::<Uuid, _>("id").ok(),
+                "entryType": l.try_get::<String, _>("entry_type").ok(),
+                "amountPaise": l.try_get::<i64, _>("amount_paise").unwrap_or(0).to_string(),
+                "sourceReference": l.try_get::<Option<String>, _>("source_reference").ok().flatten(),
+                "recordedAt": l.try_get::<chrono::DateTime<Utc>, _>("recorded_at").ok(),
+            })
+        })
+        .collect();
+
+    let disp_rows = sqlx::query(
+        r#"
+        SELECT id, public_reference, delivery_method::text, vehicle_number, tracking_reference, dispatch_date
+        FROM dispatches
+        WHERE booking_id = $1
+        ORDER BY dispatch_date DESC
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let disp_list: Vec<Value> = disp_rows
+        .into_iter()
+        .map(|d| {
+            json!({
+                "id": d.try_get::<Uuid, _>("id").ok(),
+                "publicReference": d.try_get::<String, _>("public_reference").ok(),
+                "deliveryMethod": d.try_get::<String, _>("delivery_method").ok(),
+                "vehicleNumber": d.try_get::<Option<String>, _>("vehicle_number").ok().flatten(),
+                "trackingReference": d.try_get::<Option<String>, _>("tracking_reference").ok().flatten(),
+                "dispatchDate": d.try_get::<chrono::DateTime<Utc>, _>("dispatch_date").ok(),
+            })
+        })
+        .collect();
+
     Ok(Json(json!({
         "ok": true,
         "data": {
@@ -419,6 +535,11 @@ pub async fn get_booking_detail(
                 "bookingStatus": b.try_get::<String, _>("booking_status")?,
                 "paymentStatus": b.try_get::<String, _>("payment_status")?,
                 "fulfilmentStatus": b.try_get::<String, _>("fulfilment_status")?,
+                "deliveryPreference": b.try_get::<String, _>("delivery_preference")?,
+                "operationalHoldReason": b.try_get::<Option<String>, _>("operational_hold_reason")?,
+                "reservationExpiresAt": b.try_get::<chrono::DateTime<Utc>, _>("reservation_expires_at")?,
+                "confirmedAt": b.try_get::<Option<chrono::DateTime<Utc>>, _>("confirmed_at")?,
+                "createdAt": b.try_get::<chrono::DateTime<Utc>, _>("created_at")?,
                 "totalPaise": b.try_get::<i64, _>("total_paise")?.to_string(),
                 "requiredAdvancePaise": b.try_get::<i64, _>("required_advance_paise")?.to_string(),
                 "season": {
@@ -428,8 +549,10 @@ pub async fn get_booking_detail(
                     "expectedDispatchEnd": b.try_get::<chrono::DateTime<Utc>, _>("expected_dispatch_end")?,
                 },
                 "items": item_list,
+                "payments": payments_list,
+                "ledgerEntries": ledger_list,
                 "documents": [],
-                "dispatches": []
+                "dispatches": disp_list
             },
             "paymentSummary": summary
         }
@@ -714,21 +837,29 @@ pub async fn download_signed_file(
     Query(q): Query<DownloadQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
-    let cust_id: Uuid = sqlx::query_scalar(
-        "SELECT p.customer_id FROM payment_proofs pp JOIN payments p ON p.id = pp.payment_id WHERE pp.storage_object_key = $1 LIMIT 1",
+    let row = sqlx::query(
+        "SELECT p.customer_id, pp.content_type FROM payment_proofs pp JOIN payments p ON p.id = pp.payment_id WHERE pp.storage_object_key = $1 LIMIT 1",
     )
     .bind(&q.key)
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("PROOF_NOT_FOUND", "Payment proof not found."))?;
 
+    let cust_id: Uuid = row.try_get("customer_id")?;
+    let content_type: String = row
+        .try_get::<Option<String>, _>("content_type")?
+        .unwrap_or_else(|| "application/octet-stream".to_string());
+
     auth.require_payment_proof_viewer(cust_id)?;
     verify_signed_download_params(&state.config.auth_secret, &q.key, q.exp, &q.sig)?;
     let bytes = read_private_local(&q.key).await?;
+    let ct_val = axum::http::HeaderValue::from_str(&content_type)
+        .unwrap_or_else(|_| axum::http::HeaderValue::from_static("application/octet-stream"));
     Ok((
         [
-            (header::CONTENT_DISPOSITION, "inline"),
-            (header::CACHE_CONTROL, "no-store, private"),
+            (header::CONTENT_TYPE, ct_val),
+            (header::CONTENT_DISPOSITION, axum::http::HeaderValue::from_static("inline")),
+            (header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store, private")),
         ],
         bytes,
     ))

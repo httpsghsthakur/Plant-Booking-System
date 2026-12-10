@@ -40,12 +40,16 @@ fn map_plant_row(r: &sqlx::postgres::PgRow) -> Value {
     let price: Option<i64> = r.try_get("unit_price_paise").ok().flatten();
     let season_status: Option<String> = r.try_get("season_status").ok().flatten();
     let sellable_qty: i64 = r.try_get::<i64, _>("sellable_qty").unwrap_or(0);
+    let ready_qty: i64 = r.try_get::<i64, _>("ready_sellable_qty").unwrap_or(sellable_qty);
+    let future_qty: i64 = r.try_get::<i64, _>("bookable_future_qty").unwrap_or(0);
     let (bookable, unbookable_reason, available_qty, price_str) =
         compute_availability(season_status.as_deref(), price, sellable_qty);
+    let slug_val: Option<String> = r.try_get("slug").ok();
 
     json!({
         "id": r.try_get::<uuid::Uuid, _>("id").ok(),
-        "slug": r.try_get::<String, _>("slug").ok(),
+        "slug": slug_val,
+        "canonicalSlug": slug_val,
         "name": r.try_get::<String, _>("name").ok(),
         "nameHi": r.try_get::<String, _>("name_hi").ok(),
         "varietyCode": r.try_get::<String, _>("variety_code").ok(),
@@ -66,6 +70,8 @@ fn map_plant_row(r: &sqlx::postgres::PgRow) -> Value {
         "currentSeasonStatus": season_status,
         "unitPricePaise": price_str,
         "availableQty": available_qty,
+        "readySellableQty": ready_qty.max(0),
+        "bookableFutureQty": future_qty.max(0),
         "bookable": bookable,
         "unbookableReason": unbookable_reason
     })
@@ -90,7 +96,17 @@ pub async fn list_plants(
                    SELECT SUM(GREATEST(0, ib.quality_approved_qty + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - ib.allocated_qty))
                    FROM inventory_balances ib
                    WHERE ib.plant_variety_id = pv.id AND ib.season_id = s.id
-               ), 0)::bigint AS sellable_qty
+               ), 0)::bigint AS sellable_qty,
+               COALESCE((
+                   SELECT SUM(GREATEST(0, ib.quality_approved_qty - ib.safety_buffer_qty - ib.reserved_qty - ib.allocated_qty))
+                   FROM inventory_balances ib
+                   WHERE ib.plant_variety_id = pv.id AND ib.season_id = s.id
+               ), 0)::bigint AS ready_sellable_qty,
+               COALESCE((
+                   SELECT SUM(GREATEST(0, ib.bookable_future_qty))
+                   FROM inventory_balances ib
+                   WHERE ib.plant_variety_id = pv.id AND ib.season_id = s.id
+               ), 0)::bigint AS bookable_future_qty
         FROM plant_varieties pv
         LEFT JOIN LATERAL (
             SELECT id, name, status
@@ -119,8 +135,7 @@ pub async fn get_plant_by_slug(
     State(state): State<AppState>,
     Path(slug): Path<String>,
 ) -> Result<Json<Value>, AppError> {
-    let r = sqlx::query(
-        r#"
+    let base_sql = r#"
         SELECT pv.id, pv.slug, pv.name, pv.name_hi, pv.variety_code, pv.botanical_name,
                pv.category, pv.description, pv.description_hi, pv.plant_age, pv.rootstock_info,
                pv.climatic_conditions, pv.planting_guide, pv.planting_guide_hi,
@@ -131,7 +146,17 @@ pub async fn get_plant_by_slug(
                    SELECT SUM(GREATEST(0, ib.quality_approved_qty + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - ib.allocated_qty))
                    FROM inventory_balances ib
                    WHERE ib.plant_variety_id = pv.id AND ib.season_id = s.id
-               ), 0)::bigint AS sellable_qty
+               ), 0)::bigint AS sellable_qty,
+               COALESCE((
+                   SELECT SUM(GREATEST(0, ib.quality_approved_qty - ib.safety_buffer_qty - ib.reserved_qty - ib.allocated_qty))
+                   FROM inventory_balances ib
+                   WHERE ib.plant_variety_id = pv.id AND ib.season_id = s.id
+               ), 0)::bigint AS ready_sellable_qty,
+               COALESCE((
+                   SELECT SUM(GREATEST(0, ib.bookable_future_qty))
+                   FROM inventory_balances ib
+                   WHERE ib.plant_variety_id = pv.id AND ib.season_id = s.id
+               ), 0)::bigint AS bookable_future_qty
         FROM plant_varieties pv
         LEFT JOIN LATERAL (
             SELECT id, name, status
@@ -142,15 +167,30 @@ pub async fn get_plant_by_slug(
             LIMIT 1
         ) s ON true
         LEFT JOIN season_prices sp ON sp.plant_variety_id = pv.id AND sp.season_id = s.id AND sp.is_active = true
-        WHERE pv.slug = $1 AND pv.is_active = true
-        "#,
-    )
+    "#;
+
+    let direct = sqlx::query(&format!("{base_sql} WHERE pv.slug = $1 AND pv.is_active = true"))
+        .bind(&slug)
+        .fetch_optional(&state.pool)
+        .await?;
+
+    if let Some(r) = direct {
+        return Ok(Json(json!({ "ok": true, "data": map_plant_row(&r) })));
+    }
+
+    let redirected = sqlx::query(&format!(
+        "{base_sql} JOIN plant_variety_slug_redirects r ON r.plant_variety_id = pv.id WHERE r.old_slug = $1 AND pv.is_active = true LIMIT 1"
+    ))
     .bind(&slug)
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("VARIETY_NOT_FOUND", "Plant variety not found."))?;
 
-    Ok(Json(json!({ "ok": true, "data": map_plant_row(&r) })))
+    let mut data = map_plant_row(&redirected);
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert("redirectedFrom".to_string(), json!(slug));
+    }
+    Ok(Json(json!({ "ok": true, "data": data })))
 }
 
 pub async fn get_company(State(state): State<AppState>) -> Result<Json<Value>, AppError> {

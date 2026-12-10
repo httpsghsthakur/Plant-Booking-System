@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { apiFetch } from '../../lib/api';
-import { Modal, StatusBadge } from '../../components/Modal';
+import { Link } from 'react-router-dom';
+import { CheckCircle2, ExternalLink, AlertTriangle } from 'lucide-react';
+import { apiFetch, formatIstDateTime } from '../../lib/api';
+import { Modal } from '../../components/Modal';
 
 interface SeasonRow {
   id: string;
@@ -22,6 +24,23 @@ interface SeasonRow {
   _count: { bookings: number };
 }
 
+interface ReadinessReport {
+  ready: boolean;
+  pricedVarieties: number;
+  activeVarieties: number;
+  sellableStock: number;
+  hasPolicy: boolean;
+  hasPaymentAccount: boolean;
+}
+
+interface FinalPaymentPreview {
+  recipientCount: number;
+  excludedCount: number;
+  exclusionReason: string;
+  channels: string[];
+  sampleCopy: string;
+}
+
 export function AdminSeasonsPage() {
   const [seasons, setSeasons] = useState<SeasonRow[]>([]);
   const [msg, setMsg] = useState('');
@@ -29,6 +48,8 @@ export function AdminSeasonsPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [extendTarget, setExtendTarget] = useState<SeasonRow | null>(null);
   const [extendDate, setExtendDate] = useState('');
+  const [readinessModal, setReadinessModal] = useState<{ season: SeasonRow; report: ReadinessReport } | null>(null);
+  const [paymentPreviewModal, setPaymentPreviewModal] = useState<{ season: SeasonRow; preview: FinalPaymentPreview } | null>(null);
   const [form, setForm] = useState({
     code: '',
     name: '',
@@ -75,6 +96,16 @@ export function AdminSeasonsPage() {
     }
   };
 
+  const checkReadiness = async (s: SeasonRow) => {
+    setErr('');
+    try {
+      const report = await apiFetch<ReadinessReport>(`/admin/seasons/${s.id}/readiness`);
+      setReadinessModal({ season: s, report });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to check launch readiness');
+    }
+  };
+
   const transitionBooking = async (id: string, action: 'OPEN' | 'PAUSE' | 'CLOSE' | 'REOPEN' | 'EXTEND', closeIso?: string) => {
     setErr('');
     setMsg('');
@@ -83,6 +114,19 @@ export function AdminSeasonsPage() {
       setExtendTarget(target);
       setExtendDate(target ? target.bookingClosesAt.slice(0, 10) : '');
       return;
+    }
+    if (action === 'OPEN' || action === 'REOPEN') {
+      try {
+        const report = await apiFetch<ReadinessReport>(`/admin/seasons/${id}/readiness`);
+        if (!report.ready) {
+          const target = seasons.find((s) => s.id === id)!;
+          setReadinessModal({ season: target, report });
+          setErr('Launch readiness check failed: ensure prices, sellable stock, active policy, and payment account are configured before opening.');
+          return;
+        }
+      } catch {
+        // Proceed to server check if readiness endpoint fails
+      }
     }
     const targetName = seasons.find((s) => s.id === id)?.name ?? 'this season';
     if (!closeIso && !window.confirm(`Confirm ${action} for ${targetName}? This immediately affects customer-facing booking availability.`)) {
@@ -119,15 +163,28 @@ export function AdminSeasonsPage() {
     }
   };
 
-  const requestFinalPayment = async (id: string) => {
+  const openFinalPaymentPreview = async (s: SeasonRow) => {
     setErr('');
     setMsg('');
     try {
-      const res = await apiFetch<{ bookingsNotified: number }>(`/admin/seasons/${id}/request-final-payment`, {
+      const preview = await apiFetch<FinalPaymentPreview>(`/admin/seasons/${s.id}/request-final-payment-preview`);
+      setPaymentPreviewModal({ season: s, preview });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to load final payment preview');
+    }
+  };
+
+  const confirmFinalPaymentSend = async () => {
+    if (!paymentPreviewModal) return;
+    setErr('');
+    setMsg('');
+    try {
+      const res = await apiFetch<{ bookingsNotified: number }>(`/admin/seasons/${paymentPreviewModal.season.id}/request-final-payment`, {
         method: 'POST',
         body: JSON.stringify({ channels: ['IN_APP', 'EMAIL'] }),
       });
       setMsg(`Final payment reminders queued for ${res.bookingsNotified} confirmed bookings.`);
+      setPaymentPreviewModal(null);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to send reminders');
     }
@@ -137,9 +194,9 @@ export function AdminSeasonsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-[#214B35]">Season Control Centre</h1>
+          <h1 className="text-2xl font-bold text-[#214B35]">Seasons &amp; Booking</h1>
           <p className="text-xs text-[#17231C]/70">
-            Configure seasonal pre-booking windows, final payment deadlines, and dispatch operations.
+            Configure seasonal pre-booking windows, final payment deadlines, launch readiness, and dispatch operations.
           </p>
         </div>
         <button
@@ -151,8 +208,8 @@ export function AdminSeasonsPage() {
         </button>
       </div>
 
-      {msg && <div className="p-3 rounded-lg bg-emerald-50 text-emerald-800 text-sm">{msg}</div>}
-      {err && <div className="p-3 rounded-lg bg-red-50 text-red-800 text-sm">{err}</div>}
+      {msg && <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">{msg}</div>}
+      {err && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm">{err}</div>}
 
       {showCreate && (
         <form onSubmit={handleCreate} className="bg-white rounded-xl border border-[#214B35]/15 p-5 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -204,12 +261,12 @@ export function AdminSeasonsPage() {
       <div className="space-y-4">
         {seasons.map((s) => (
           <div key={s.id} className="bg-white rounded-xl border border-[#214B35]/15 p-5 space-y-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <span className="font-bold text-base text-[#214B35]">{s.name}</span>{' '}
                 <span className="text-[#17231C]/65">({s.code} • FY {s.financialYear})</span>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="px-2.5 py-1 rounded bg-[#F7F5EE] font-semibold">Booking: {s.status}</span>
                 <span className="px-2.5 py-1 rounded bg-emerald-50 text-emerald-800 font-semibold">
                   Dispatch: {s.dispatchStatus}
@@ -217,46 +274,99 @@ export function AdminSeasonsPage() {
                 <span className="px-2.5 py-1 rounded bg-slate-100 font-semibold">
                   {s._count.bookings} bookings
                 </span>
+                <Link
+                  to="/plants"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-stone-300 font-semibold hover:bg-stone-50"
+                >
+                  Preview storefront <ExternalLink className="w-3 h-3" />
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => checkReadiness(s)}
+                  className="px-2.5 py-1 rounded border border-[#14452B]/30 text-[#14452B] font-semibold hover:bg-[#E7F2EA]"
+                >
+                  Check launch readiness
+                </button>
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-[#F7F5EE] p-3 rounded-lg">
               <div>
-                <p className="text-[#17231C]/60">Pre-Booking Window</p>
+                <p className="text-[#17231C]/60">Pre-Booking Window (IST)</p>
                 <p className="font-medium">
-                  {new Date(s.bookingOpensAt).toLocaleDateString('en-IN')} →{' '}
-                  {new Date(s.bookingClosesAt).toLocaleDateString('en-IN')}
+                  {formatIstDateTime(s.bookingOpensAt)} → {formatIstDateTime(s.bookingClosesAt)}
                 </p>
               </div>
               <div>
-                <p className="text-[#17231C]/60">Final Payment Schedule</p>
+                <p className="text-[#17231C]/60">Final Payment Schedule (IST)</p>
                 <p className="font-medium">
-                  {s.finalPaymentOpensAt ? new Date(s.finalPaymentOpensAt).toLocaleDateString('en-IN') : 'Open anytime'} →{' '}
-                  {s.finalPaymentDeadline ? new Date(s.finalPaymentDeadline).toLocaleDateString('en-IN') : 'Before dispatch'}
+                  {s.finalPaymentOpensAt ? formatIstDateTime(s.finalPaymentOpensAt) : 'Open anytime'} →{' '}
+                  {s.finalPaymentDeadline ? formatIstDateTime(s.finalPaymentDeadline) : 'Before dispatch'}
                 </p>
               </div>
               <div>
-                <p className="text-[#17231C]/60">Seasonal Dispatch Window</p>
+                <p className="text-[#17231C]/60">Seasonal Dispatch Window (IST)</p>
                 <p className="font-medium">
-                  {new Date(s.expectedDispatchStart).toLocaleDateString('en-IN')} →{' '}
-                  {new Date(s.expectedDispatchEnd).toLocaleDateString('en-IN')}
+                  {formatIstDateTime(s.expectedDispatchStart)} → {formatIstDateTime(s.expectedDispatchEnd)}
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap gap-2 pt-1">
-              <button type="button" onClick={() => transitionBooking(s.id, 'OPEN')} className="px-3 py-1.5 rounded bg-[#214B35] text-white font-medium">Open Booking</button>
-              <button type="button" onClick={() => transitionBooking(s.id, 'PAUSE')} className="px-3 py-1.5 rounded border border-amber-400 text-amber-800 font-medium">Pause</button>
-              <button type="button" onClick={() => transitionBooking(s.id, 'CLOSE')} className="px-3 py-1.5 rounded border border-red-300 text-red-700 font-medium">Close Booking</button>
-              <button type="button" onClick={() => transitionBooking(s.id, 'EXTEND')} className="px-3 py-1.5 rounded border border-[#214B35]/30 font-medium">Extend Deadline</button>
-              <button type="button" onClick={() => transitionDispatch(s.id, 'OPEN')} className="px-3 py-1.5 rounded bg-emerald-700 text-white font-medium">Enable Dispatch</button>
-              <button type="button" onClick={() => transitionDispatch(s.id, 'PAUSED')} className="px-3 py-1.5 rounded border border-slate-300 font-medium">Pause Dispatch</button>
-              <button type="button" onClick={() => requestFinalPayment(s.id)} className="px-3 py-1.5 rounded bg-[#C5A46B] text-[#17231C] font-semibold">Request Final Payments (Bulk)</button>
+              {(s.status === 'DRAFT' || s.status === 'UPCOMING') && (
+                <button type="button" onClick={() => transitionBooking(s.id, 'OPEN')} className="px-3.5 py-1.5 rounded bg-[#214B35] text-white font-semibold">
+                  Open Booking
+                </button>
+              )}
+              {s.status === 'PAUSED' && (
+                <button type="button" onClick={() => transitionBooking(s.id, 'REOPEN')} className="px-4 py-1.5 rounded bg-[#14452B] text-white font-bold shadow-xs">
+                  Resume booking
+                </button>
+              )}
+              {s.status === 'CLOSED' && (
+                <button type="button" onClick={() => transitionBooking(s.id, 'REOPEN')} className="px-3.5 py-1.5 rounded bg-[#214B35] text-white font-semibold">
+                  Reopen Booking
+                </button>
+              )}
+              {s.status === 'OPEN' && (
+                <button type="button" onClick={() => transitionBooking(s.id, 'PAUSE')} className="px-3 py-1.5 rounded border border-amber-400 text-amber-800 font-medium">
+                  Pause Booking
+                </button>
+              )}
+              {(s.status === 'OPEN' || s.status === 'PAUSED') && (
+                <button type="button" onClick={() => transitionBooking(s.id, 'CLOSE')} className="px-3 py-1.5 rounded border border-red-300 text-red-700 font-medium">
+                  Close Booking
+                </button>
+              )}
+              {s.status !== 'ARCHIVED' && (
+                <button type="button" onClick={() => transitionBooking(s.id, 'EXTEND')} className="px-3 py-1.5 rounded border border-[#214B35]/30 font-medium">
+                  Extend Deadline
+                </button>
+              )}
+              {s.dispatchStatus !== 'OPEN' ? (
+                <button type="button" onClick={() => transitionDispatch(s.id, 'OPEN')} className="px-3 py-1.5 rounded bg-emerald-700 text-white font-medium">
+                  Enable Dispatch
+                </button>
+              ) : (
+                <button type="button" onClick={() => transitionDispatch(s.id, 'PAUSED')} className="px-3 py-1.5 rounded border border-slate-300 font-medium">
+                  Pause Dispatch
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => openFinalPaymentPreview(s)}
+                className="px-3 py-1.5 rounded bg-[#C5A46B] text-[#17231C] font-semibold"
+              >
+                Request Final Payments
+              </button>
             </div>
           </div>
         ))}
       </div>
 
+      {/* Extend Deadline Modal showing old & new dates in IST */}
       <Modal
         open={Boolean(extendTarget)}
         onClose={() => setExtendTarget(null)}
@@ -266,15 +376,21 @@ export function AdminSeasonsPage() {
           onSubmit={async (e) => {
             e.preventDefault();
             if (!extendTarget || !extendDate) return;
-            const iso = new Date(`${extendDate}T23:59:59Z`).toISOString();
+            const iso = new Date(`${extendDate}T18:29:59Z`).toISOString(); // 23:59:59 IST
             setExtendTarget(null);
             await transitionBooking(extendTarget.id, 'EXTEND', iso);
           }}
           className="space-y-4 text-xs"
         >
+          {extendTarget && (
+            <div className="bg-[#F6F4EC] p-3 rounded-xl space-y-1">
+              <p className="text-[#17231C]/65">Current Closing Date (IST)</p>
+              <p className="font-bold text-sm">{formatIstDateTime(extendTarget.bookingClosesAt)}</p>
+            </div>
+          )}
           <div>
             <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-              New Closing Date
+              New Closing Date (ends 11:59 PM IST)
             </label>
             <input
               type="date"
@@ -283,16 +399,107 @@ export function AdminSeasonsPage() {
               onChange={(e) => setExtendDate(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
             />
+            {extendDate && (
+              <p className="mt-1.5 text-[11px] text-[#14452B] font-semibold">
+                New closing in IST: {formatIstDateTime(`${extendDate}T18:29:59Z`)}
+              </p>
+            )}
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setExtendTarget(null)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
               Cancel
             </button>
             <button type="submit" className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">
-              Extend Deadline
+              Confirm Extension
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Launch Readiness Modal */}
+      <Modal
+        open={Boolean(readinessModal)}
+        onClose={() => setReadinessModal(null)}
+        title={readinessModal ? `Launch Readiness — ${readinessModal.season.name}` : 'Launch Readiness'}
+      >
+        {readinessModal && (
+          <div className="space-y-3 text-xs">
+            <div className={`p-3 rounded-xl border flex items-center gap-2 font-semibold ${readinessModal.report.ready ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'}`}>
+              {readinessModal.report.ready ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+              {readinessModal.report.ready ? 'Ready to open booking' : 'Action needed before opening booking'}
+            </div>
+            <ul className="space-y-2 bg-[#F6F4EC] p-3.5 rounded-xl">
+              <li className="flex justify-between">
+                <span>Seasonal prices configured</span>
+                <strong>{readinessModal.report.pricedVarieties} / {readinessModal.report.activeVarieties} varieties</strong>
+              </li>
+              <li className="flex justify-between">
+                <span>Sellable stock available</span>
+                <strong>{readinessModal.report.sellableStock.toLocaleString()} plants</strong>
+              </li>
+              <li className="flex justify-between">
+                <span>Active booking &amp; refund policy</span>
+                <strong>{readinessModal.report.hasPolicy ? 'Configured' : 'Missing'}</strong>
+              </li>
+              <li className="flex justify-between">
+                <span>Active receiving payment account</span>
+                <strong>{readinessModal.report.hasPaymentAccount ? 'Configured' : 'Missing'}</strong>
+              </li>
+            </ul>
+            <div className="flex justify-end">
+              <button type="button" onClick={() => setReadinessModal(null)} className="px-4 py-2 rounded-xl bg-[#14452B] text-white font-semibold">
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Request Final Payments Preview Modal */}
+      <Modal
+        open={Boolean(paymentPreviewModal)}
+        onClose={() => setPaymentPreviewModal(null)}
+        title={paymentPreviewModal ? `Preview Final Payment Request — ${paymentPreviewModal.season.name}` : 'Preview Final Payment Request'}
+      >
+        {paymentPreviewModal && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-3 bg-[#F6F4EC] p-3.5 rounded-xl">
+              <div>
+                <p className="text-[#17231C]/60">Eligible Recipients</p>
+                <p className="text-lg font-bold text-[#14452B]">{paymentPreviewModal.preview.recipientCount}</p>
+              </div>
+              <div>
+                <p className="text-[#17231C]/60">Excluded (Proof Under Review)</p>
+                <p className="text-lg font-bold text-amber-800">{paymentPreviewModal.preview.excludedCount}</p>
+              </div>
+              <div className="col-span-2">
+                <p className="text-[#17231C]/60">Channels</p>
+                <p className="font-semibold">{paymentPreviewModal.preview.channels.join(', ')}</p>
+              </div>
+              <div className="col-span-2">
+                <p className="text-[#17231C]/60">Exclusion Rule</p>
+                <p>{paymentPreviewModal.preview.exclusionReason}</p>
+              </div>
+            </div>
+            <div className="border border-stone-200 rounded-xl p-3 space-y-1">
+              <p className="font-bold text-[#14452B]">Message Copy Preview</p>
+              <p className="text-[#17231C]/80">{paymentPreviewModal.preview.sampleCopy}</p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setPaymentPreviewModal(null)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={paymentPreviewModal.preview.recipientCount === 0}
+                onClick={confirmFinalPaymentSend}
+                className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold disabled:opacity-50"
+              >
+                Confirm &amp; Send ({paymentPreviewModal.preview.recipientCount})
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

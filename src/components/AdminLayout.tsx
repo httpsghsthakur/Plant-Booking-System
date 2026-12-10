@@ -43,6 +43,7 @@ export function AdminLayout() {
       title: 'Operations',
       items: [
         { to: '/admin', label: t('admin.dashboard'), icon: LayoutDashboard },
+        { to: '/admin/todays-work', label: "Today's Work (Staging)", icon: CheckSquare },
         { to: '/admin/seasons', label: t('admin.seasons'), icon: CalendarRange },
         { to: '/admin/bookings', label: t('admin.bookings'), icon: ClipboardList },
         { to: '/admin/payments/verification', label: t('admin.payments'), icon: CheckSquare },
@@ -69,7 +70,7 @@ export function AdminLayout() {
     {
       title: 'System & Access',
       items: [
-        { to: '/admin/imports', label: t('admin.imports'), icon: FileSpreadsheet },
+        { to: '/admin/imports', label: 'CSV Imports', icon: FileSpreadsheet },
         { to: '/admin/languages', label: 'Languages', icon: Globe },
         { to: '/admin/team', label: 'Team & Roles', icon: UserCheck },
         { to: '/admin/audit-logs', label: t('admin.auditLogs'), icon: ShieldAlert },

@@ -41,6 +41,9 @@ const VerifyDocumentPage = lazy(() =>
 const AdminDashboardPage = lazy(() =>
   import('./pages/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })),
 );
+const AdminTodaysWorkPage = lazy(() =>
+  import('./pages/admin/AdminTodaysWorkPage').then((m) => ({ default: m.AdminTodaysWorkPage })),
+);
 const AdminBookingsPage = lazy(() =>
   import('./pages/admin/AdminBookingsPage').then((m) => ({ default: m.AdminBookingsPage })),
 );
@@ -99,6 +102,37 @@ function PageFallback() {
   );
 }
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected rendering error' };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="max-w-xl mx-auto my-12 p-6 rounded-2xl bg-white border border-red-200 space-y-3 text-sm">
+          <h1 className="text-lg font-bold text-red-800">Something went wrong loading this page</h1>
+          <p className="text-xs text-[#17231C]/75">{this.state.message}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-4 py-2 rounded-lg bg-[#14452B] text-white text-xs font-semibold"
+          >
+            Reload Page
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function LandingRoute() {
   const { user } = useAuth();
   if (user) {
@@ -121,9 +155,10 @@ function RequireCustomerAuth({ children }: { children: React.ReactElement }) {
 
 export function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Suspense fallback={<PageFallback />}>
+    <AppErrorBoundary>
+      <AuthProvider>
+        <BrowserRouter>
+          <Suspense fallback={<PageFallback />}>
           <Routes>
             <Route element={<CustomerLayout />}>
               <Route path="/" element={<LandingRoute />} />
@@ -189,6 +224,7 @@ export function App() {
 
             <Route path="/admin" element={<AdminLayout />}>
               <Route index element={<AdminDashboardPage />} />
+              <Route path="todays-work" element={<AdminTodaysWorkPage />} />
               <Route path="bookings" element={<AdminBookingsPage />} />
               <Route path="varieties" element={<AdminVarietiesPage />} />
               <Route path="seasons" element={<AdminSeasonsPage />} />
@@ -208,9 +244,10 @@ export function App() {
               <Route path="*" element={<Navigate to="/admin" replace />} />
             </Route>
           </Routes>
-        </Suspense>
-      </BrowserRouter>
-    </AuthProvider>
+          </Suspense>
+        </BrowserRouter>
+      </AuthProvider>
+    </AppErrorBoundary>
   );
 }
 

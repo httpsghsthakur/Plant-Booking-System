@@ -1,10 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Boxes, CheckCircle2, FileSpreadsheet, PackagePlus, Pencil, ShieldAlert, Truck, Users } from 'lucide-react';
-import { apiFetch, formatInrFromPaise } from '../../lib/api';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Boxes, CheckCircle2, FileSpreadsheet, PackagePlus, Pencil, Printer, ShieldAlert, Truck, Users } from 'lucide-react';
+import { apiFetch, formatInrFromPaise, formatIstDateTime, getBookingStatusDisplay, getFulfilmentStatusDisplay, getPaymentStatusDisplay } from '../../lib/api';
 import { Modal, StatusBadge } from '../../components/Modal';
 
 interface InventoryBalanceRow {
   id: string;
+  seasonId?: string;
+  plantVarietyId?: string;
+  nurseryLocationId?: string;
   projectedQty?: number;
   physicalQty: number;
   qualityApprovedQty: number;
@@ -16,13 +20,51 @@ interface InventoryBalanceRow {
   dispatchedQty: number;
   safetyBufferQty: number;
   bookableFutureQty: number;
-  plantVariety: { name: string; varietyCode: string };
-  season: { name: string };
-  nurseryLocation: { name: string };
+  readySellableQty?: number;
+  plantVariety: { id?: string; name: string; varietyCode: string };
+  season: { id?: string; name: string };
+  nurseryLocation: { id?: string; name: string };
+}
+
+interface InventoryLotRow {
+  id: string;
+  lotCode: string;
+  seasonId: string;
+  plantVarietyId: string;
+  nurseryLocationId: string;
+  initialQty: number;
+  availableQty: number;
+  qcStatus: string;
+  readinessType: string;
+  expectedReadyDate?: string | null;
+  notes?: string | null;
+  varietyName: string;
+  varietyCode: string;
+  seasonName: string;
+  locationName: string;
+  createdAt: string;
+}
+
+interface LotMovementRow {
+  id: string;
+  movementType: string;
+  quantityDelta: number;
+  oldQty: number;
+  newQty: number;
+  reason: string;
+  actorId: string;
+  fromLocation?: string | null;
+  toLocation?: string | null;
+  createdAt: string;
 }
 
 export function AdminInventoryPage() {
   const [balances, setBalances] = useState<InventoryBalanceRow[]>([]);
+  const [lots, setLots] = useState<InventoryLotRow[]>([]);
+  const [locations, setLocations] = useState<Array<{ id: string; name: string }>>([]);
+  const [seasons, setSeasons] = useState<Array<{ id: string; name: string }>>([]);
+  const [varieties, setVarieties] = useState<Array<{ id: string; name: string }>>([]);
+  const [invTab, setInvTab] = useState<'BALANCES' | 'LOTS'>('BALANCES');
   const [loading, setLoading] = useState(true);
   const [adjustTarget, setAdjustTarget] = useState<InventoryBalanceRow | null>(null);
   const [adjType, setAdjType] = useState<'ADD_PHYSICAL' | 'MORTALITY' | 'DAMAGE' | 'QUALITY_REJECT'>('ADD_PHYSICAL');
@@ -39,20 +81,136 @@ export function AdminInventoryPage() {
     rejectedQty: '0',
     reason: '',
   });
+  const [showReceiveLot, setShowReceiveLot] = useState(false);
+  const [lotForm, setLotForm] = useState({
+    lotCode: '',
+    seasonId: '',
+    plantVarietyId: '',
+    nurseryLocationId: '',
+    quantity: '100',
+    qcStatus: 'QC_PASSED',
+    readinessType: 'READY_NOW',
+    reason: 'Received from nursery block',
+  });
+  const [inspectLot, setInspectLot] = useState<InventoryLotRow | null>(null);
+  const [inspectQc, setInspectQc] = useState<'QC_PASSED' | 'QC_HOLD' | 'REJECTED'>('QC_PASSED');
+  const [inspectReason, setInspectReason] = useState('');
+  const [transferLot, setTransferLot] = useState<InventoryLotRow | null>(null);
+  const [transferToLoc, setTransferToLoc] = useState('');
+  const [transferQty, setTransferQty] = useState('50');
+  const [transferReason, setTransferReason] = useState('');
+  const [movementsLot, setMovementsLot] = useState<InventoryLotRow | null>(null);
+  const [movements, setMovements] = useState<LotMovementRow[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
   const load = () => {
     setLoading(true);
-    apiFetch<InventoryBalanceRow[]>('/admin/inventory')
-      .then(setBalances)
-      .finally(() => setLoading(false));
+    Promise.all([
+      apiFetch<InventoryBalanceRow[]>('/admin/inventory').then(setBalances),
+      apiFetch<InventoryLotRow[]>('/admin/inventory/lots').then(setLots).catch(() => {}),
+      apiFetch<Array<{ id: string; name: string }>>('/admin/inventory/locations').then(setLocations).catch(() => {}),
+      apiFetch<Array<{ id: string; name: string }>>('/admin/seasons').then(setSeasons).catch(() => {}),
+      apiFetch<Array<{ id: string; name: string }>>('/admin/varieties').then(setVarieties).catch(() => {}),
+    ]).finally(() => setLoading(false));
   };
 
   useEffect(() => {
     load();
   }, []);
+
+  const openReceiveLot = () => {
+    setErr('');
+    setLotForm({
+      lotCode: '',
+      seasonId: seasons[0]?.id ?? '',
+      plantVarietyId: varieties[0]?.id ?? '',
+      nurseryLocationId: locations[0]?.id ?? '',
+      quantity: '100',
+      qcStatus: 'QC_PASSED',
+      readinessType: 'READY_NOW',
+      reason: 'Received at nursery block',
+    });
+    setShowReceiveLot(true);
+  };
+
+  const submitReceiveLot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr('');
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<{ lotCode: string }>('/admin/inventory/lots', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...lotForm,
+          quantity: Number(lotForm.quantity),
+        }),
+      });
+      setShowReceiveLot(false);
+      setMsg(`Received lot ${res.lotCode} (${lotForm.quantity} plants).`);
+      load();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Failed to receive lot');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitInspectLot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inspectLot) return;
+    setErr('');
+    setSubmitting(true);
+    try {
+      await apiFetch(`/admin/inventory/lots/${inspectLot.id}/inspect`, {
+        method: 'POST',
+        body: JSON.stringify({ qcStatus: inspectQc, reason: inspectReason }),
+      });
+      setInspectLot(null);
+      setMsg(`Updated QC status for lot ${inspectLot.lotCode} to ${inspectQc}.`);
+      load();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'QC inspection failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitTransferLot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transferLot) return;
+    setErr('');
+    setSubmitting(true);
+    try {
+      await apiFetch(`/admin/inventory/lots/${transferLot.id}/transfer`, {
+        method: 'POST',
+        body: JSON.stringify({
+          toLocationId: transferToLoc,
+          quantity: Number(transferQty),
+          reason: transferReason,
+        }),
+      });
+      setTransferLot(null);
+      setMsg(`Transferred ${transferQty} plants from ${transferLot.lotCode}.`);
+      load();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Transfer failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const openMovements = async (lot: InventoryLotRow) => {
+    setMovementsLot(lot);
+    setMovements([]);
+    try {
+      const rows = await apiFetch<LotMovementRow[]>(`/admin/inventory/lots/${lot.id}/movements`);
+      setMovements(rows);
+    } catch {
+      setMovements([]);
+    }
+  };
 
   const openAdjust = (b: InventoryBalanceRow, type: 'ADD_PHYSICAL' | 'MORTALITY' | 'DAMAGE' | 'QUALITY_REJECT') => {
     setAdjustTarget(b);
@@ -154,11 +312,35 @@ export function AdminInventoryPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-[#17231C]">Nursery Inventory Balances</h1>
+          <h1 className="text-2xl font-bold text-[#17231C]">Nursery Inventory &amp; Lot Control</h1>
           <p className="text-xs text-[#17231C]/65">
-            Track physical stock, quality-approved plants, 24h reservations, and confirmed allocations.
+            Separate ready-now stock from bookable future stock, and manage nursery lots with QC &amp; movements.
           </p>
         </div>
+        <button
+          type="button"
+          onClick={openReceiveLot}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold hover:bg-[#0F3822]"
+        >
+          <PackagePlus className="w-4 h-4" /> Receive lot
+        </button>
+      </div>
+
+      <div className="flex gap-2 text-xs">
+        <button
+          type="button"
+          onClick={() => setInvTab('BALANCES')}
+          className={`px-3.5 py-1.5 rounded-full font-semibold border ${invTab === 'BALANCES' ? 'bg-[#14452B] text-white border-[#14452B]' : 'bg-white border-stone-200'}`}
+        >
+          Variety Balances ({balances.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setInvTab('LOTS')}
+          className={`px-3.5 py-1.5 rounded-full font-semibold border ${invTab === 'LOTS' ? 'bg-[#14452B] text-white border-[#14452B]' : 'bg-white border-stone-200'}`}
+        >
+          Nursery Lots ({lots.length})
+        </button>
       </div>
 
       {msg && (
@@ -170,99 +352,174 @@ export function AdminInventoryPage() {
 
       <div className="p-3.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-xs text-[#17231C]/80 flex flex-wrap items-center justify-between gap-2">
         <span>
-          <strong>Sellable Formula:</strong>{' '}
-          <code>Sellable Now = Quality Approved + Bookable Future − Safety Buffer − Reserved (24h) − Allocated</code>
+          <strong>Sellable Now:</strong>{' '}
+          <code>Quality Approved − Safety Buffer − Reserved (24h) − Allocated</code> •{' '}
+          <strong>Bookable for Later:</strong> <code>Future Stock</code> (kept separate from ready stock)
         </span>
         <span className="text-[11px] text-[#17231C]/60">Physical stock is decremented only when dispatch/pickup is recorded.</span>
       </div>
 
-      <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
-        <table className="w-full text-left text-xs">
-          <thead className="bg-[#F6F4EC] text-[#14452B] uppercase border-b border-stone-200">
-            <tr>
-              <th className="p-3.5">Variety</th>
-              <th className="p-3.5">Location / Season</th>
-              <th className="p-3.5">Physical</th>
-              <th className="p-3.5">Quality Approved</th>
-              <th className="p-3.5">Reserved (24h)</th>
-              <th className="p-3.5">Allocated</th>
-              <th className="p-3.5">Available</th>
-              <th className="p-3.5 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-stone-200/70">
-            {loading ? (
+      {invTab === 'BALANCES' ? (
+        <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-[#F6F4EC] text-[#14452B] uppercase border-b border-stone-200">
               <tr>
-                <td colSpan={8} className="p-6 text-center text-[#17231C]/60">Loading inventory...</td>
+                <th className="p-3.5">Variety</th>
+                <th className="p-3.5">Location / Season</th>
+                <th className="p-3.5">Physical</th>
+                <th className="p-3.5">QC Approved</th>
+                <th className="p-3.5">Reserved (24h)</th>
+                <th className="p-3.5">Allocated</th>
+                <th className="p-3.5">Sellable Now</th>
+                <th className="p-3.5">Bookable Future</th>
+                <th className="p-3.5 text-right">Actions</th>
               </tr>
-            ) : balances.length === 0 ? (
+            </thead>
+            <tbody className="divide-y divide-stone-200/70">
+              {loading ? (
+                <tr>
+                  <td colSpan={9} className="p-6 text-center text-[#17231C]/60">Loading inventory...</td>
+                </tr>
+              ) : balances.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="p-8 text-center text-[#17231C]/60">No inventory balances configured yet.</td>
+                </tr>
+              ) : (
+                balances.map((b) => {
+                  const sellableNow =
+                    b.readySellableQty ??
+                    Math.max(0, b.qualityApprovedQty - b.safetyBufferQty - b.reservedQty - b.allocatedQty);
+                  const lossTotal = (b.damagedQty ?? 0) + (b.mortalityQty ?? 0) + (b.rejectedQty ?? 0);
+                  return (
+                    <tr key={b.id} className="hover:bg-[#F6F4EC]/50">
+                      <td className="p-3.5">
+                        <p className="font-bold text-[#17231C]">{b.plantVariety.name}</p>
+                        <p className="text-[11px] text-[#17231C]/60">{b.plantVariety.varietyCode}</p>
+                      </td>
+                      <td className="p-3.5">
+                        <p className="font-medium">{b.nurseryLocation.name}</p>
+                        <p className="text-[11px] text-[#17231C]/60">{b.season.name}</p>
+                      </td>
+                      <td className="p-3.5 tabular-nums font-medium">
+                        <p>{b.physicalQty.toLocaleString()}</p>
+                        {lossTotal > 0 && (
+                          <p className="text-[10px] text-red-700">Loss/Dmg: {lossTotal.toLocaleString()}</p>
+                        )}
+                      </td>
+                      <td className="p-3.5 tabular-nums">
+                        <p>{b.qualityApprovedQty.toLocaleString()}</p>
+                        {b.safetyBufferQty > 0 && (
+                          <p className="text-[10px] text-[#17231C]/55">Buffer: {b.safetyBufferQty.toLocaleString()}</p>
+                        )}
+                      </td>
+                      <td className="p-3.5 tabular-nums text-amber-800 font-semibold">{b.reservedQty.toLocaleString()}</td>
+                      <td className="p-3.5 tabular-nums text-[#14452B] font-semibold">{b.allocatedQty.toLocaleString()}</td>
+                      <td className="p-3.5 tabular-nums font-extrabold text-[#14452B]">{sellableNow.toLocaleString()}</td>
+                      <td className="p-3.5 tabular-nums font-semibold text-stone-700">{(b.bookableFutureQty ?? 0).toLocaleString()}</td>
+                      <td className="p-3.5 text-right">
+                        <div className="inline-flex flex-wrap justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(b)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#14452B]/30 text-[#14452B] font-semibold hover:bg-[#E7F2EA]"
+                          >
+                            <Pencil className="w-3.5 h-3.5" /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openAdjust(b, 'ADD_PHYSICAL')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#14452B] text-white font-semibold hover:bg-[#0F3822]"
+                          >
+                            <PackagePlus className="w-3.5 h-3.5" /> Add Stock
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openAdjust(b, 'MORTALITY')}
+                            className="px-2.5 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold hover:bg-red-50"
+                          >
+                            Loss / Adjust
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-[#F6F4EC] text-[#14452B] uppercase border-b border-stone-200">
               <tr>
-                <td colSpan={8} className="p-8 text-center text-[#17231C]/60">No inventory balances configured yet.</td>
+                <th className="p-3.5">Lot ID</th>
+                <th className="p-3.5">Variety / Location</th>
+                <th className="p-3.5">Readiness</th>
+                <th className="p-3.5">QC Status</th>
+                <th className="p-3.5">Available / Initial</th>
+                <th className="p-3.5 text-right">Lot Actions</th>
               </tr>
-            ) : (
-              balances.map((b) => {
-                const avail = Math.max(
-                  0,
-                  b.qualityApprovedQty + (b.bookableFutureQty ?? 0) - b.safetyBufferQty - b.reservedQty - b.allocatedQty,
-                );
-                const lossTotal = (b.damagedQty ?? 0) + (b.mortalityQty ?? 0) + (b.rejectedQty ?? 0);
-                return (
-                  <tr key={b.id} className="hover:bg-[#F6F4EC]/50">
+            </thead>
+            <tbody className="divide-y divide-stone-200/70">
+              {lots.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-[#17231C]/60">No nursery lots received yet. Click "Receive lot" above.</td>
+                </tr>
+              ) : (
+                lots.map((l) => (
+                  <tr key={l.id} className="hover:bg-[#F6F4EC]/50">
+                    <td className="p-3.5 font-mono font-bold text-[#14452B]">{l.lotCode}</td>
                     <td className="p-3.5">
-                      <p className="font-bold text-[#17231C]">{b.plantVariety.name}</p>
-                      <p className="text-[11px] text-[#17231C]/60">{b.plantVariety.varietyCode}</p>
+                      <p className="font-bold">{l.varietyName}</p>
+                      <p className="text-[11px] text-[#17231C]/60">{l.locationName} • {l.seasonName}</p>
                     </td>
-                    <td className="p-3.5">
-                      <p className="font-medium">{b.nurseryLocation.name}</p>
-                      <p className="text-[11px] text-[#17231C]/60">{b.season.name}</p>
+                    <td className="p-3.5">{l.readinessType === 'FUTURE_SEASON' ? 'Bookable Future' : 'Ready Now'}</td>
+                    <td className="p-3.5"><StatusBadge status={l.qcStatus} /></td>
+                    <td className="p-3.5 tabular-nums font-bold">
+                      {l.availableQty} / {l.initialQty}
                     </td>
-                    <td className="p-3.5 tabular-nums font-medium">
-                      <p>{b.physicalQty.toLocaleString()}</p>
-                      {lossTotal > 0 && (
-                        <p className="text-[10px] text-red-700">Loss/Dmg: {lossTotal.toLocaleString()}</p>
-                      )}
-                    </td>
-                    <td className="p-3.5 tabular-nums">
-                      <p>{b.qualityApprovedQty.toLocaleString()}</p>
-                      {b.safetyBufferQty > 0 && (
-                        <p className="text-[10px] text-[#17231C]/55">Buffer: {b.safetyBufferQty.toLocaleString()}</p>
-                      )}
-                    </td>
-                    <td className="p-3.5 tabular-nums text-amber-800 font-semibold">{b.reservedQty.toLocaleString()}</td>
-                    <td className="p-3.5 tabular-nums text-[#14452B] font-semibold">{b.allocatedQty.toLocaleString()}</td>
-                    <td className="p-3.5 tabular-nums font-extrabold text-[#14452B]">{avail.toLocaleString()}</td>
                     <td className="p-3.5 text-right">
                       <div className="inline-flex flex-wrap justify-end gap-1.5">
                         <button
                           type="button"
-                          onClick={() => openEdit(b)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#14452B]/30 text-[#14452B] font-semibold hover:bg-[#E7F2EA]"
+                          onClick={() => {
+                            setInspectLot(l);
+                            setInspectQc((l.qcStatus as 'QC_PASSED' | 'QC_HOLD' | 'REJECTED') || 'QC_PASSED');
+                            setInspectReason('');
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#14452B]/30 text-[#14452B] font-semibold"
                         >
-                          <Pencil className="w-3.5 h-3.5" /> Edit
+                          Inspect lot
                         </button>
                         <button
                           type="button"
-                          onClick={() => openAdjust(b, 'ADD_PHYSICAL')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#14452B] text-white font-semibold hover:bg-[#0F3822]"
+                          onClick={() => {
+                            setTransferLot(l);
+                            setTransferToLoc(locations.find((loc) => loc.id !== l.nurseryLocationId)?.id ?? '');
+                            setTransferQty(String(Math.min(50, l.availableQty)));
+                            setTransferReason('');
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-stone-300 font-semibold"
                         >
-                          <PackagePlus className="w-3.5 h-3.5" /> Add Stock
+                          Transfer
                         </button>
                         <button
                           type="button"
-                          onClick={() => openAdjust(b, 'MORTALITY')}
-                          className="px-2.5 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold hover:bg-red-50"
+                          onClick={() => openMovements(l)}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#F6F4EC] border border-stone-200 font-semibold"
                         >
-                          Loss / Adjust
+                          View movements
                         </button>
                       </div>
                     </td>
                   </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* Inline Stock Adjustment Modal (No window.prompt!) */}
       <Modal
@@ -523,11 +780,152 @@ export function AdminInventoryPage() {
           </form>
         )}
       </Modal>
+
+      {/* Receive Lot Modal */}
+      <Modal open={showReceiveLot} onClose={() => setShowReceiveLot(false)} title="Receive Nursery Lot">
+        <form onSubmit={submitReceiveLot} className="space-y-3 text-xs">
+          {err && <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800">{err}</div>}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Lot Code (Optional — auto-generated if blank)</label>
+              <input type="text" value={lotForm.lotCode} onChange={(e) => setLotForm({ ...lotForm, lotCode: e.target.value })} placeholder="e.g. LOT-KISHTWAR-01" className="w-full px-3 py-2 rounded-lg border border-stone-300" />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Quantity (Plants)</label>
+              <input type="number" min={1} required value={lotForm.quantity} onChange={(e) => setLotForm({ ...lotForm, quantity: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-stone-300" />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Variety</label>
+              <select required value={lotForm.plantVarietyId} onChange={(e) => setLotForm({ ...lotForm, plantVarietyId: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-stone-300">
+                {varieties.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Nursery Location</label>
+              <select required value={lotForm.nurseryLocationId} onChange={(e) => setLotForm({ ...lotForm, nurseryLocationId: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-stone-300">
+                {locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Season</label>
+              <select required value={lotForm.seasonId} onChange={(e) => setLotForm({ ...lotForm, seasonId: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-stone-300">
+                {seasons.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">QC Status</label>
+              <select value={lotForm.qcStatus} onChange={(e) => setLotForm({ ...lotForm, qcStatus: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-stone-300">
+                <option value="QC_PASSED">QC Passed</option>
+                <option value="PENDING_QC">Pending QC</option>
+                <option value="QC_HOLD">QC Hold</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-semibold mb-1">Stock Readiness Type</label>
+              <select value={lotForm.readinessType} onChange={(e) => setLotForm({ ...lotForm, readinessType: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-stone-300">
+                <option value="READY_NOW">Ready Now (Sellable Now)</option>
+                <option value="FUTURE_SEASON">Bookable for Later (Future Stock)</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-semibold mb-1">Reason / Source Note</label>
+              <input type="text" required value={lotForm.reason} onChange={(e) => setLotForm({ ...lotForm, reason: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-stone-300" />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setShowReceiveLot(false)} className="px-4 py-2 rounded-lg border border-stone-300 font-semibold">Cancel</button>
+            <button type="submit" disabled={submitting} className="px-5 py-2 rounded-lg bg-[#14452B] text-white font-bold">Receive Lot</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Inspect Lot Modal */}
+      <Modal open={Boolean(inspectLot)} onClose={() => setInspectLot(null)} title={inspectLot ? `Inspect Lot — ${inspectLot.lotCode}` : 'Inspect Lot'}>
+        <form onSubmit={submitInspectLot} className="space-y-3 text-xs">
+          <div>
+            <label className="block font-semibold mb-1">QC Decision</label>
+            <select value={inspectQc} onChange={(e) => setInspectQc(e.target.value as typeof inspectQc)} className="w-full px-3 py-2 rounded-lg border border-stone-300">
+              <option value="QC_PASSED">QC Passed</option>
+              <option value="QC_HOLD">QC Hold</option>
+              <option value="REJECTED">Rejected</option>
+            </select>
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Inspection Reason *</label>
+            <textarea required rows={2} value={inspectReason} onChange={(e) => setInspectReason(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-stone-300" />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setInspectLot(null)} className="px-4 py-2 rounded-lg border border-stone-300 font-semibold">Cancel</button>
+            <button type="submit" disabled={submitting} className="px-5 py-2 rounded-lg bg-[#14452B] text-white font-bold">Save Inspection</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Transfer Lot Modal */}
+      <Modal open={Boolean(transferLot)} onClose={() => setTransferLot(null)} title={transferLot ? `Transfer Lot — ${transferLot.lotCode}` : 'Transfer Lot'}>
+        <form onSubmit={submitTransferLot} className="space-y-3 text-xs">
+          <div>
+            <label className="block font-semibold mb-1">Destination Location</label>
+            <select required value={transferToLoc} onChange={(e) => setTransferToLoc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-stone-300">
+              <option value="">Select destination...</option>
+              {locations.filter((l) => l.id !== transferLot?.nurseryLocationId).map((l) => (
+                <option key={l.id} value={l.id}>{l.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Quantity (Max {transferLot?.availableQty ?? 0})</label>
+            <input type="number" min={1} max={transferLot?.availableQty ?? 1} required value={transferQty} onChange={(e) => setTransferQty(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-stone-300" />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Transfer Reason *</label>
+            <input type="text" required value={transferReason} onChange={(e) => setTransferReason(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-stone-300" />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setTransferLot(null)} className="px-4 py-2 rounded-lg border border-stone-300 font-semibold">Cancel</button>
+            <button type="submit" disabled={submitting} className="px-5 py-2 rounded-lg bg-[#14452B] text-white font-bold">Confirm Transfer</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Lot Movements Modal */}
+      <Modal open={Boolean(movementsLot)} onClose={() => setMovementsLot(null)} title={movementsLot ? `Lot Movements — ${movementsLot.lotCode}` : 'Movements'}>
+        <div className="space-y-2 text-xs max-h-80 overflow-y-auto">
+          {movements.length === 0 ? (
+            <p className="text-[#17231C]/60">No movements recorded for this lot yet.</p>
+          ) : (
+            movements.map((m) => (
+              <div key={m.id} className="p-2.5 rounded-lg bg-[#F6F4EC] border border-stone-200 space-y-0.5">
+                <div className="flex justify-between font-bold">
+                  <span>{m.movementType} ({m.quantityDelta >= 0 ? `+${m.quantityDelta}` : m.quantityDelta})</span>
+                  <span>{m.oldQty} → {m.newQty}</span>
+                </div>
+                <p className="text-[#17231C]/75">{m.reason}</p>
+                <p className="text-[10px] text-[#17231C]/55">
+                  Actor: {m.actorId} • {formatIstDateTime(m.createdAt)}
+                  {m.fromLocation || m.toLocation ? ` • ${m.fromLocation ?? '—'} → ${m.toLocation ?? '—'}` : ''}
+                </p>
+              </div>
+            ))
+          )}
+        </div>
+      </Modal>
     </div>
   );
 }
 
 export function AdminDispatchPage() {
+  const [searchParams] = useSearchParams();
+  const initialFilter = searchParams.get('filter');
+  const initialTab =
+    initialFilter === 'BLOCKED'
+      ? 'BLOCKED'
+      : initialFilter === 'READY'
+        ? 'READY_TO_LOAD'
+        : initialFilter === 'QC_PENDING'
+          ? 'NEEDS_READY'
+          : 'ALL';
+
   const [bookings, setBookings] = useState<
     Array<{
       id: string;
@@ -538,14 +936,36 @@ export function AdminDispatchPage() {
       deliveryPreference?: string;
       operationalHoldReason?: string | null;
       totalPaise: string;
+      netVerifiedPaise?: string;
+      assignedLotQty?: number;
+      itemsSummary?: string | null;
       customer: { fullName: string };
+      items?: Array<{ quantity: number }>;
     }>
   >([]);
+  const [lots, setLots] = useState<InventoryLotRow[]>([]);
   const [seasonDispatchStatus, setSeasonDispatchStatus] = useState<string>('PAUSED');
-  const [tab, setTab] = useState<'ALL' | 'READY_TO_LOAD' | 'BLOCKED' | 'NEEDS_READY' | 'COMPLETED'>('ALL');
+  const [tab, setTab] = useState<'ALL' | 'READY_TO_LOAD' | 'BLOCKED' | 'NEEDS_READY' | 'COMPLETED'>(initialTab);
   const [dispatchTarget, setDispatchTarget] = useState<(typeof bookings)[0] | null>(null);
+  const [verifiedQtyCheck, setVerifiedQtyCheck] = useState('');
   const [vehicleNumber, setVehicleNumber] = useState('');
   const [trackingRef, setTrackingRef] = useState('');
+  const [dispatchIdemKey, setDispatchIdemKey] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const [assignTarget, setAssignTarget] = useState<(typeof bookings)[0] | null>(null);
+  const [assignLotId, setAssignLotId] = useState('');
+  const [assignQty, setAssignQty] = useState('');
+
+  const [pickListData, setPickListData] = useState<{
+    publicReference: string;
+    customerName: string;
+    customerMobile: string;
+    deliveryPreference: string;
+    items: Array<{ varietyName: string; quantity: number }>;
+    assignedLots: Array<{ lotCode: string; varietyName: string; locationName: string; qcStatus: string; quantity: number }>;
+  } | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -554,6 +974,7 @@ export function AdminDispatchPage() {
     setLoading(true);
     Promise.all([
       apiFetch<{ items: typeof bookings }>('/admin/bookings').then((r) => setBookings(r.items)),
+      apiFetch<InventoryLotRow[]>('/admin/inventory/lots').then(setLots).catch(() => {}),
       apiFetch<Array<{ dispatchStatus: string }>>('/admin/seasons')
         .then((s) => setSeasonDispatchStatus(s[0]?.dispatchStatus ?? 'PAUSED'))
         .catch(() => {}),
@@ -568,26 +989,27 @@ export function AdminDispatchPage() {
     setMsg('');
     try {
       await apiFetch(`/admin/dispatch/${id}/ready`, { method: 'POST' });
-      setMsg('Plants marked READY for dispatch.');
+      setMsg('Plants marked QC READY for dispatch.');
       load();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed');
     }
   };
 
-  const getBlocker = (b: (typeof bookings)[0]): string | null => {
-    if (b.bookingStatus !== 'CONFIRMED') return `Booking ${b.bookingStatus} (not confirmed)`;
-    if (b.operationalHoldReason) return `Hold: ${b.operationalHoldReason}`;
-    if (b.paymentStatus !== 'FULLY_PAID' && b.paymentStatus !== 'PAID_IN_FULL') {
-      return `Payment not verified in full (${b.paymentStatus})`;
+  const getUnmetRequirements = (b: (typeof bookings)[0]): string[] => {
+    const reasons: string[] = [];
+    if (b.bookingStatus !== 'CONFIRMED') reasons.push(`Booking ${getBookingStatusDisplay(b.bookingStatus, b.operationalHoldReason).label}`);
+    if (b.operationalHoldReason) reasons.push(`Hold: ${b.operationalHoldReason}`);
+    if (b.paymentStatus !== 'FULLY_PAID' && b.paymentStatus !== 'OVERPAID') {
+      reasons.push(`Full payment not verified (${getPaymentStatusDisplay(b.paymentStatus)})`);
     }
     if (b.fulfilmentStatus !== 'READY' && b.fulfilmentStatus !== 'PARTIALLY_DISPATCHED') {
-      return `Plants not marked READY (${b.fulfilmentStatus})`;
+      reasons.push(`Plants not QC ready (${getFulfilmentStatusDisplay(b.fulfilmentStatus)})`);
     }
     if (seasonDispatchStatus !== 'OPEN') {
-      return `Season dispatch is ${seasonDispatchStatus}`;
+      reasons.push(`Season dispatch is ${seasonDispatchStatus}`);
     }
-    return null;
+    return reasons;
   };
 
   const filtered = bookings.filter((b) => {
@@ -596,19 +1018,48 @@ export function AdminDispatchPage() {
       b.fulfilmentStatus === 'COLLECTED' ||
       b.fulfilmentStatus === 'DELIVERED' ||
       b.fulfilmentStatus === 'COMPLETED';
-    const blocker = getBlocker(b);
+    const unmet = getUnmetRequirements(b);
     if (tab === 'COMPLETED') return isDone;
-    if (tab === 'READY_TO_LOAD') return !isDone && blocker === null;
-    if (tab === 'BLOCKED') return !isDone && blocker !== null;
-    if (tab === 'NEEDS_READY') return !isDone && b.bookingStatus === 'CONFIRMED' && b.fulfilmentStatus === 'NOT_STARTED';
+    if (tab === 'READY_TO_LOAD') return !isDone && unmet.length === 0;
+    if (tab === 'BLOCKED') return !isDone && unmet.length > 0;
+    if (tab === 'NEEDS_READY') return !isDone && b.bookingStatus === 'CONFIRMED' && (b.fulfilmentStatus === 'NOT_STARTED' || b.fulfilmentStatus === 'PREPARING');
     return true;
   });
 
-  const submitDispatch = async (e: React.FormEvent) => {
+  const submitAssignLot = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!dispatchTarget) return;
+    if (!assignTarget || !assignLotId) return;
     setErr('');
     setMsg('');
+    try {
+      await apiFetch(`/admin/dispatch/${assignTarget.id}/assign-lot`, {
+        method: 'POST',
+        body: JSON.stringify({ lotId: assignLotId, quantity: Number(assignQty) }),
+      });
+      setMsg(`Assigned ${assignQty} plants from lot to ${assignTarget.publicReference}.`);
+      setAssignTarget(null);
+      load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to assign lot');
+    }
+  };
+
+  const openPickList = async (bookingId: string) => {
+    setErr('');
+    try {
+      const data = await apiFetch<NonNullable<typeof pickListData>>(`/admin/dispatch/${bookingId}/pick-list`);
+      setPickListData(data);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to load pick list');
+    }
+  };
+
+  const submitDispatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dispatchTarget || submitting) return;
+    setErr('');
+    setMsg('');
+    setSubmitting(true);
     try {
       const inv = await apiFetch<Array<{ nurseryLocation?: { id?: string } }>>('/admin/inventory').catch(() => []);
       const locId = inv[0]?.nurseryLocation?.id ?? '00000000-0000-0000-0000-000000000001';
@@ -620,6 +1071,8 @@ export function AdminDispatchPage() {
           deliveryMethod: dispatchTarget.deliveryPreference === 'SELF_PICKUP' ? 'SELF_PICKUP' : 'TRANSPORTER_DELIVERY',
           vehicleNumber: vehicleNumber.trim() || null,
           trackingReference: trackingRef.trim() || null,
+          idempotencyKey: dispatchIdemKey,
+          verifiedTotalQty: Number(verifiedQtyCheck),
         }),
       });
       setMsg(
@@ -633,6 +1086,8 @@ export function AdminDispatchPage() {
       load();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Dispatch failed');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -641,10 +1096,10 @@ export function AdminDispatchPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
-            <Truck className="w-6 h-6 text-[#14452B]" /> Dispatch &amp; Fulfilment Gate
+            <Truck className="w-6 h-6 text-[#14452B]" /> Dispatch &amp; Delivery Gate
           </h1>
           <p className="text-xs text-[#17231C]/70 mt-0.5">
-            Enforces: Booking CONFIRMED + 100% Payment Verified + Plants READY + Physical Stock + Season Dispatch Open ({seasonDispatchStatus}).
+            Enforces: Booking Confirmed + 100% Verified Payment + Lot Assigned &amp; QC Ready + Season Dispatch Open ({seasonDispatchStatus}).
           </p>
         </div>
       </div>
@@ -655,7 +1110,7 @@ export function AdminDispatchPage() {
             ['ALL', 'All Active'],
             ['READY_TO_LOAD', 'Ready to Load'],
             ['BLOCKED', 'Blocked'],
-            ['NEEDS_READY', 'Needs Readiness'],
+            ['NEEDS_READY', 'QC / Readiness Work'],
             ['COMPLETED', 'Dispatched / Collected'],
           ] as const
         ).map(([key, label]) => (
@@ -679,43 +1134,56 @@ export function AdminDispatchPage() {
         <table className="w-full text-left text-xs">
           <thead className="bg-[#F6F4EC] text-[#14452B] uppercase border-b border-stone-200">
             <tr>
-              <th className="p-3.5">Booking</th>
+              <th className="p-3.5">Booking &amp; Items</th>
               <th className="p-3.5">Customer</th>
-              <th className="p-3.5">Payment Status</th>
-              <th className="p-3.5">Fulfilment</th>
-              <th className="p-3.5">Dispatch Gate / Blocker</th>
-              <th className="p-3.5 text-right">Action</th>
+              <th className="p-3.5">Payment / Readiness</th>
+              <th className="p-3.5">Dispatch Gate / Unmet Requirements</th>
+              <th className="p-3.5 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-200/70">
             {loading ? (
-              <tr><td colSpan={6} className="p-6 text-center text-[#17231C]/60">Loading dispatch queue...</td></tr>
+              <tr><td colSpan={5} className="p-6 text-center text-[#17231C]/60">Loading dispatch queue...</td></tr>
             ) : filtered.length === 0 ? (
-              <tr><td colSpan={6} className="p-8 text-center text-[#17231C]/60">No bookings match this dispatch filter.</td></tr>
+              <tr><td colSpan={5} className="p-8 text-center text-[#17231C]/60">No bookings match this dispatch filter.</td></tr>
             ) : (
               filtered.map((b) => {
-                const blocker = getBlocker(b);
+                const unmet = getUnmetRequirements(b);
                 const isDone =
                   b.fulfilmentStatus === 'DISPATCHED' ||
                   b.fulfilmentStatus === 'COLLECTED' ||
                   b.fulfilmentStatus === 'DELIVERED' ||
                   b.fulfilmentStatus === 'COMPLETED';
+                const totalQty = b.items?.reduce((s, i) => s + i.quantity, 0) ?? 0;
                 return (
                   <tr key={b.id} className="hover:bg-[#F6F4EC]/50">
                     <td className="p-3.5">
                       <p className="font-bold text-[#14452B]">{b.publicReference}</p>
-                      <p className="text-[11px] text-[#17231C]/60 tabular-nums">{formatInrFromPaise(b.totalPaise)}</p>
+                      <p className="text-[11px] text-[#17231C]/70">{b.itemsSummary ?? `${totalQty} plants`}</p>
+                      <p className="text-[11px] text-[#17231C]/60 tabular-nums">
+                        Total {formatInrFromPaise(b.totalPaise)} • Credited {formatInrFromPaise(b.netVerifiedPaise ?? '0')}
+                      </p>
                     </td>
                     <td className="p-3.5 font-medium">{b.customer.fullName}</td>
-                    <td className="p-3.5"><StatusBadge status={b.paymentStatus} /></td>
-                    <td className="p-3.5"><StatusBadge status={b.fulfilmentStatus} /></td>
+                    <td className="p-3.5 space-y-1">
+                      <div><StatusBadge status={b.paymentStatus} /></div>
+                      <div className="text-[11px] text-[#17231C]/75">
+                        {getFulfilmentStatusDisplay(b.fulfilmentStatus)}
+                        {typeof b.assignedLotQty === 'number' && b.assignedLotQty > 0 && ` • Lot qty: ${b.assignedLotQty}`}
+                      </div>
+                    </td>
                     <td className="p-3.5">
                       {isDone ? (
                         <span className="text-emerald-800 font-semibold">Completed ({b.fulfilmentStatus})</span>
-                      ) : blocker ? (
-                        <span className="px-2 py-1 rounded bg-amber-50 border border-amber-200 text-amber-900 font-semibold">
-                          Blocked: {blocker}
-                        </span>
+                      ) : unmet.length > 0 ? (
+                        <div className="space-y-1">
+                          <span className="inline-block px-2 py-0.5 rounded bg-red-100 text-red-800 font-bold">
+                            Blocked
+                          </span>
+                          <ul className="list-disc pl-4 text-[11px] text-amber-950 space-y-0.5">
+                            {unmet.map((u) => <li key={u}>{u}</li>)}
+                          </ul>
+                        </div>
                       ) : (
                         <span className="px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold">
                           Eligible for {b.deliveryPreference === 'SELF_PICKUP' ? 'Self-Pickup' : 'Dispatch'}
@@ -723,24 +1191,50 @@ export function AdminDispatchPage() {
                       )}
                     </td>
                     <td className="p-3.5 text-right">
-                      <div className="inline-flex gap-1.5">
-                        {b.bookingStatus === 'CONFIRMED' && b.fulfilmentStatus === 'NOT_STARTED' && (
-                          <button
-                            type="button"
-                            onClick={() => markReady(b.id)}
-                            className="px-3 py-1.5 rounded-lg border border-[#14452B] text-[#14452B] font-semibold hover:bg-[#E7F2EA]"
-                          >
-                            Mark Ready
-                          </button>
+                      <div className="inline-flex flex-wrap justify-end gap-1.5">
+                        {!isDone && b.bookingStatus === 'CONFIRMED' && (b.fulfilmentStatus === 'NOT_STARTED' || b.fulfilmentStatus === 'PREPARING') && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAssignTarget(b);
+                                setAssignLotId(lots.find((l) => l.availableQty > 0)?.id ?? '');
+                                setAssignQty(String(totalQty || 50));
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg border border-stone-300 font-semibold hover:bg-stone-50"
+                            >
+                              Assign lot
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => markReady(b.id)}
+                              className="px-2.5 py-1.5 rounded-lg border border-[#14452B] text-[#14452B] font-semibold hover:bg-[#E7F2EA]"
+                            >
+                              Mark QC ready
+                            </button>
+                          </>
                         )}
-                        {!isDone && blocker === null && (
-                          <button
-                            type="button"
-                            onClick={() => setDispatchTarget(b)}
-                            className="px-3 py-1.5 rounded-lg bg-[#14452B] text-white font-semibold hover:bg-[#0F3822]"
-                          >
-                            {b.deliveryPreference === 'SELF_PICKUP' ? 'Record Pickup' : 'Schedule Dispatch'}
-                          </button>
+                        {!isDone && unmet.length === 0 && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openPickList(b.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-300 font-semibold hover:bg-stone-50"
+                            >
+                              <Printer className="w-3.5 h-3.5" /> Print pick list
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDispatchTarget(b);
+                                setVerifiedQtyCheck(String(totalQty));
+                                setDispatchIdemKey(`dsp-${b.id}-${Date.now()}`);
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-[#14452B] text-white font-semibold hover:bg-[#0F3822]"
+                            >
+                              {b.deliveryPreference === 'SELF_PICKUP' ? 'Record pickup' : 'Record dispatch'}
+                            </button>
+                          </>
                         )}
                       </div>
                     </td>
@@ -752,17 +1246,115 @@ export function AdminDispatchPage() {
         </table>
       </div>
 
+      {/* Assign Lot Modal */}
+      <Modal
+        open={Boolean(assignTarget)}
+        onClose={() => setAssignTarget(null)}
+        title={assignTarget ? `Assign Nursery Lot — ${assignTarget.publicReference}` : 'Assign Lot'}
+      >
+        <form onSubmit={submitAssignLot} className="space-y-3 text-xs">
+          <div>
+            <label className="block font-semibold mb-1">Select Nursery Lot</label>
+            <select required value={assignLotId} onChange={(e) => setAssignLotId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-stone-300">
+              <option value="">Select lot...</option>
+              {lots.filter((l) => l.availableQty > 0 && l.qcStatus !== 'REJECTED').map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.lotCode} — {l.varietyName} ({l.locationName}, {l.availableQty} avail, {l.qcStatus})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Quantity to Assign</label>
+            <input type="number" min={1} required value={assignQty} onChange={(e) => setAssignQty(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-stone-300" />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setAssignTarget(null)} className="px-4 py-2 rounded-lg border border-stone-300 font-semibold">Cancel</button>
+            <button type="submit" className="px-4 py-2 rounded-lg bg-[#14452B] text-white font-bold">Assign Lot</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Printable Pick List Modal */}
+      <Modal
+        open={Boolean(pickListData)}
+        onClose={() => setPickListData(null)}
+        title={pickListData ? `Pick List — ${pickListData.publicReference}` : 'Pick List'}
+      >
+        {pickListData && (
+          <div className="space-y-4 text-xs">
+            <div className="bg-[#F6F4EC] p-3.5 rounded-xl space-y-1">
+              <p><strong>Customer:</strong> {pickListData.customerName} ({pickListData.customerMobile})</p>
+              <p><strong>Method:</strong> {pickListData.deliveryPreference}</p>
+            </div>
+            <div>
+              <p className="font-bold mb-1">Items Ordered</p>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {pickListData.items.map((it, idx) => (
+                  <li key={idx}>{it.varietyName} — <strong>{it.quantity} plants</strong></li>
+                ))}
+              </ul>
+            </div>
+            <div>
+              <p className="font-bold mb-1">Assigned Nursery Lots</p>
+              {pickListData.assignedLots.length === 0 ? (
+                <p className="text-amber-800">No specific lot assigned yet (assign a lot from Readiness Work).</p>
+              ) : (
+                <table className="w-full text-left border border-stone-200 rounded-lg overflow-hidden">
+                  <thead className="bg-stone-100">
+                    <tr>
+                      <th className="p-2">Lot ID</th>
+                      <th className="p-2">Variety</th>
+                      <th className="p-2">Location</th>
+                      <th className="p-2">Qty</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pickListData.assignedLots.map((l, i) => (
+                      <tr key={i} className="border-t border-stone-200">
+                        <td className="p-2 font-mono font-bold">{l.lotCode}</td>
+                        <td className="p-2">{l.varietyName}</td>
+                        <td className="p-2">{l.locationName}</td>
+                        <td className="p-2 font-bold">{l.quantity}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setPickListData(null)} className="px-4 py-2 rounded-lg border border-stone-300 font-semibold">Close</button>
+              <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#14452B] text-white font-bold">
+                <Printer className="w-3.5 h-3.5" /> Print Pick List
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Confirm Dispatch / Pickup with Final Variety & Quantity Check */}
       <Modal
         open={Boolean(dispatchTarget)}
-        onClose={() => setDispatchTarget(null)}
-        title={dispatchTarget ? `${dispatchTarget.deliveryPreference === 'SELF_PICKUP' ? 'Record Self-Pickup' : 'Schedule Dispatch'} — ${dispatchTarget.publicReference}` : 'Dispatch'}
+        onClose={() => !submitting && setDispatchTarget(null)}
+        title={dispatchTarget ? `${dispatchTarget.deliveryPreference === 'SELF_PICKUP' ? 'Record Self-Pickup' : 'Record Dispatch'} — ${dispatchTarget.publicReference}` : 'Dispatch'}
       >
         {dispatchTarget && (
           <form onSubmit={submitDispatch} className="space-y-4 text-xs">
-            <p className="text-[#17231C]/75">
-              This will verify physical stock, decrement inventory, and mark the booking{' '}
-              <strong>{dispatchTarget.deliveryPreference === 'SELF_PICKUP' ? 'COLLECTED' : 'DISPATCHED'}</strong>.
-            </p>
+            <div className="p-3 rounded-xl bg-[#F6F4EC] border border-stone-200 space-y-1">
+              <p className="font-bold text-[#14452B]">Final Variety &amp; Quantity Check</p>
+              <p>{dispatchTarget.itemsSummary ?? 'Confirm exact plant count'}</p>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Confirm Exact Plant Quantity *</label>
+              <input
+                type="number"
+                min={1}
+                required
+                value={verifiedQtyCheck}
+                onChange={(e) => setVerifiedQtyCheck(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-white border border-stone-300 font-bold"
+              />
+            </div>
             {dispatchTarget.deliveryPreference !== 'SELF_PICKUP' && (
               <>
                 <div>
@@ -787,11 +1379,11 @@ export function AdminDispatchPage() {
               </>
             )}
             <div className="flex justify-end gap-2 pt-2 border-t border-stone-200">
-              <button type="button" onClick={() => setDispatchTarget(null)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
+              <button type="button" disabled={submitting} onClick={() => setDispatchTarget(null)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
                 Cancel
               </button>
-              <button type="submit" className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">
-                Confirm {dispatchTarget.deliveryPreference === 'SELF_PICKUP' ? 'Pickup' : 'Dispatch'}
+              <button type="submit" disabled={submitting} className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold disabled:opacity-60">
+                {submitting ? 'Recording...' : `Confirm ${dispatchTarget.deliveryPreference === 'SELF_PICKUP' ? 'Pickup' : 'Dispatch'}`}
               </button>
             </div>
           </form>
@@ -806,45 +1398,120 @@ interface RefundRow {
   publicReference: string;
   status: string;
   requestedAmountPaise: string;
+  approvedAmountPaise?: string | null;
   reason: string;
-  booking: { publicReference: string; customer: { fullName: string } };
+  decisionReason?: string | null;
+  payoutReference?: string | null;
+  payoutReason?: string | null;
+  paidOutAt?: string | null;
+  netVerifiedPaise?: string;
+  pendingCreditsPaise?: string;
+  stockToRelease?: number;
+  booking: { publicReference: string; totalPaise?: string; customer: { fullName: string; mobile?: string } };
 }
 
 export function AdminRefundsPage() {
   const [refunds, setRefunds] = useState<RefundRow[]>([]);
-  const [decisionTarget, setDecisionTarget] = useState<{ row: RefundRow; decision: 'APPROVE' | 'REJECT' } | null>(null);
-  const [decisionReason, setDecisionReason] = useState('');
+  const [tab, setTab] = useState<'REQUESTED' | 'APPROVED' | 'COMPLETED' | 'ALL'>('REQUESTED');
+  const [reviewRow, setReviewRow] = useState<RefundRow | null>(null);
+  const [decisionReason, setDecisionReason] = useState('Approved per published cancellation policy');
+  const [payoutRef, setPayoutRef] = useState('');
+  const [payoutReason, setPayoutReason] = useState('');
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
 
   const load = () => apiFetch<RefundRow[]>('/admin/refunds').then(setRefunds);
   useEffect(() => {
     load();
   }, []);
 
-  const submitDecision = async (e: React.FormEvent) => {
+  const filtered = refunds.filter((r) => {
+    if (tab === 'ALL') return true;
+    if (tab === 'REQUESTED') return r.status === 'REQUESTED' || r.status === 'UNDER_REVIEW';
+    return r.status === tab;
+  });
+
+  const handleDecision = async (decision: 'APPROVE' | 'REJECT') => {
+    if (!reviewRow || !decisionReason.trim()) return;
+    setErr('');
+    setMsg('');
+    try {
+      await apiFetch(`/admin/refunds/${reviewRow.id}/decide`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, decisionReason: decisionReason.trim() }),
+      });
+      setMsg(`Refund ${reviewRow.publicReference} ${decision === 'APPROVE' ? 'approved (payout not yet recorded)' : 'rejected'}.`);
+      setReviewRow(null);
+      load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Decision failed');
+    }
+  };
+
+  const handlePayout = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!decisionTarget) return;
-    await apiFetch(`/admin/refunds/${decisionTarget.row.id}/decide`, {
-      method: 'POST',
-      body: JSON.stringify({
-        decision: decisionTarget.decision,
-        decisionReason: decisionReason.trim(),
-      }),
-    });
-    setDecisionTarget(null);
-    setDecisionReason('');
-    load();
+    if (!reviewRow || !payoutRef.trim() || !payoutReason.trim()) return;
+    setErr('');
+    setMsg('');
+    try {
+      await apiFetch(`/admin/refunds/${reviewRow.id}/payout`, {
+        method: 'POST',
+        body: JSON.stringify({
+          payoutReference: payoutRef.trim(),
+          payoutReason: payoutReason.trim(),
+        }),
+      });
+      setMsg(`Refund payout recorded for ${reviewRow.publicReference} (Ref: ${payoutRef.trim()}).`);
+      setReviewRow(null);
+      setPayoutRef('');
+      setPayoutReason('');
+      load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Payout recording failed');
+    }
   };
 
   return (
     <div className="space-y-5">
-      <h1 className="text-2xl font-bold text-[#17231C]">Cancellations &amp; Refunds</h1>
+      <div>
+        <h1 className="text-2xl font-bold text-[#17231C]">Cancellations &amp; Refunds</h1>
+        <p className="text-xs text-[#17231C]/65">
+          Approval and payout are separate actions. Record a payout reference only after the transfer is sent.
+        </p>
+      </div>
+
+      <div className="flex flex-wrap gap-2 text-xs">
+        {(
+          [
+            ['REQUESTED', 'Requested'],
+            ['APPROVED', 'Approved (Awaiting Payout)'],
+            ['COMPLETED', 'Paid out'],
+            ['ALL', 'All'],
+          ] as const
+        ).map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setTab(k)}
+            className={`px-3.5 py-1.5 rounded-full font-semibold border ${
+              tab === k ? 'bg-[#14452B] text-white border-[#14452B]' : 'bg-white border-stone-200'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {msg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">{msg}</div>}
+      {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs">{err}</div>}
+
       <div className="space-y-3">
-        {refunds.length === 0 ? (
+        {filtered.length === 0 ? (
           <div className="bg-white rounded-2xl border border-stone-200 p-8 text-center text-sm text-[#17231C]/65">
-            No cancellation or refund requests.
+            No refund requests in this tab.
           </div>
         ) : (
-          refunds.map((r) => (
+          filtered.map((r) => (
             <div key={r.id} className="bg-white rounded-2xl border border-stone-200 p-5 flex flex-wrap justify-between items-center gap-4 text-sm shadow-xs">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
@@ -856,65 +1523,95 @@ export function AdminRefundsPage() {
                 </p>
                 <p className="text-xs text-[#17231C]/75">Reason: {r.reason}</p>
                 <p className="text-xs font-bold tabular-nums">
-                  Requested: {formatInrFromPaise(r.requestedAmountPaise)}
+                  Requested: {formatInrFromPaise(r.requestedAmountPaise)} • Net Verified: {formatInrFromPaise(r.netVerifiedPaise ?? '0')}
+                  {r.payoutReference && <span className="ml-2 text-emerald-800">• Payout Ref: {r.payoutReference}</span>}
                 </p>
               </div>
-              {r.status === 'REQUESTED' && (
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDecisionTarget({ row: r, decision: 'APPROVE' });
-                      setDecisionReason('Approved per published cancellation policy');
-                    }}
-                    className="px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold"
-                  >
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDecisionTarget({ row: r, decision: 'REJECT' });
-                      setDecisionReason('');
-                    }}
-                    className="px-4 py-2 rounded-xl border border-red-300 text-red-700 text-xs font-bold"
-                  >
-                    Reject
-                  </button>
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setReviewRow(r);
+                  setDecisionReason(r.decisionReason ?? 'Approved per published cancellation policy');
+                  setPayoutRef('');
+                  setPayoutReason('');
+                }}
+                className="px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold"
+              >
+                Review
+              </button>
             </div>
           ))
         )}
       </div>
 
       <Modal
-        open={Boolean(decisionTarget)}
-        onClose={() => setDecisionTarget(null)}
-        title={decisionTarget ? `${decisionTarget.decision === 'APPROVE' ? 'Approve' : 'Reject'} ${decisionTarget.row.publicReference}` : 'Decision'}
+        open={Boolean(reviewRow)}
+        onClose={() => setReviewRow(null)}
+        title={reviewRow ? `Refund Review — ${reviewRow.publicReference}` : 'Review'}
       >
-        <form onSubmit={submitDecision} className="space-y-4 text-xs">
-          <div>
-            <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-              Documented Decision Reason
-            </label>
-            <textarea
-              required
-              rows={3}
-              value={decisionReason}
-              onChange={(e) => setDecisionReason(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
-            />
+        {reviewRow && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-3 bg-[#F6F4EC] p-3.5 rounded-xl">
+              <div>
+                <p className="text-[#17231C]/60">Net Verified Amount</p>
+                <p className="font-bold text-sm">{formatInrFromPaise(reviewRow.netVerifiedPaise ?? '0')}</p>
+              </div>
+              <div>
+                <p className="text-[#17231C]/60">Pending Credits (Unverified)</p>
+                <p className="font-bold text-sm">{formatInrFromPaise(reviewRow.pendingCreditsPaise ?? '0')}</p>
+              </div>
+              <div>
+                <p className="text-[#17231C]/60">Applicable Policy</p>
+                <p className="font-semibold">Standard Seasonal Cancellation Policy</p>
+              </div>
+              <div>
+                <p className="text-[#17231C]/60">Stock to Release</p>
+                <p className="font-bold text-sm">{reviewRow.stockToRelease ?? 0} plants</p>
+              </div>
+            </div>
+
+            {(reviewRow.status === 'REQUESTED' || reviewRow.status === 'UNDER_REVIEW') && (
+              <div className="space-y-3 border-t border-stone-200 pt-3">
+                <label className="block font-bold uppercase tracking-wider text-[#17231C]/70">
+                  Approval / Rejection Reason *
+                </label>
+                <textarea
+                  rows={2}
+                  value={decisionReason}
+                  onChange={(e) => setDecisionReason(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200"
+                />
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => handleDecision('REJECT')} className="px-4 py-2 rounded-xl border border-red-300 text-red-700 font-bold">
+                    Reject
+                  </button>
+                  <button type="button" onClick={() => handleDecision('APPROVE')} className="px-4 py-2 rounded-xl bg-[#14452B] text-white font-bold">
+                    Approve refund
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {reviewRow.status === 'APPROVED' && (
+              <form onSubmit={handlePayout} className="space-y-3 border-t border-stone-200 pt-3">
+                <p className="font-bold text-[#14452B]">Record Actual Payout (Separate from Approval)</p>
+                <div>
+                  <label className="block font-semibold mb-1">Payout UTR / Bank Reference *</label>
+                  <input required type="text" value={payoutRef} onChange={(e) => setPayoutRef(e.target.value)} className="w-full px-3 py-2 rounded-xl border border-stone-300" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Payout Reason / Note *</label>
+                  <input required type="text" value={payoutReason} onChange={(e) => setPayoutReason(e.target.value)} className="w-full px-3 py-2 rounded-xl border border-stone-300" />
+                </div>
+                <div className="flex justify-end">
+                  <button type="submit" className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">
+                    Record payout
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setDecisionTarget(null)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
-              Cancel
-            </button>
-            <button type="submit" className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">
-              Confirm Decision
-            </button>
-          </div>
-        </form>
+        )}
       </Modal>
     </div>
   );
@@ -922,13 +1619,16 @@ export function AdminRefundsPage() {
 
 export function AdminCustomersPage() {
   const [customers, setCustomers] = useState<
-    Array<{ id: string; publicReference: string; fullName: string; mobile: string; category: string; _count: { bookings: number } }>
+    Array<{ id: string; publicReference: string; fullName: string; mobile: string; email?: string | null; category: string; preferredLang?: string; _count: { bookings: number } }>
   >([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState({ fullName: '', mobile: '', email: '', category: 'INDIVIDUAL_FARMER' });
   const [err, setErr] = useState('');
+  const [profileCustomer, setProfileCustomer] = useState<(typeof customers)[0] | null>(null);
+  const [profileBookings, setProfileBookings] = useState<Array<{ id: string; publicReference: string; bookingStatus: string; totalPaise: string; netVerifiedPaise?: string; outstandingPaise?: string }>>([]);
+  const [profileInquiries, setProfileInquiries] = useState<Array<{ id: string; publicReference: string; subject: string; status: string; createdAt: string }>>([]);
 
   const load = () => {
     setLoading(true);
@@ -940,6 +1640,22 @@ export function AdminCustomersPage() {
   useEffect(() => {
     load();
   }, []);
+
+  const openProfile = async (c: (typeof customers)[0]) => {
+    setProfileCustomer(c);
+    setProfileBookings([]);
+    setProfileInquiries([]);
+    try {
+      const [bRes, inqRes] = await Promise.all([
+        apiFetch<{ items: typeof profileBookings }>(`/admin/bookings?q=${encodeURIComponent(c.mobile)}`),
+        apiFetch<Array<{ id: string; publicReference: string; mobile: string; subject: string; status: string; createdAt: string }>>('/admin/inquiries').catch(() => []),
+      ]);
+      setProfileBookings(bRes.items);
+      setProfileInquiries(inqRes.filter((i) => i.mobile === c.mobile));
+    } catch {
+      // ignore
+    }
+  };
 
   const filtered = customers.filter((c) => {
     const q = query.trim().toLowerCase();
@@ -1001,27 +1717,90 @@ export function AdminCustomersPage() {
               <th className="p-3.5">Mobile</th>
               <th className="p-3.5">Category</th>
               <th className="p-3.5">Bookings</th>
+              <th className="p-3.5 text-right">Profile</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-200/70">
             {loading ? (
-              <tr><td colSpan={5} className="p-6 text-center text-[#17231C]/60">Loading customers...</td></tr>
+              <tr><td colSpan={6} className="p-6 text-center text-[#17231C]/60">Loading customers...</td></tr>
             ) : filtered.length === 0 ? (
-              <tr><td colSpan={5} className="p-8 text-center text-[#17231C]/60">No matching growers found.</td></tr>
+              <tr><td colSpan={6} className="p-8 text-center text-[#17231C]/60">No matching growers found.</td></tr>
             ) : (
               filtered.map((c) => (
-                <tr key={c.id} className="hover:bg-[#F6F4EC]/50">
+                <tr key={c.id} onClick={() => openProfile(c)} className="hover:bg-[#F6F4EC]/50 cursor-pointer">
                   <td className="p-3.5 font-bold text-[#14452B]">{c.publicReference}</td>
                   <td className="p-3.5 font-medium">{c.fullName}</td>
                   <td className="p-3.5">{c.mobile}</td>
                   <td className="p-3.5"><StatusBadge status={c.category} /></td>
                   <td className="p-3.5 tabular-nums font-bold">{c._count.bookings}</td>
+                  <td className="p-3.5 text-right">
+                    <button type="button" onClick={(e) => { e.stopPropagation(); openProfile(c); }} className="px-2.5 py-1 rounded-lg border border-stone-300 font-semibold">
+                      Open Profile
+                    </button>
+                  </td>
                 </tr>
               ))
             )}
           </tbody>
         </table>
       </div>
+
+      {/* Grower Profile Modal */}
+      <Modal
+        open={Boolean(profileCustomer)}
+        onClose={() => setProfileCustomer(null)}
+        title={profileCustomer ? `${profileCustomer.fullName} (${profileCustomer.publicReference})` : 'Grower Profile'}
+      >
+        {profileCustomer && (
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F6F4EC] p-3.5 rounded-xl">
+              <div>
+                <p><strong>Mobile:</strong> {profileCustomer.mobile}</p>
+                <p><strong>Email:</strong> {profileCustomer.email || '—'}</p>
+                <p><strong>Preferred Language:</strong> {profileCustomer.preferredLang === 'hi' ? 'Hindi (hi)' : 'English (en)'}</p>
+              </div>
+              <Link
+                to={`/admin/bookings?new=1&customerId=${profileCustomer.id}`}
+                className="px-4 py-2 rounded-xl bg-[#14452B] text-white font-bold"
+              >
+                + Create booking
+              </Link>
+            </div>
+            <div>
+              <p className="font-bold text-[#14452B] mb-1.5">Current Bookings &amp; Balances ({profileBookings.length})</p>
+              {profileBookings.length === 0 ? (
+                <p className="text-[#17231C]/60">No bookings found for this grower.</p>
+              ) : (
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {profileBookings.map((b) => (
+                    <div key={b.id} className="flex justify-between p-2 rounded-lg border border-stone-200">
+                      <span><strong>{b.publicReference}</strong> • {b.bookingStatus}</span>
+                      <span className="tabular-nums">
+                        Credited {formatInrFromPaise(b.netVerifiedPaise ?? '0')} / {formatInrFromPaise(b.totalPaise)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div>
+              <p className="font-bold text-[#14452B] mb-1.5">Inquiry History ({profileInquiries.length})</p>
+              {profileInquiries.length === 0 ? (
+                <p className="text-[#17231C]/60">No contact inquiries linked to this mobile number.</p>
+              ) : (
+                <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                  {profileInquiries.map((inq) => (
+                    <div key={inq.id} className="flex justify-between p-2 rounded-lg border border-stone-200">
+                      <span><strong>{inq.publicReference}</strong>: {inq.subject}</span>
+                      <span>{inq.status}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <Modal open={showAdd} onClose={() => setShowAdd(false)} title="Add New Grower">
         <form onSubmit={handleAdd} className="space-y-3 text-xs">
@@ -1057,6 +1836,7 @@ export function AdminImportsPage() {
     errorRows: number;
     errors: Array<{ rowNumber: number; field: string; message: string }>;
   } | null>(null);
+  const [reviewedErrors, setReviewedErrors] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1070,6 +1850,7 @@ export function AdminImportsPage() {
     setBusy(true);
     setErr('');
     setMsg('');
+    setReviewedErrors(false);
     try {
       const base64Data = await new Promise<string>((resolve) => {
         const r = new FileReader();
@@ -1104,10 +1885,12 @@ export function AdminImportsPage() {
     }
   };
 
+  const canConfirm = Boolean(job && job.validRows > 0 && (job.errorRows === 0 || reviewedErrors));
+
   return (
     <div className="space-y-5 max-w-3xl">
       <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
-        <FileSpreadsheet className="w-6 h-6 text-[#14452B]" /> Historical CSV Import Wizard
+        <FileSpreadsheet className="w-6 h-6 text-[#14452B]" /> CSV Imports
       </h1>
       {msg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">{msg}</div>}
       {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm">{err}</div>}
@@ -1139,108 +1922,217 @@ export function AdminImportsPage() {
           disabled={busy}
           className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white text-xs font-bold disabled:opacity-60"
         >
-          {busy ? 'Validating...' : 'Upload & Dry-Run Validate'}
+          {busy ? 'Validating...' : 'Dry-Run Validate'}
         </button>
       </form>
       {job && (
-        <div className="bg-white rounded-2xl border border-stone-200 p-6 space-y-3 text-sm">
-          <p className="font-bold">
-            Validation Preview: {job.validRows} valid / {job.errorRows} errors (Total: {job.totalRows})
-          </p>
+        <div className="bg-white rounded-2xl border border-stone-200 p-6 space-y-3 text-xs">
+          <div className="grid grid-cols-3 gap-3 bg-[#F6F4EC] p-3 rounded-xl">
+            <div><span className="text-[#17231C]/60">Total Rows</span><p className="font-bold text-sm">{job.totalRows}</p></div>
+            <div><span className="text-[#17231C]/60">Valid Rows</span><p className="font-bold text-sm text-emerald-800">{job.validRows}</p></div>
+            <div><span className="text-[#17231C]/60">Error / Duplicate Rows</span><p className="font-bold text-sm text-red-700">{job.errorRows}</p></div>
+          </div>
           {job.errors.length > 0 && (
-            <ul className="text-xs text-red-700 list-disc pl-5 space-y-1">
-              {job.errors.slice(0, 10).map((e) => (
-                <li key={`${e.rowNumber}-${e.field}`}>
-                  Row {e.rowNumber} ({e.field}): {e.message}
-                </li>
-              ))}
-            </ul>
+            <div className="space-y-2">
+              <p className="font-bold text-red-800">Row-by-row Errors &amp; Duplicate Reasons:</p>
+              <ul className="text-red-700 list-disc pl-5 space-y-1 max-h-48 overflow-y-auto">
+                {job.errors.map((e, idx) => (
+                  <li key={`${e.rowNumber}-${e.field}-${idx}`}>
+                    Row {e.rowNumber} ({e.field}): {e.message}
+                  </li>
+                ))}
+              </ul>
+              <label className="flex items-center gap-2 font-semibold text-[#17231C] pt-1">
+                <input type="checkbox" checked={reviewedErrors} onChange={(e) => setReviewedErrors(e.target.checked)} />
+                I have reviewed the row errors above and want to import only the {job.validRows} valid rows.
+              </label>
+            </div>
           )}
-          {job.validRows > 0 && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleConfirm}
-              className="px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold disabled:opacity-60"
-            >
-              {busy ? 'Importing...' : 'Confirm Historical Import'}
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={!canConfirm || busy}
+            onClick={handleConfirm}
+            className="px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold disabled:opacity-50"
+          >
+            {busy ? 'Importing...' : 'Confirm import'}
+          </button>
         </div>
       )}
     </div>
   );
 }
 
+function maskSensitiveJson(val: unknown): string {
+  if (!val) return '—';
+  const raw = JSON.stringify(val, null, 2);
+  return raw.replace(/"(mobile|phone|accountNumber|upiId|email)"\s*:\s*"([^"]+)"/gi, (_, key, v) => {
+    const s = String(v);
+    const masked = s.length <= 4 ? '****' : `****${s.slice(-4)}`;
+    return `"${key}": "${masked}"`;
+  });
+}
+
 export function AdminAuditLogsPage() {
   const [logs, setLogs] = useState<
-    Array<{ id: string; action: string; entityType: string; actorRole: string; reason: string | null; createdAt: string }>
+    Array<{
+      id: string;
+      actorId?: string | null;
+      action: string;
+      entityType: string;
+      entityId?: string | null;
+      actorRole: string;
+      oldValues?: unknown;
+      newValues?: unknown;
+      reason: string | null;
+      createdAt: string;
+    }>
   >([]);
+  const [actorFilter, setActorFilter] = useState('');
+  const [actionFilter, setActionFilter] = useState('');
+  const [refFilter, setRefFilter] = useState('');
+  const [dateFilter, setDateFilter] = useState('');
+  const [selectedLog, setSelectedLog] = useState<(typeof logs)[0] | null>(null);
+
   useEffect(() => {
-    apiFetch<typeof logs>('/admin/audit-logs').then(setLogs);
-  }, []);
+    apiFetch<typeof logs>(
+      `/admin/audit-logs?actor=${encodeURIComponent(actorFilter)}&action=${encodeURIComponent(actionFilter)}&q=${encodeURIComponent(refFilter)}`,
+    ).then(setLogs);
+  }, [actorFilter, actionFilter, refFilter]);
+
+  const visibleLogs = dateFilter ? logs.filter((l) => l.createdAt.slice(0, 10) === dateFilter) : logs;
+
   return (
     <div className="space-y-5">
-      <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
-        <ShieldAlert className="w-6 h-6 text-[#14452B]" /> Immutable Audit Logs
-      </h1>
+      <div>
+        <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
+          <ShieldAlert className="w-6 h-6 text-[#14452B]" /> Immutable Audit Logs (Read-Only)
+        </h1>
+        <p className="text-xs text-[#17231C]/65">
+          Filter by actor, action, date, or booking/entity reference. Sensitive payment and contact fields are masked.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+        <input type="text" placeholder="Filter by actor / role..." value={actorFilter} onChange={(e) => setActorFilter(e.target.value)} className="px-3 py-2 rounded-xl bg-white border border-stone-200" />
+        <input type="text" placeholder="Filter by action..." value={actionFilter} onChange={(e) => setActionFilter(e.target.value)} className="px-3 py-2 rounded-xl bg-white border border-stone-200" />
+        <input type="text" placeholder="Booking / entity ref..." value={refFilter} onChange={(e) => setRefFilter(e.target.value)} className="px-3 py-2 rounded-xl bg-white border border-stone-200" />
+        <input type="date" value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} className="px-3 py-2 rounded-xl bg-white border border-stone-200" />
+      </div>
+
       <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
         <table className="w-full text-left text-xs">
           <thead className="bg-[#F6F4EC] text-[#14452B] uppercase border-b border-stone-200">
             <tr>
-              <th className="p-3.5">Time</th>
+              <th className="p-3.5">Time (IST)</th>
               <th className="p-3.5">Action</th>
-              <th className="p-3.5">Entity</th>
+              <th className="p-3.5">Entity / Ref</th>
               <th className="p-3.5">Actor Role</th>
               <th className="p-3.5">Reason</th>
+              <th className="p-3.5 text-right">Details</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-200/70">
-            {logs.length === 0 ? (
-              <tr><td colSpan={5} className="p-8 text-center text-[#17231C]/60">No audit events recorded yet.</td></tr>
+            {visibleLogs.length === 0 ? (
+              <tr><td colSpan={6} className="p-8 text-center text-[#17231C]/60">No audit events match these filters.</td></tr>
             ) : (
-              logs.map((l) => (
+              visibleLogs.map((l) => (
                 <tr key={l.id} className="hover:bg-[#F6F4EC]/50">
-                  <td className="p-3.5">{new Date(l.createdAt).toLocaleString('en-IN')}</td>
+                  <td className="p-3.5">{formatIstDateTime(l.createdAt)}</td>
                   <td className="p-3.5 font-bold">{l.action}</td>
-                  <td className="p-3.5">{l.entityType}</td>
+                  <td className="p-3.5">{l.entityType} {l.entityId ? `(${l.entityId.slice(0, 8)}…)` : ''}</td>
                   <td className="p-3.5">{l.actorRole}</td>
                   <td className="p-3.5">{l.reason ?? '—'}</td>
+                  <td className="p-3.5 text-right">
+                    <button type="button" onClick={() => setSelectedLog(l)} className="px-2.5 py-1 rounded-lg border border-stone-300 font-semibold">
+                      Inspect
+                    </button>
+                  </td>
                 </tr>
               ))
             )}
           </tbody>
         </table>
       </div>
+
+      <Modal open={Boolean(selectedLog)} onClose={() => setSelectedLog(null)} title={selectedLog ? `Audit Event — ${selectedLog.action}` : 'Audit Detail'}>
+        {selectedLog && (
+          <div className="space-y-3 text-xs">
+            <p><strong>Time:</strong> {formatIstDateTime(selectedLog.createdAt)}</p>
+            <p><strong>Actor:</strong> {selectedLog.actorId ?? '—'} ({selectedLog.actorRole})</p>
+            <p><strong>Reason:</strong> {selectedLog.reason ?? '—'}</p>
+            <div>
+              <p className="font-bold mb-1">Before (Masked)</p>
+              <pre className="p-2.5 rounded-lg bg-[#F6F4EC] overflow-x-auto text-[11px]">{maskSensitiveJson(selectedLog.oldValues)}</pre>
+            </div>
+            <div>
+              <p className="font-bold mb-1">After (Masked)</p>
+              <pre className="p-2.5 rounded-lg bg-[#F6F4EC] overflow-x-auto text-[11px]">{maskSensitiveJson(selectedLog.newValues)}</pre>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
 
 export function AdminSettingsPage() {
+  const [settingsTab, setSettingsTab] = useState<'PROFILE' | 'PAYMENT' | 'POLICIES' | 'LOCATIONS'>('PROFILE');
   const [form, setForm] = useState({ legalName: 'Kishtwar Gold Nuts LLP', brandName: 'Kishtwar Gold Nuts', email: '', phone: '', address: '', gstin: '' });
   const [payForm, setPayForm] = useState({ label: 'Primary Official Nursery Account', upiId: '', bankName: '', accountName: 'Kishtwar Gold Nuts LLP', accountNumber: '', ifscCode: '' });
+  const [locations, setLocations] = useState<Array<{ id: string; code: string; name: string; district?: string; state?: string }>>([]);
+  const [confirmPayOpen, setConfirmPayOpen] = useState(false);
   const [saved, setSaved] = useState('');
+
+  useEffect(() => {
+    apiFetch<Array<{ id: string; code: string; name: string; district?: string; state?: string }>>('/admin/inventory/locations')
+      .then(setLocations)
+      .catch(() => {});
+  }, []);
 
   const saveCompany = async (e: React.FormEvent) => {
     e.preventDefault();
     await apiFetch('/admin/settings/company', { method: 'PUT', body: JSON.stringify(form) });
-    setSaved('Company profile saved.');
+    setSaved('Business profile saved.');
   };
 
-  const savePaymentAccount = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const confirmSavePaymentAccount = async () => {
     await apiFetch('/admin/settings/payment-account', { method: 'PUT', body: JSON.stringify(payForm) });
-    setSaved('Official UPI & Bank Account details updated.');
+    setConfirmPayOpen(false);
+    setSaved('Official UPI & Bank Account details updated and audited (masked).');
   };
+
+  const maskedAcc = payForm.accountNumber.length > 4 ? `****${payForm.accountNumber.slice(-4)}` : '****';
 
   return (
-    <div className="space-y-6 max-w-3xl">
-      <h1 className="text-2xl font-bold text-[#17231C]">Company, UPI &amp; Bank Account Settings</h1>
+    <div className="space-y-6 max-w-4xl">
+      <h1 className="text-2xl font-bold text-[#17231C]">Settings</h1>
       {saved && <p className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold text-xs">{saved}</p>}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <form onSubmit={saveCompany} className="bg-white rounded-2xl border border-stone-200 p-6 space-y-3.5 text-sm shadow-xs">
-          <h2 className="font-bold text-[#14452B]">Company Details</h2>
+      <div className="flex flex-wrap gap-2 text-xs">
+        {(
+          [
+            ['PROFILE', 'Business Profile'],
+            ['PAYMENT', 'Payment Accounts'],
+            ['POLICIES', 'Policies'],
+            ['LOCATIONS', 'Nursery Locations'],
+          ] as const
+        ).map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setSettingsTab(k)}
+            className={`px-3.5 py-1.5 rounded-full font-semibold border ${
+              settingsTab === k ? 'bg-[#14452B] text-white border-[#14452B]' : 'bg-white border-stone-200'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {settingsTab === 'PROFILE' && (
+        <form onSubmit={saveCompany} className="bg-white rounded-2xl border border-stone-200 p-6 space-y-3.5 text-sm shadow-xs max-w-xl">
+          <h2 className="font-bold text-[#14452B]">Business Profile</h2>
           <div>
             <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Legal Entity Name</label>
             <input required value={form.legalName} onChange={(e) => setForm({ ...form, legalName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
@@ -1266,12 +2158,23 @@ export function AdminSettingsPage() {
             <input value={form.gstin} onChange={(e) => setForm({ ...form, gstin: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
           </div>
           <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white font-bold text-xs hover:bg-[#0F3822]">
-            Save Company Profile
+            Save Business Profile
           </button>
         </form>
+      )}
 
-        <form onSubmit={savePaymentAccount} className="bg-white rounded-2xl border border-stone-200 p-6 space-y-3.5 text-sm shadow-xs">
+      {settingsTab === 'PAYMENT' && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setConfirmPayOpen(true);
+          }}
+          className="bg-white rounded-2xl border border-stone-200 p-6 space-y-3.5 text-sm shadow-xs max-w-xl"
+        >
           <h2 className="font-bold text-[#14452B]">Official UPI &amp; Bank Account</h2>
+          <p className="text-xs text-amber-800 bg-amber-50 p-2.5 rounded-lg">
+            Requires <code>payment_account:manage</code> permission &amp; MFA. Changes are audited with masked account numbers.
+          </p>
           <div>
             <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Account Label</label>
             <input required value={payForm.label} onChange={(e) => setPayForm({ ...payForm, label: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
@@ -1300,7 +2203,55 @@ export function AdminSettingsPage() {
             Save Payment Account
           </button>
         </form>
-      </div>
+      )}
+
+      {settingsTab === 'POLICIES' && (
+        <div className="bg-white rounded-2xl border border-stone-200 p-6 space-y-3 text-xs max-w-xl">
+          <h2 className="font-bold text-sm text-[#14452B]">Published Booking &amp; Cancellation Policies</h2>
+          <p className="text-[#17231C]/75">
+            24-hour reservation hold, 10% verified advance confirmation, 100% verified payment + QC readiness required before handover.
+          </p>
+          <Link to="/policies" target="_blank" rel="noopener noreferrer" className="inline-block font-semibold text-[#14452B] underline">
+            View Published Customer Policy Page →
+          </Link>
+        </div>
+      )}
+
+      {settingsTab === 'LOCATIONS' && (
+        <div className="bg-white rounded-2xl border border-stone-200 p-6 space-y-3 text-xs max-w-2xl">
+          <h2 className="font-bold text-sm text-[#14452B]">Nursery Locations ({locations.length})</h2>
+          <div className="space-y-2">
+            {locations.map((loc) => (
+              <div key={loc.id} className="p-3 rounded-xl bg-[#F6F4EC] border border-stone-200 flex justify-between">
+                <div>
+                  <p className="font-bold">{loc.name}</p>
+                  <p className="text-[#17231C]/65">{loc.district ?? 'Kishtwar'}, {loc.state ?? 'Jammu & Kashmir'}</p>
+                </div>
+                <span className="font-mono font-semibold text-[#14452B]">{loc.code}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <Modal
+        open={confirmPayOpen}
+        onClose={() => setConfirmPayOpen(false)}
+        title="Confirm Official Payment Account Change"
+      >
+        <div className="space-y-3 text-xs">
+          <p>
+            You are updating the official receiving account <strong>{payForm.label}</strong> (Account ending <strong>{maskedAcc}</strong>, UPI <strong>{payForm.upiId || '—'}</strong>).
+          </p>
+          <p className="text-[#17231C]/70">
+            This immediately updates checkout payment instructions for all customers and writes a masked audit entry.
+          </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setConfirmPayOpen(false)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">Cancel</button>
+            <button type="button" onClick={confirmSavePaymentAccount} className="px-4 py-2 rounded-xl bg-[#14452B] text-white font-bold">Confirm &amp; Audit Change</button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

@@ -18,7 +18,14 @@ import {
   UploadCloud,
   User,
 } from 'lucide-react';
-import { apiFetch, formatInrFromPaise } from '../../lib/api';
+import {
+  apiFetch,
+  formatInrFromPaise,
+  formatIstDateTime,
+  getBookingStatusDisplay,
+  getFulfilmentStatusDisplay,
+  getPaymentStatusDisplay,
+} from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { StatusBadge } from '../../components/Modal';
 
@@ -382,6 +389,9 @@ interface BookingDetailResponse {
     bookingStatus: string;
     paymentStatus: string;
     fulfilmentStatus: string;
+    operationalHoldReason?: string | null;
+    reservationExpiresAt?: string;
+    deliveryPreference?: string;
     totalPaise: string;
     requiredAdvancePaise: string;
     season: {
@@ -391,6 +401,16 @@ interface BookingDetailResponse {
       expectedDispatchEnd: string;
     };
     items: Array<{ id: string; varietyNameSnapshot: string; quantity: number; unitPricePaise: string; lineTotalPaise: string }>;
+    payments?: Array<{
+      id: string;
+      publicReference: string;
+      status: string;
+      claimedAmountPaise: string;
+      currentlyCreditedPaise: string;
+      verificationNotes?: string | null;
+      clarificationReason?: string | null;
+      createdAt: string;
+    }>;
     documents: Array<{ id: string; documentNumber: string; documentType: string }>;
     dispatches: Array<{ id: string; publicReference: string; trackingReference: string | null; vehicleNumber: string | null }>;
   };
@@ -419,6 +439,8 @@ export function AccountBookingDetailPage() {
   if (!data) return <div className="max-w-5xl mx-auto p-6 text-sm">Loading booking details...</div>;
   const { booking, paymentSummary } = data;
   const remainingPct = Math.max(0, 100 - paymentSummary.paidPercent);
+  const bStatusDisp = getBookingStatusDisplay(booking.bookingStatus, booking.operationalHoldReason);
+  const needsUpdatePay = booking.payments?.find((p) => p.status === 'NEEDS_CLARIFICATION' || p.status === 'REJECTED');
 
   const steps = [
     { label: 'Booked (Advance Paid)', done: booking.bookingStatus === 'CONFIRMED' || booking.bookingStatus === 'COMPLETED' },
@@ -444,16 +466,61 @@ export function AccountBookingDetailPage() {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-xl sm:text-2xl font-bold text-[#17231C]">Booking #{booking.publicReference}</h1>
-              <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 text-xs font-semibold">
-                {booking.bookingStatus}
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                  bStatusDisp.tone === 'emerald'
+                    ? 'bg-emerald-50 text-emerald-800'
+                    : bStatusDisp.tone === 'red'
+                      ? 'bg-red-100 text-red-800'
+                      : 'bg-amber-100 text-amber-900'
+                }`}
+              >
+                {bStatusDisp.label}
               </span>
             </div>
-            <p className="text-xs text-[#17231C]/65 mt-0.5">{booking.season.name}</p>
+            <p className="text-xs text-[#17231C]/65 mt-0.5">
+              {booking.season.name}
+              {booking.reservationExpiresAt && booking.bookingStatus !== 'CONFIRMED' && (
+                <span className="ml-2 font-semibold text-amber-800">
+                  • Hold expires: {formatIstDateTime(booking.reservationExpiresAt)}
+                </span>
+              )}
+            </p>
           </div>
           <Link to="/account" className="text-xs font-semibold text-[#14452B] hover:underline">
             ← Back to Dashboard
           </Link>
         </div>
+
+        {/* Three separate status indicators */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="p-3 rounded-xl bg-[#F5F7F5] border border-[#214B35]/10">
+            <p className="text-[#17231C]/60 uppercase font-bold text-[10px]">Booking Status</p>
+            <p className="font-bold text-sm mt-0.5">{bStatusDisp.label}</p>
+          </div>
+          <div className="p-3 rounded-xl bg-[#F5F7F5] border border-[#214B35]/10">
+            <p className="text-[#17231C]/60 uppercase font-bold text-[10px]">Payment Status</p>
+            <p className="font-bold text-sm mt-0.5">{getPaymentStatusDisplay(booking.paymentStatus)}</p>
+          </div>
+          <div className="p-3 rounded-xl bg-[#F5F7F5] border border-[#214B35]/10">
+            <p className="text-[#17231C]/60 uppercase font-bold text-[10px]">Plant Readiness / Handover</p>
+            <p className="font-bold text-sm mt-0.5">{getFulfilmentStatusDisplay(booking.fulfilmentStatus)}</p>
+          </div>
+        </div>
+
+        {needsUpdatePay && (
+          <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="font-bold">
+                {needsUpdatePay.status === 'NEEDS_CLARIFICATION' ? 'Clarification requested on payment proof' : 'Payment proof rejected'} ({needsUpdatePay.publicReference})
+              </p>
+              <p>{needsUpdatePay.clarificationReason ?? needsUpdatePay.verificationNotes ?? 'Please upload an updated proof.'}</p>
+            </div>
+            <Link to={`/booking/payment/${booking.id}`} className="px-3.5 py-2 rounded-lg bg-[#14452B] text-white font-semibold">
+              Update proof
+            </Link>
+          </div>
+        )}
 
         {/* 5-step horizontal progress stepper */}
         <div className="grid grid-cols-5 gap-2 text-center text-[11px]">
