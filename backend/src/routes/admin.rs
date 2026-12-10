@@ -3546,7 +3546,8 @@ pub async fn todays_work(
                ) AS exception_payment_status,
                (
                    SELECT MAX(n.created_at) FROM notifications n
-                   WHERE n.booking_id = b.id AND n.notification_type = 'BALANCE_REQUEST'
+                   WHERE n.event_key = 'BALANCE_REQUEST'
+                     AND (n.dedupe_key LIKE 'BALANCE_REQUEST:' || b.id::text || ':%' OR n.body LIKE '%' || b.public_reference || '%')
                ) AS last_balance_requested_at
         FROM bookings b
         JOIN customers c ON c.id = b.customer_id
@@ -3861,16 +3862,16 @@ pub async fn request_single_booking_balance(
     let now = Utc::now();
     sqlx::query(
         r#"
-        INSERT INTO notifications (id, customer_id, booking_id, channel, notification_type, title, body, language, status, sent_at, created_at)
-        VALUES ($1, $2, $3, 'IN_APP', 'BALANCE_REQUEST', $4, $5, $6, 'SENT', $7, $7)
+        INSERT INTO notifications (id, recipient_id, event_key, channel, language, title, body, status, dedupe_key, created_at)
+        VALUES ($1, $2, 'BALANCE_REQUEST', 'IN_APP', $3, $4, $5, 'DELIVERED', $6, $7)
         "#,
     )
     .bind(Uuid::new_v4())
-    .bind(customer_id)
-    .bind(booking_id)
+    .bind(customer_id.to_string())
+    .bind(&lang)
     .bind(format!("Balance due for {public_ref}"))
     .bind(format!("Please complete your remaining ₹{inr} balance for booking {public_ref} so we can release your plants."))
-    .bind(&lang)
+    .bind(format!("BALANCE_REQUEST:{booking_id}:{}", now.timestamp_millis()))
     .bind(now)
     .execute(&state.pool)
     .await?;
