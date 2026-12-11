@@ -19,7 +19,8 @@
 --     counts, then replace the final ROLLBACK; with COMMIT; only when ready.
 -- ============================================================================
 
-\set ON_ERROR_STOP on
+--   * For psql CLI, run with: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/hostinger_clean_launch.sql
+--   * For Supabase SQL Editor, paste directly (BEGIN ... ROLLBACK/COMMIT is atomic).
 
 BEGIN;
 
