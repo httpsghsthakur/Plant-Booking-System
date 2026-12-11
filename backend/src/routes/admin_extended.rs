@@ -1085,6 +1085,7 @@ pub async fn list_contact_inquiries(
     let rows = sqlx::query(
         r#"
         SELECT id, public_reference, full_name, mobile, email, subject, message, status,
+               inquiry_category, booking_reference, payment_reference, amount_inr, payment_date,
                admin_reply, replied_by, replied_at, delivery_status,
                assigned_to_id, assigned_to_name, internal_notes, linked_customer_id, linked_booking_id,
                created_at
@@ -1107,6 +1108,11 @@ pub async fn list_contact_inquiries(
                 "email": r.try_get::<Option<String>, _>("email").ok().flatten(),
                 "subject": r.try_get::<String, _>("subject").ok(),
                 "message": r.try_get::<String, _>("message").ok(),
+                "inquiryCategory": r.try_get::<Option<String>, _>("inquiry_category").ok().flatten(),
+                "bookingReference": r.try_get::<Option<String>, _>("booking_reference").ok().flatten(),
+                "paymentReference": r.try_get::<Option<String>, _>("payment_reference").ok().flatten(),
+                "amountInr": r.try_get::<Option<String>, _>("amount_inr").ok().flatten(),
+                "paymentDate": r.try_get::<Option<String>, _>("payment_date").ok().flatten(),
                 "status": r.try_get::<String, _>("status").ok(),
                 "adminReply": r.try_get::<Option<String>, _>("admin_reply").ok().flatten(),
                 "repliedBy": r.try_get::<Option<String>, _>("replied_by").ok().flatten(),

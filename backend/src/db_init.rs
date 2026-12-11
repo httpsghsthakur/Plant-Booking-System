@@ -506,7 +506,18 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         r#"ALTER TABLE dispatches
             ADD COLUMN IF NOT EXISTS idempotency_key TEXT UNIQUE;"#,
         r#"ALTER TABLE company_profiles
-            ADD COLUMN IF NOT EXISTS logo_url TEXT;"#,
+            ADD COLUMN IF NOT EXISTS logo_url TEXT,
+            ADD COLUMN IF NOT EXISTS support_phone TEXT,
+            ADD COLUMN IF NOT EXISTS support_email TEXT,
+            ADD COLUMN IF NOT EXISTS support_hours_ist TEXT,
+            ADD COLUMN IF NOT EXISTS grievance_officer_name TEXT,
+            ADD COLUMN IF NOT EXISTS grievance_contact TEXT;"#,
+        r#"ALTER TABLE contact_inquiries
+            ADD COLUMN IF NOT EXISTS inquiry_category TEXT NOT NULL DEFAULT 'GENERAL',
+            ADD COLUMN IF NOT EXISTS booking_reference TEXT,
+            ADD COLUMN IF NOT EXISTS payment_reference TEXT,
+            ADD COLUMN IF NOT EXISTS amount_inr TEXT,
+            ADD COLUMN IF NOT EXISTS payment_date TEXT;"#,
         r#"CREATE TABLE IF NOT EXISTS booking_documents (
             id UUID PRIMARY KEY,
             booking_id UUID NOT NULL REFERENCES bookings(id) ON DELETE RESTRICT,
@@ -715,6 +726,28 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         FROM inserted_lots il;
     "#;
     sqlx::query(reconcile_legacy_stock_sql).execute(pool).await?;
+
+    // Publish policy v2.0-2026 with final-booking rule & consumer exceptions (older bookings keep v1.0-2026).
+    let publish_v2_policy_sql = r#"
+        DO $$
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM policy_versions WHERE version_code = 'v2.0-2026') THEN
+                UPDATE policy_versions SET is_current = false WHERE is_current = true;
+                INSERT INTO policy_versions (id, version_code, title, title_hi, content_en, content_hi, is_current, published_at)
+                VALUES (
+                    '00000000-0000-0000-0000-000000000002',
+                    'v2.0-2026',
+                    'Booking Confirmation, Final-Booking & Consumer Exception Policy (v2.0)',
+                    'बुकिंग पुष्टि, अंतिम-बुकिंग और उपभोक्ता अपवाद नीति (v2.0)',
+                    E'1. 24-Hour Unpaid Hold: Reservations without verified 10% advance expire automatically after 24 hours and reserved stock is released.\n2. 10% Advance Confirmation: Bookings confirm only after an authorized admin matches your transfer to an actual incoming bank/UPI credit.\n3. Final-Booking Rule: Once we verify your advance and confirm your booking, you cannot cancel for a change of mind or get a refund for that reason. If there is a payment problem, we cannot fulfil your booking, or you receive the wrong or damaged plants, contact Payment & Order Support. This policy does not limit your legal rights.\n4. 100% Verified Settlement Before Handover: Full 100% verified payment, QC-approved lot readiness, and separate dispatch/pickup authorization are required before handover.',
+                    E'1. 24-घंटे का अवैतनिक होल्ड: सत्यापित 10% अग्रिम के बिना आरक्षण 24 घंटे बाद स्वतः समाप्त हो जाता है और आरक्षित स्टॉक जारी कर दिया जाता है।\n2. 10% अग्रिम पुष्टि: एडमिन द्वारा वास्तविक बैंक/UPI क्रेडिट से मिलान और सत्यापन के बाद ही बुकिंग की पुष्टि होती है।\n3. अंतिम-बुकिंग नियम: एक बार जब हम आपका अग्रिम सत्यापित कर लेते हैं और आपकी बुकिंग की पुष्टि हो जाती है, तो आप मन बदलने के कारण इसे रद्द नहीं कर सकते और न ही उस कारण से रिफंड प्राप्त कर सकते हैं। यदि भुगतान में कोई समस्या है, हम आपकी बुकिंग पूरी नहीं कर सकते, या आपको गलत या क्षतिग्रस्त पौधे मिलते हैं, तो भुगतान एवं ऑर्डर सहायता से संपर्क करें। यह नीति आपके कानूनी अधिकारों को सीमित नहीं करती है।\n4. हैंडओवर से पहले 100% सत्यापन: डिस्पैच या सेल्फ-पिकअप से पहले 100% सत्यापित भुगतान, QC लॉट तैयारी और अलग हैंडओवर अनुमति अनिवार्य है।',
+                    true,
+                    NOW()
+                );
+            END IF;
+        END $$;
+    "#;
+    sqlx::query(publish_v2_policy_sql).execute(pool).await?;
 
     // Lock down Supabase PostgREST Data API: enable RLS on all public tables with no anon policies.
     // The Rust backend connects as postgres/service role and enforces RBAC & ownership server-side.

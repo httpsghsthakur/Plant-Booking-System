@@ -2076,10 +2076,24 @@ export function AdminAuditLogsPage() {
 }
 
 import { refreshCompanyProfile } from '../../components/BrandLogo';
+import { PaymentHelpCard } from '../../components/PaymentHelpCard';
 
 export function AdminSettingsPage() {
   const [settingsTab, setSettingsTab] = useState<'PROFILE' | 'PAYMENT' | 'POLICIES' | 'LOCATIONS'>('PROFILE');
-  const [form, setForm] = useState({ legalName: 'Kishtwar Gold Nuts LLP', brandName: 'Kishtwar Gold Nuts', email: '', phone: '', address: '', gstin: '', logoUrl: '' });
+  const [form, setForm] = useState({
+    legalName: 'Kishtwar Gold Nuts LLP',
+    brandName: 'Kishtwar Gold Nuts',
+    email: '',
+    phone: '',
+    address: '',
+    gstin: '',
+    logoUrl: '',
+    supportPhone: '',
+    supportEmail: '',
+    supportHoursIst: 'Mon–Sat, 9:30 AM – 6:00 PM IST',
+    grievanceOfficerName: '',
+    grievanceContact: '',
+  });
   const [payForm, setPayForm] = useState({ label: 'Primary Official Nursery Account', upiId: '', bankName: '', accountName: 'Kishtwar Gold Nuts LLP', accountNumber: '', ifscCode: '' });
   const [locations, setLocations] = useState<Array<{ id: string; code: string; name: string; district?: string; state?: string }>>([]);
   const [confirmPayOpen, setConfirmPayOpen] = useState(false);
@@ -2091,7 +2105,20 @@ export function AdminSettingsPage() {
       .then(setLocations)
       .catch(() => {});
     apiFetch<{
-      profile?: { legalName?: string; brandName?: string; email?: string; phone?: string; address?: string; gstin?: string; logoUrl?: string };
+      profile?: {
+        legalName?: string;
+        brandName?: string;
+        email?: string;
+        phone?: string;
+        address?: string;
+        gstin?: string;
+        logoUrl?: string;
+        supportPhone?: string;
+        supportEmail?: string;
+        supportHoursIst?: string;
+        grievanceOfficerName?: string;
+        grievanceContact?: string;
+      };
       paymentAccounts?: Array<{ label?: string; upiId?: string; bankName?: string; accountName?: string; accountNumber?: string; ifscCode?: string }>;
     }>('/company', { cache: 'no-store' })
       .then((res) => {
@@ -2104,6 +2131,11 @@ export function AdminSettingsPage() {
             address: res.profile.address || '',
             gstin: res.profile.gstin || '',
             logoUrl: res.profile.logoUrl || '',
+            supportPhone: res.profile.supportPhone || '',
+            supportEmail: res.profile.supportEmail || '',
+            supportHoursIst: res.profile.supportHoursIst || 'Mon–Sat, 9:30 AM – 6:00 PM IST',
+            grievanceOfficerName: res.profile.grievanceOfficerName || '',
+            grievanceContact: res.profile.grievanceContact || '',
           });
         }
         const acct = res?.paymentAccounts?.[0];
@@ -2261,8 +2293,46 @@ export function AdminSettingsPage() {
             </div>
             {logoError && <p className="text-xs text-red-700 font-semibold">{logoError}</p>}
           </div>
+
+          <div className="pt-4 mt-4 border-t border-stone-200 space-y-3">
+            <h3 className="font-bold text-[#14452B] text-xs uppercase tracking-wider">
+              Payment &amp; Order Support (Single Source of Truth)
+            </h3>
+            <p className="text-[11px] text-[#17231C]/70">
+              Published across Contact, Checkout, Payment Proof, Order Tracker, and Receipts. Changes are audited.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Verified Support Phone</label>
+                <input value={form.supportPhone} onChange={(e) => setForm({ ...form, supportPhone: e.target.value })} placeholder="+91 ..." className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Verified Support Email</label>
+                <input type="email" value={form.supportEmail} onChange={(e) => setForm({ ...form, supportEmail: e.target.value })} placeholder="support@..." className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Support Hours (IST)</label>
+              <input value={form.supportHoursIst} onChange={(e) => setForm({ ...form, supportHoursIst: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Grievance Officer Name</label>
+                <input value={form.grievanceOfficerName} onChange={(e) => setForm({ ...form, grievanceOfficerName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#17231C]/70 mb-1">Grievance Contact (Email / Phone)</label>
+                <input value={form.grievanceContact} onChange={(e) => setForm({ ...form, grievanceContact: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200" />
+              </div>
+            </div>
+            <div className="pt-2 space-y-1.5">
+              <p className="text-[11px] font-bold text-[#17231C]/65">Customer-Facing Preview (Saved State)</p>
+              <PaymentHelpCard compact />
+            </div>
+          </div>
+
           <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white font-bold text-xs hover:bg-[#0F3822]">
-            Save Business Profile
+            Save &amp; Publish Business Profile
           </button>
         </form>
       )}

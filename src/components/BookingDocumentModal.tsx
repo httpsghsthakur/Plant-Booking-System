@@ -323,6 +323,9 @@ export function BookingDocumentModal({
               )}
               <p className="mt-1 text-[#17231C]/55">
                 Computer-generated official record · {company?.legalName || 'Kishtwar Gold Nuts LLP'}
+                {(company?.supportPhone || company?.supportEmail) && (
+                  <> · Support: {[company?.supportPhone, company?.supportEmail].filter(Boolean).join(' / ')}</>
+                )}
               </p>
             </div>
 

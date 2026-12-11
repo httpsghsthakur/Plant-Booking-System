@@ -12,6 +12,11 @@ export interface CompanyProfileData {
   logoUrl?: string | null;
   tagline?: string | null;
   taglineHi?: string | null;
+  supportPhone?: string | null;
+  supportEmail?: string | null;
+  supportHoursIst?: string | null;
+  grievanceOfficerName?: string | null;
+  grievanceContact?: string | null;
 }
 
 let cachedProfile: CompanyProfileData | null = null;

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { CheckCircle2, FileText, UploadCloud } from 'lucide-react';
 import { apiFetch, formatInrFromPaise, formatIstDateTime, getBookingStatusDisplay } from '../../lib/api';
 import { PaymentAccountInfo, UpiPaymentDetailsCard } from '../../components/UpiPaymentDetailsCard';
+import { PaymentHelpCard } from '../../components/PaymentHelpCard';
 
 interface PaymentSummary {
   publicReference: string;
@@ -231,23 +232,7 @@ export function BookingPaymentPage() {
           </div>
         )}
 
-        <div className="p-3.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-xs text-[#17231C]/80 space-y-1">
-          <p className="font-bold text-[#14452B]">Payment Help</p>
-          <p>
-            Transfers are matched manually by our nursery team against bank/UPI statements using your booking reference and UTR. Payment instructions are shown only for active bookings with an unpaid balance.
-          </p>
-          <p>
-            Need help with a transfer, reversal, or expired hold?{' '}
-            <Link to={`/account/bookings/${bookingId}`} className="font-semibold text-[#14452B] underline">
-              View booking details
-            </Link>{' '}
-            or{' '}
-            <Link to="/contact" className="font-semibold text-[#14452B] underline">
-              contact support
-            </Link>
-            .
-          </p>
-        </div>
+        <PaymentHelpCard bookingReference={summary.publicReference} />
       </div>
 
       {!isEligibleForPayment ? null : success ? (

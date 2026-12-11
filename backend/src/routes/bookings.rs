@@ -917,6 +917,12 @@ pub async fn request_cancellation(
     if b_cust != customer_id {
         return Err(AppError::forbidden("FORBIDDEN", "Cannot cancel another customer booking."));
     }
+    if b_status == "CONFIRMED" {
+        return Err(AppError::conflict(
+            "CONFIRMED_BOOKING_FINAL",
+            "Once we verify your advance and confirm your booking, you cannot cancel for a change of mind or get a refund for that reason. If there is a payment problem, we cannot fulfil your booking, or you receive the wrong or damaged plants, contact Payment & Order Support.",
+        ));
+    }
     assert_booking_transition(&b_status, "CANCELLATION_REQUESTED")?;
 
     sqlx::query("UPDATE bookings SET booking_status = 'CANCELLATION_REQUESTED', updated_at = NOW() WHERE id = $1")

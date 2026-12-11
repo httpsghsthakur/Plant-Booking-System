@@ -2783,6 +2783,11 @@ pub struct CompanySettingsReq {
     pub address: String,
     pub gstin: Option<String>,
     pub logo_url: Option<String>,
+    pub support_phone: Option<String>,
+    pub support_email: Option<String>,
+    pub support_hours_ist: Option<String>,
+    pub grievance_officer_name: Option<String>,
+    pub grievance_contact: Option<String>,
 }
 
 pub async fn update_company_settings(
@@ -2810,13 +2815,25 @@ pub async fn update_company_settings(
         }
     }
 
+    let support_phone = req.support_phone.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let support_email = req.support_email.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let support_hours_ist = req.support_hours_ist.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let grievance_officer_name = req.grievance_officer_name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let grievance_contact = req.grievance_contact.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
     let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM company_profiles LIMIT 1")
         .fetch_optional(&state.pool)
         .await?;
 
     if let Some(id) = existing {
         sqlx::query(
-            "UPDATE company_profiles SET legal_name = $1, brand_name = $2, email = $3, phone = $4, address = $5, gstin = $6, logo_url = $7, is_configured = true, updated_at = NOW() WHERE id = $8",
+            r#"
+            UPDATE company_profiles
+            SET legal_name = $1, brand_name = $2, email = $3, phone = $4, address = $5, gstin = $6, logo_url = $7,
+                support_phone = $8, support_email = $9, support_hours_ist = $10, grievance_officer_name = $11, grievance_contact = $12,
+                is_configured = true, updated_at = NOW()
+            WHERE id = $13
+            "#,
         )
         .bind(&req.legal_name)
         .bind(&req.brand_name)
@@ -2825,12 +2842,24 @@ pub async fn update_company_settings(
         .bind(&req.address)
         .bind(&req.gstin)
         .bind(clean_logo)
+        .bind(support_phone)
+        .bind(support_email)
+        .bind(support_hours_ist)
+        .bind(grievance_officer_name)
+        .bind(grievance_contact)
         .bind(id)
         .execute(&state.pool)
         .await?;
     } else {
         sqlx::query(
-            "INSERT INTO company_profiles (id, legal_name, brand_name, email, phone, address, gstin, logo_url, is_configured, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, NOW())",
+            r#"
+            INSERT INTO company_profiles (
+                id, legal_name, brand_name, email, phone, address, gstin, logo_url,
+                support_phone, support_email, support_hours_ist, grievance_officer_name, grievance_contact,
+                is_configured, updated_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, true, NOW())
+            "#,
         )
         .bind(Uuid::new_v4())
         .bind(&req.legal_name)
@@ -2840,9 +2869,32 @@ pub async fn update_company_settings(
         .bind(&req.address)
         .bind(&req.gstin)
         .bind(clean_logo)
+        .bind(support_phone)
+        .bind(support_email)
+        .bind(support_hours_ist)
+        .bind(grievance_officer_name)
+        .bind(grievance_contact)
         .execute(&state.pool)
         .await?;
     }
+
+    let _ = sqlx::query(
+        "INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, new_values, created_at) VALUES ($1, $2, $3, 'COMPANY_SUPPORT_SETTINGS_UPDATED', 'COMPANY_PROFILE', 'PRIMARY', $4, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(auth.user_id.to_string())
+    .bind(auth.roles.join(","))
+    .bind(json!({
+        "brandName": req.brand_name,
+        "supportPhone": support_phone,
+        "supportEmail": support_email,
+        "supportHoursIst": support_hours_ist,
+        "grievanceOfficerName": grievance_officer_name,
+        "grievanceContact": grievance_contact,
+        "logoUpdated": clean_logo.is_some(),
+    }))
+    .execute(&state.pool)
+    .await;
 
     Ok(Json(json!({ "ok": true, "data": { "saved": true } })))
 }

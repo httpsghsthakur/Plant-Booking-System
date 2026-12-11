@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { apiFetch } from '../../lib/api';
+import { PaymentHelpCard } from '../../components/PaymentHelpCard';
 
 export function PoliciesPage() {
   const { i18n } = useTranslation();
@@ -34,32 +35,62 @@ export function PoliciesPage() {
       </div>
 
       <div className="kgn-card rounded-2xl p-6 sm:p-8 space-y-3">
-        <h2 className="font-display text-xl font-bold text-[#123B26]">Cancellation &amp; Refund Procedure</h2>
+        <h2 className="font-display text-xl font-bold text-[#123B26]">
+          {i18n.language === 'hi' ? 'अंतिम-बुकिंग नियम और उपभोक्ता अपवाद' : 'Final-Booking Rule & Consumer Exceptions'}
+        </h2>
+        <p className="text-sm text-[#17231C]/85 leading-relaxed">
+          {i18n.language === 'hi'
+            ? 'एक बार जब हम आपका अग्रिम सत्यापित कर लेते हैं और आपकी बुकिंग की पुष्टि हो जाती है, तो आप मन बदलने के कारण इसे रद्द नहीं कर सकते और न ही उस कारण से रिफंड प्राप्त कर सकते हैं। यदि भुगतान में कोई समस्या है, हम आपकी बुकिंग पूरी नहीं कर सकते, या आपको गलत या क्षतिग्रस्त पौधे मिलते हैं, तो भुगतान एवं ऑर्डर सहायता से संपर्क करें। यह नीति आपके कानूनी अधिकारों को सीमित नहीं करती है।'
+            : 'Once we verify your advance and confirm your booking, you cannot cancel for a change of mind or get a refund for that reason. If there is a payment problem, we cannot fulfil your booking, or you receive the wrong or damaged plants, contact Payment & Order Support. This policy does not limit your legal rights.'}
+        </p>
         <ol className="list-decimal pl-5 space-y-2 text-sm text-[#17231C]/85 leading-relaxed">
           <li>
-            <strong>Unpaid Reservations:</strong> Unpaid reservations automatically expire after 24 hours and reserved stock is released.
+            <strong>Unpaid 24-Hour Hold Expiry:</strong> Reservations without verified 10% advance expire after 24 hours and release stock. Late credits go to manual review without guaranteeing stock.
           </li>
           <li>
-            <strong>Requesting Cancellation:</strong> Sign in to your Booking Portal, open the booking detail page, and submit a cancellation request with your reason.
+            <strong>Nursery Non-Fulfilment or Wrong / Damaged Plants:</strong> Contact Payment &amp; Order Support. Verified non-fulfilment or nonconforming plant cases are reviewed separately; damaged plants are never auto-restocked as sellable inventory.
           </li>
           <li>
-            <strong>Review &amp; Refund Decision:</strong> Nursery administration reviews the cancellation request against verified payments and plant allocation status, then records the approved refund or reversal decision in the ledger.
+            <strong>Duplicate, Excess, or Unmatched Payment:</strong> Submit a support exception with your UTR and payment date so our team can reconcile bank/UPI records.
           </li>
         </ol>
       </div>
+      <PaymentHelpCard />
     </div>
   );
 }
 
 export function ContactPage() {
+  const location = useLocation();
+  const routeState = (location.state as { topic?: string; bookingReference?: string } | null) ?? null;
   const [company, setCompany] = useState<{
-    profile: { legalName: string; email: string; phone: string; address: string } | null;
+    profile: {
+      legalName: string;
+      email: string;
+      phone: string;
+      address: string;
+      supportPhone?: string | null;
+      supportEmail?: string | null;
+      supportHoursIst?: string | null;
+      grievanceOfficerName?: string | null;
+      grievanceContact?: string | null;
+    } | null;
   } | null>(null);
   const [form, setForm] = useState({
     fullName: '',
     mobile: '',
     email: '',
-    subject: 'Plant Pre-Booking & Variety Inquiry',
+    inquiryCategory: routeState?.topic || 'GENERAL',
+    bookingReference: routeState?.bookingReference || '',
+    paymentReference: '',
+    amountInr: '',
+    paymentDate: '',
+    subject:
+      routeState?.topic === 'UNMATCHED_PAYMENT'
+        ? 'Paid Without Booking / Unmatched Payment'
+        : routeState?.topic === 'PAYMENT_EXCEPTION'
+          ? 'Payment & Order Support Exception'
+          : 'Plant Pre-Booking & Variety Inquiry',
     message: '',
   });
   const [submitting, setSubmitting] = useState(false);
@@ -70,8 +101,8 @@ export function ContactPage() {
     apiFetch<typeof company>('/company').then(setCompany);
   }, []);
 
-  const rawEmail = company?.profile?.email?.trim() ?? '';
-  const rawPhone = company?.profile?.phone?.trim() ?? '';
+  const rawEmail = (company?.profile?.supportEmail || company?.profile?.email || '').trim();
+  const rawPhone = (company?.profile?.supportPhone || company?.profile?.phone || '').trim();
   const hasRealEmail = Boolean(rawEmail) && !rawEmail.toLowerCase().includes('admin settings');
   const hasRealPhone = Boolean(rawPhone) && !rawPhone.toLowerCase().includes('admin settings');
 
@@ -90,6 +121,11 @@ export function ContactPage() {
         fullName: '',
         mobile: '',
         email: '',
+        inquiryCategory: 'GENERAL',
+        bookingReference: '',
+        paymentReference: '',
+        amountInr: '',
+        paymentDate: '',
         subject: 'Plant Pre-Booking & Variety Inquiry',
         message: '',
       });
@@ -139,7 +175,19 @@ export function ContactPage() {
               </span>
             )}
           </p>
+          {company?.profile?.supportHoursIst && (
+            <p>
+              <strong>Support Hours (IST):</strong> {company.profile.supportHoursIst}
+            </p>
+          )}
+          {(company?.profile?.grievanceOfficerName || company?.profile?.grievanceContact) && (
+            <p>
+              <strong>Grievance Contact:</strong>{' '}
+              {[company.profile.grievanceOfficerName, company.profile.grievanceContact].filter(Boolean).join(' · ')}
+            </p>
+          )}
         </div>
+        <PaymentHelpCard compact />
       </div>
 
       <div className="lg:col-span-7 kgn-card rounded-2xl p-6 sm:p-8 space-y-4">
@@ -210,22 +258,76 @@ export function ContactPage() {
             </div>
             <div>
               <label htmlFor="contact-subject" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                Topic
+                Support Category
               </label>
               <select
                 id="contact-subject"
-                value={form.subject}
-                onChange={(e) => setForm((f) => ({ ...f, subject: e.target.value }))}
+                value={form.inquiryCategory}
+                onChange={(e) => {
+                  const cat = e.target.value;
+                  const subjMap: Record<string, string> = {
+                    GENERAL: 'Plant Pre-Booking & Variety Inquiry',
+                    PAYMENT_EXCEPTION: 'Payment & Order Support Exception',
+                    UNMATCHED_PAYMENT: 'Paid Without Booking / Unmatched Payment',
+                    DAMAGED_PLANTS: 'Wrong or Damaged Plants Complaint',
+                    NON_FULFILMENT: 'Nursery Supply / Fulfilment Issue',
+                  };
+                  setForm((f) => ({ ...f, inquiryCategory: cat, subject: subjMap[cat] || f.subject }));
+                }}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#123B26]"
               >
-                <option value="Plant Pre-Booking & Variety Inquiry">Plant Pre-Booking &amp; Variety Inquiry</option>
-                <option value="Bulk / Commercial Orchard Order">Bulk / Commercial Orchard Order</option>
-                <option value="Payment Verification Support">Payment Verification Support</option>
-                <option value="Dispatch / Self-Pickup Question">Dispatch / Self-Pickup Question</option>
-                <option value="Other">Other</option>
+                <option value="GENERAL">General / Pre-Booking Inquiry</option>
+                <option value="UNMATCHED_PAYMENT">Paid But Don&apos;t Have a Booking</option>
+                <option value="PAYMENT_EXCEPTION">Payment / Duplicate / Reversal Issue</option>
+                <option value="DAMAGED_PLANTS">Wrong or Damaged Plants Received</option>
+                <option value="NON_FULFILMENT">Nursery Supply / Fulfilment Issue</option>
               </select>
             </div>
           </div>
+
+          {form.inquiryCategory !== 'GENERAL' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0]">
+              <div>
+                <label className="block font-bold text-[#17231C]/70 mb-1">Booking Reference (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="KGN-BK-..."
+                  value={form.bookingReference}
+                  onChange={(e) => setForm((f) => ({ ...f, bookingReference: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg bg-white border border-[#D4CEC0] text-xs"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#17231C]/70 mb-1">Payment Ref / UTR (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="UTR / Bank Reference"
+                  value={form.paymentReference}
+                  onChange={(e) => setForm((f) => ({ ...f, paymentReference: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg bg-white border border-[#D4CEC0] text-xs"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#17231C]/70 mb-1">Amount Paid ₹ (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="e.g. 2000"
+                  value={form.amountInr}
+                  onChange={(e) => setForm((f) => ({ ...f, amountInr: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg bg-white border border-[#D4CEC0] text-xs"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#17231C]/70 mb-1">Payment Date (Optional)</label>
+                <input
+                  type="date"
+                  value={form.paymentDate}
+                  onChange={(e) => setForm((f) => ({ ...f, paymentDate: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg bg-white border border-[#D4CEC0] text-xs"
+                />
+              </div>
+            </div>
+          )}
 
           <div>
             <label htmlFor="contact-message" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">

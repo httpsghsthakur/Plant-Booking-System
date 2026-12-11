@@ -1106,6 +1106,11 @@ interface ContactInquiryRow {
   email: string | null;
   subject: string;
   message: string;
+  inquiryCategory?: string | null;
+  bookingReference?: string | null;
+  paymentReference?: string | null;
+  amountInr?: string | null;
+  paymentDate?: string | null;
   status: 'NEW' | 'IN_PROGRESS' | 'RESOLVED';
   adminReply?: string | null;
   repliedBy?: string | null;
@@ -1122,7 +1127,7 @@ export function AdminInquiriesPage() {
   const [items, setItems] = useState<ContactInquiryRow[]>([]);
   const [customers, setCustomers] = useState<Array<{ id: string; fullName: string; mobile: string }>>([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<'ALL' | 'NEW' | 'IN_PROGRESS' | 'RESOLVED'>('ALL');
+  const [filter, setFilter] = useState<'ALL' | 'EXCEPTIONS' | 'NEW' | 'IN_PROGRESS' | 'RESOLVED'>('ALL');
   const [query, setQuery] = useState('');
   const [replyTarget, setReplyTarget] = useState<ContactInquiryRow | null>(null);
   const [replyText, setReplyText] = useState('');
@@ -1195,7 +1200,11 @@ export function AdminInquiriesPage() {
 
   const filtered = useMemo(() => {
     return items.filter((item) => {
-      if (filter !== 'ALL' && item.status !== filter) return false;
+      if (filter === 'EXCEPTIONS') {
+        if (!item.inquiryCategory || item.inquiryCategory === 'GENERAL') return false;
+      } else if (filter !== 'ALL' && item.status !== filter) {
+        return false;
+      }
       const q = query.trim().toLowerCase();
       if (!q) return true;
       return (
@@ -1229,18 +1238,26 @@ export function AdminInquiriesPage() {
       </div>
 
       <div className="flex flex-wrap gap-2 text-xs">
-        {(['ALL', 'NEW', 'IN_PROGRESS', 'RESOLVED'] as const).map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            onClick={() => setFilter(tab)}
-            className={`px-3 py-1.5 rounded-lg font-semibold border ${
-              filter === tab ? 'bg-[#14452B] text-white border-[#14452B]' : 'bg-white text-[#17231C] border-stone-200'
-            }`}
-          >
-            {tab.replace('_', ' ')} ({tab === 'ALL' ? items.length : items.filter((i) => i.status === tab).length})
-          </button>
-        ))}
+        {(['ALL', 'EXCEPTIONS', 'NEW', 'IN_PROGRESS', 'RESOLVED'] as const).map((tab) => {
+          const cnt =
+            tab === 'ALL'
+              ? items.length
+              : tab === 'EXCEPTIONS'
+                ? items.filter((i) => i.inquiryCategory && i.inquiryCategory !== 'GENERAL').length
+                : items.filter((i) => i.status === tab).length;
+          return (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setFilter(tab)}
+              className={`px-3 py-1.5 rounded-lg font-semibold border ${
+                filter === tab ? 'bg-[#14452B] text-white border-[#14452B]' : 'bg-white text-[#17231C] border-stone-200'
+              }`}
+            >
+              {tab === 'EXCEPTIONS' ? 'Payment & Order Exceptions' : tab.replace('_', ' ')} ({cnt})
+            </button>
+          );
+        })}
       </div>
 
       {msg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">{msg}</div>}
@@ -1258,6 +1275,21 @@ export function AdminInquiriesPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono font-bold text-[#14452B]">{inq.publicReference}</span>
                     <StatusBadge status={inq.status} />
+                    {inq.inquiryCategory && inq.inquiryCategory !== 'GENERAL' && (
+                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold">
+                        {inq.inquiryCategory.replace(/_/g, ' ')}
+                      </span>
+                    )}
+                    {inq.bookingReference && (
+                      <span className="px-2 py-0.5 rounded bg-stone-100 font-mono text-stone-800">
+                        Booking: {inq.bookingReference}
+                      </span>
+                    )}
+                    {inq.paymentReference && (
+                      <span className="px-2 py-0.5 rounded bg-stone-100 font-mono text-stone-800">
+                        UTR: {inq.paymentReference} {inq.amountInr ? `· ₹${inq.amountInr}` : ''}
+                      </span>
+                    )}
                     {inq.assignedToName && (
                       <span className="px-2 py-0.5 rounded bg-stone-100 text-stone-800 font-semibold">
                         Assigned: {inq.assignedToName}

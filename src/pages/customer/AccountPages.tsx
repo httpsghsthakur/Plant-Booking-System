@@ -29,6 +29,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { StatusBadge } from '../../components/Modal';
 import { BookingDocumentModal, BookingDocumentRecord } from '../../components/BookingDocumentModal';
+import { PaymentHelpCard } from '../../components/PaymentHelpCard';
 
 interface CustomerBooking {
   id: string;
@@ -740,17 +741,30 @@ export function AccountBookingDetailPage() {
           </div>
         </div>
 
-        {/* Cancellation request */}
-        {booking.bookingStatus !== 'CANCELLED' && booking.bookingStatus !== 'COMPLETED' && (
+        <PaymentHelpCard bookingReference={booking.publicReference} />
+
+        {/* Confirmed bookings are final; unconfirmed holds can still request cancellation */}
+        {booking.bookingStatus === 'CONFIRMED' ? (
+          <div className="pt-4 border-t border-[#214B35]/10 space-y-1.5 text-xs text-[#17231C]/80">
+            <h2 className="font-bold text-sm text-[#14452B]">
+              {i18n.language === 'hi' ? 'पुष्ट बुकिंग अंतिम है' : 'Confirmed Booking Policy'}
+            </h2>
+            <p className="leading-relaxed">
+              {i18n.language === 'hi'
+                ? 'एक बार जब हम आपका अग्रिम सत्यापित कर लेते हैं और आपकी बुकिंग की पुष्टि हो जाती है, तो आप मन बदलने के कारण इसे रद्द नहीं कर सकते और न ही उस कारण से रिफंड प्राप्त कर सकते हैं। यदि भुगतान में कोई समस्या है, हम आपकी बुकिंग पूरी नहीं कर सकते, या आपको गलत या क्षतिग्रस्त पौधे मिलते हैं, तो ऊपर दिए गए भुगतान एवं ऑर्डर सहायता से संपर्क करें। यह नीति आपके कानूनी अधिकारों को सीमित नहीं करती है।'
+                : 'Once we verify your advance and confirm your booking, you cannot cancel for a change of mind or get a refund for that reason. If there is a payment problem, we cannot fulfil your booking, or you receive the wrong or damaged plants, contact Payment & Order Support above. This policy does not limit your legal rights.'}
+            </p>
+          </div>
+        ) : booking.bookingStatus !== 'CANCELLED' && booking.bookingStatus !== 'COMPLETED' && booking.bookingStatus !== 'EXPIRED' ? (
           <div className="pt-4 border-t border-[#214B35]/10 space-y-2">
-            <h2 className="font-bold text-sm text-[#14452B]">Request Cancellation</h2>
+            <h2 className="font-bold text-sm text-[#14452B]">Cancel Unconfirmed Hold</h2>
             {cancelMsg ? (
               <p className="text-xs text-emerald-800">{cancelMsg}</p>
             ) : (
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="Reason for cancellation..."
+                  placeholder="Reason for releasing unconfirmed hold..."
                   value={cancelReason}
                   onChange={(e) => setCancelReason(e.target.value)}
                   className="flex-1 px-3 py-1.5 rounded-lg border border-[#214B35]/25 text-sm"
@@ -765,7 +779,7 @@ export function AccountBookingDetailPage() {
               </div>
             )}
           </div>
-        )}
+        ) : null}
       </div>
       <BookingDocumentModal
         doc={activeDoc}

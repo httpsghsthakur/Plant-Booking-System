@@ -195,7 +195,7 @@ pub async fn get_plant_by_slug(
 
 pub async fn get_company(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     let profile = sqlx::query(
-        "SELECT legal_name, brand_name, email, phone, address, gstin, llpin, logo_url, tagline, tagline_hi FROM company_profiles LIMIT 1",
+        "SELECT legal_name, brand_name, email, phone, address, gstin, llpin, logo_url, tagline, tagline_hi, support_phone, support_email, support_hours_ist, grievance_officer_name, grievance_contact FROM company_profiles LIMIT 1",
     )
     .fetch_optional(&state.pool)
     .await?;
@@ -218,6 +218,11 @@ pub async fn get_company(State(state): State<AppState>) -> Result<Json<Value>, A
             "logoUrl": p.try_get::<Option<String>, _>("logo_url").ok().flatten(),
             "tagline": p.try_get::<Option<String>, _>("tagline").ok().flatten(),
             "taglineHi": p.try_get::<Option<String>, _>("tagline_hi").ok().flatten(),
+            "supportPhone": p.try_get::<Option<String>, _>("support_phone").ok().flatten(),
+            "supportEmail": p.try_get::<Option<String>, _>("support_email").ok().flatten(),
+            "supportHoursIst": p.try_get::<Option<String>, _>("support_hours_ist").ok().flatten(),
+            "grievanceOfficerName": p.try_get::<Option<String>, _>("grievance_officer_name").ok().flatten(),
+            "grievanceContact": p.try_get::<Option<String>, _>("grievance_contact").ok().flatten(),
         })
     });
 
@@ -414,6 +419,11 @@ pub struct ContactInquiryReq {
     pub email: Option<String>,
     pub subject: Option<String>,
     pub message: String,
+    pub inquiry_category: Option<String>,
+    pub booking_reference: Option<String>,
+    pub payment_reference: Option<String>,
+    pub amount_inr: Option<String>,
+    pub payment_date: Option<String>,
 }
 
 pub async fn submit_contact_inquiry(
@@ -474,10 +484,21 @@ pub async fn submit_contact_inquiry(
         .filter(|s| !s.is_empty())
         .unwrap_or("General Nursery Inquiry");
 
+    let category = match req.inquiry_category.as_deref() {
+        Some("PAYMENT_EXCEPTION" | "UNMATCHED_PAYMENT" | "DAMAGED_PLANTS" | "NON_FULFILMENT") => {
+            req.inquiry_category.as_deref().unwrap_or("GENERAL")
+        }
+        _ => "GENERAL",
+    };
+
     sqlx::query(
         r#"
-        INSERT INTO contact_inquiries (id, public_reference, full_name, mobile, email, subject, message, status, created_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, 'NEW', NOW())
+        INSERT INTO contact_inquiries (
+            id, public_reference, full_name, mobile, email, subject, message,
+            inquiry_category, booking_reference, payment_reference, amount_inr, payment_date,
+            status, created_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'NEW', NOW())
         "#,
     )
     .bind(id)
@@ -487,6 +508,11 @@ pub async fn submit_contact_inquiry(
     .bind(req.email.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .bind(subject)
     .bind(message)
+    .bind(category)
+    .bind(req.booking_reference.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(req.payment_reference.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(req.amount_inr.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(req.payment_date.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .execute(&state.pool)
     .await?;
 

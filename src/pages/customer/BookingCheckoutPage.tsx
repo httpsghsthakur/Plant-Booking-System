@@ -1,5 +1,6 @@
 import { PlantImage } from '../../components/PlantImage';
 import { PaymentAccountInfo, UpiPaymentDetailsCard } from '../../components/UpiPaymentDetailsCard';
+import { PaymentHelpCard } from '../../components/PaymentHelpCard';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -609,7 +610,17 @@ export function BookingCheckoutPage() {
               </div>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-2">
+              <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 text-[11px] text-[#17231C]/85 leading-relaxed">
+                <p className="font-bold text-[#5C3D24] mb-0.5">
+                  {isHi ? 'अंतिम-बुकिंग नियम' : 'Final-Booking Rule'}
+                </p>
+                <p>
+                  {isHi
+                    ? 'एक बार जब हम आपका अग्रिम सत्यापित कर लेते हैं और आपकी बुकिंग की पुष्टि हो जाती है, तो आप मन बदलने के कारण इसे रद्द नहीं कर सकते और न ही उस कारण से रिफंड प्राप्त कर सकते हैं। यदि भुगतान में कोई समस्या है, हम आपकी बुकिंग पूरी नहीं कर सकते, या आपको गलत या क्षतिग्रस्त पौधे मिलते हैं, तो भुगतान एवं ऑर्डर सहायता से संपर्क करें। यह नीति आपके कानूनी अधिकारों को सीमित नहीं करती है।'
+                    : 'Once we verify your advance and confirm your booking, you cannot cancel for a change of mind or get a refund for that reason. If there is a payment problem, we cannot fulfil your booking, or you receive the wrong or damaged plants, contact Payment & Order Support. This policy does not limit your legal rights.'}
+                </p>
+              </div>
               <label htmlFor="checkout-policy" className="flex items-start gap-2.5 text-xs text-[#17231C]/80 cursor-pointer">
                 <input
                   id="checkout-policy"
@@ -649,18 +660,7 @@ export function BookingCheckoutPage() {
               <span>{submitting ? t('checkout.submitting') : t('checkout.submit')}</span>
             </button>
 
-            <div className="p-3.5 rounded-xl bg-[#F6F3EA] border border-[#E2DDD0] text-[11px] text-[#17231C]/80 space-y-1">
-              <p className="font-bold text-[#14452B]">Payment Help</p>
-              <p>
-                Official UPI QR, bank account details, and payment app links appear only after a valid reservation is created with your booking reference and exact 10% advance amount.
-              </p>
-              <p>
-                24-hour unpaid hold · Booking confirms only after admin verifies 10%+ advance · 100% payment verified before dispatch/pickup.{' '}
-                <Link to="/contact" className="font-semibold text-[#14452B] underline">
-                  Contact support
-                </Link>
-              </p>
-            </div>
+            <PaymentHelpCard compact />
           </div>
         </div>
       </form>
