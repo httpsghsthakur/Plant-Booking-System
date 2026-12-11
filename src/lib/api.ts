@@ -100,9 +100,13 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 
   const gen = sessionGeneration;
   const publicOnly = isPublicCacheable(path);
-  const cacheKey = publicOnly ? `pub:${path}` : `s${gen}:${path}`;
+  if (!publicOnly) {
+    // Never serve stale cached responses for authenticated/private routes (admin, bookings, payments, account).
+    return rawFetch<T>(path, init, gen);
+  }
 
-  // Protected routes are only cached within the active sessionGeneration and never across sessions.
+  const cacheKey = `pub:${path}`;
+
   const now = Date.now();
   const cached = getCache.get(cacheKey);
   if (cached && now - cached.ts < CACHE_TTL_MS) {
@@ -140,7 +144,8 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 }
 
 export function prefetchApi(path: string) {
-  const cacheKey = isPublicCacheable(path) ? `pub:${path}` : `s${sessionGeneration}:${path}`;
+  if (!isPublicCacheable(path)) return;
+  const cacheKey = `pub:${path}`;
   if (!getCache.has(cacheKey) && !inFlight.has(cacheKey)) {
     void apiFetch(path).catch(() => {});
   }
