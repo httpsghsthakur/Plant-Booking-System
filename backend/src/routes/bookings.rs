@@ -395,9 +395,11 @@ pub async fn get_booking_detail(
                b.fulfilment_status::text, b.total_paise, b.required_advance_paise,
                b.reservation_expires_at, b.operational_hold_reason, b.delivery_preference::text,
                b.confirmed_at, b.created_at,
-               s.name AS season_name, s.final_payment_deadline, s.expected_dispatch_start, s.expected_dispatch_end
+               s.name AS season_name, s.final_payment_deadline, s.expected_dispatch_start, s.expected_dispatch_end,
+               b.policy_version_id, pv.version_code AS policy_version_code, pv.title AS policy_title, pv.title_hi AS policy_title_hi
         FROM bookings b
         JOIN seasons s ON s.id = b.season_id
+        LEFT JOIN policy_versions pv ON pv.id = b.policy_version_id
         WHERE b.id = $1
         "#,
     )
@@ -571,6 +573,12 @@ pub async fn get_booking_detail(
                     "finalPaymentDeadline": b.try_get::<Option<chrono::DateTime<Utc>>, _>("final_payment_deadline")?,
                     "expectedDispatchStart": b.try_get::<chrono::DateTime<Utc>, _>("expected_dispatch_start")?,
                     "expectedDispatchEnd": b.try_get::<chrono::DateTime<Utc>, _>("expected_dispatch_end")?,
+                },
+                "policyVersion": {
+                    "id": b.try_get::<Option<Uuid>, _>("policy_version_id").ok().flatten(),
+                    "versionCode": b.try_get::<Option<String>, _>("policy_version_code").ok().flatten(),
+                    "title": b.try_get::<Option<String>, _>("policy_title").ok().flatten(),
+                    "titleHi": b.try_get::<Option<String>, _>("policy_title_hi").ok().flatten(),
                 },
                 "items": item_list,
                 "payments": payments_list,
@@ -906,18 +914,27 @@ pub async fn request_cancellation(
         .ok_or_else(|| AppError::forbidden("FORBIDDEN", "Customer account required."))?;
 
     let mut tx = state.pool.begin().await?;
-    let row = sqlx::query("SELECT customer_id, booking_status::text FROM bookings WHERE id = $1 FOR UPDATE")
-        .bind(booking_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
+    let row = sqlx::query(
+        r#"
+        SELECT b.customer_id, b.booking_status::text, pv.version_code AS policy_version_code
+        FROM bookings b
+        LEFT JOIN policy_versions pv ON pv.id = b.policy_version_id
+        WHERE b.id = $1
+        FOR UPDATE OF b
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
 
     let b_cust: Uuid = row.try_get("customer_id")?;
     let b_status: String = row.try_get("booking_status")?;
+    let policy_code: Option<String> = row.try_get("policy_version_code").ok().flatten();
     if b_cust != customer_id {
         return Err(AppError::forbidden("FORBIDDEN", "Cannot cancel another customer booking."));
     }
-    if b_status == "CONFIRMED" {
+    if b_status == "CONFIRMED" && policy_code.as_deref() == Some("v2.0-2026") {
         return Err(AppError::conflict(
             "CONFIRMED_BOOKING_FINAL",
             "Once we verify your advance and confirm your booking, you cannot cancel for a change of mind or get a refund for that reason. If there is a payment problem, we cannot fulfil your booking, or you receive the wrong or damaged plants, contact Payment & Order Support.",
@@ -925,10 +942,23 @@ pub async fn request_cancellation(
     }
     assert_booking_transition(&b_status, "CANCELLATION_REQUESTED")?;
 
-    sqlx::query("UPDATE bookings SET booking_status = 'CANCELLATION_REQUESTED', updated_at = NOW() WHERE id = $1")
-        .bind(booking_id)
-        .execute(&mut *tx)
-        .await?;
+    let needs_policy_review = policy_code.is_none() || policy_code.as_deref() == Some("UNKNOWN-NOTEBOOK");
+    sqlx::query(
+        r#"
+        UPDATE bookings
+        SET booking_status = 'CANCELLATION_REQUESTED',
+            operational_hold_reason = CASE
+                WHEN $2 THEN COALESCE(operational_hold_reason, 'POLICY_VERSION_STAFF_REVIEW')
+                ELSE operational_hold_reason
+            END,
+            updated_at = NOW()
+        WHERE id = $1
+        "#,
+    )
+    .bind(booking_id)
+    .bind(needs_policy_review)
+    .execute(&mut *tx)
+    .await?;
 
     let refund_id = Uuid::new_v4();
     sqlx::query(

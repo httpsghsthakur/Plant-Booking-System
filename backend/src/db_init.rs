@@ -527,6 +527,8 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             ADD COLUMN IF NOT EXISTS imported_at TIMESTAMPTZ;"#,
         r#"ALTER TABLE payments
             ADD COLUMN IF NOT EXISTS external_payment_ref TEXT UNIQUE;"#,
+        r#"ALTER TABLE inventory_lots
+            ADD COLUMN IF NOT EXISTS source_balance_id UUID UNIQUE;"#,
         r#"CREATE TABLE IF NOT EXISTS booking_documents (
             id UUID PRIMARY KEY,
             booking_id UUID NOT NULL REFERENCES bookings(id) ON DELETE RESTRICT,
@@ -672,8 +674,17 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(reconcile_slug_sql).execute(pool).await?;
 
     // Reconcile unverified legacy aggregate inventory balances (with 0 lots) into PENDING_QC lots
-    // and clear unverified quality_approved_qty until staff physically inspects and passes QC.
+    // Keyed by full source_balance_id (preserving existing LEGACY-QC-000000 and avoiding prefix collisions).
     let reconcile_legacy_stock_sql = r#"
+        UPDATE inventory_lots il
+        SET source_balance_id = ib.id
+        FROM inventory_balances ib
+        WHERE il.source_balance_id IS NULL
+          AND il.lot_code LIKE 'LEGACY-QC-%'
+          AND il.season_id = ib.season_id
+          AND il.plant_variety_id = ib.plant_variety_id
+          AND il.nursery_location_id = ib.nursery_location_id;
+
         WITH legacy_balances AS (
             SELECT ib.id AS balance_id,
                    ib.season_id,
@@ -685,19 +696,23 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             WHERE (ib.physical_qty > 0 OR ib.quality_approved_qty > 0)
               AND NOT EXISTS (
                   SELECT 1 FROM inventory_lots il
-                  WHERE il.season_id = ib.season_id
-                    AND il.plant_variety_id = ib.plant_variety_id
-                    AND il.nursery_location_id = ib.nursery_location_id
+                  WHERE il.source_balance_id = ib.id
+                     OR (
+                         il.season_id = ib.season_id
+                         AND il.plant_variety_id = ib.plant_variety_id
+                         AND il.nursery_location_id = ib.nursery_location_id
+                     )
               )
         ),
         inserted_lots AS (
             INSERT INTO inventory_lots (
-                id, lot_code, season_id, plant_variety_id, nursery_location_id,
+                id, lot_code, source_balance_id, season_id, plant_variety_id, nursery_location_id,
                 initial_qty, available_qty, qc_status, readiness_type,
                 notes, received_by, created_at, updated_at
             )
             SELECT md5(lb.balance_id::text || 'legacy-lot')::uuid,
-                   'LEGACY-QC-' || UPPER(SUBSTRING(lb.balance_id::text, 1, 6)),
+                   'LEGACY-QC-' || UPPER(SUBSTRING(md5(lb.balance_id::text), 1, 10)),
+                   lb.balance_id,
                    lb.season_id,
                    lb.plant_variety_id,
                    lb.nursery_location_id,
@@ -710,7 +725,7 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
                    NOW(),
                    NOW()
             FROM legacy_balances lb
-            ON CONFLICT (lot_code) DO NOTHING
+            ON CONFLICT (source_balance_id) DO NOTHING
             RETURNING id, available_qty, nursery_location_id
         ),
         cleared_unverified AS (
@@ -732,7 +747,8 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
                'Converted unverified legacy aggregate stock to PENDING_QC lot (must pass QC before sale)',
                'SYSTEM_RECONCILIATION',
                NOW()
-        FROM inserted_lots il;
+        FROM inserted_lots il
+        ON CONFLICT (id) DO NOTHING;
     "#;
     sqlx::query(reconcile_legacy_stock_sql).execute(pool).await?;
 

@@ -417,6 +417,12 @@ interface BookingDetailResponse {
       expectedDispatchStart: string;
       expectedDispatchEnd: string;
     };
+    policyVersion?: {
+      id?: string | null;
+      versionCode?: string | null;
+      title?: string | null;
+      titleHi?: string | null;
+    } | null;
     items: Array<{ id: string; varietyNameSnapshot: string; quantity: number; unitPricePaise: string; lineTotalPaise: string }>;
     payments?: Array<{
       id: string;
@@ -743,43 +749,81 @@ export function AccountBookingDetailPage() {
 
         <PaymentHelpCard bookingReference={booking.publicReference} />
 
-        {/* Confirmed bookings are final; unconfirmed holds can still request cancellation */}
-        {booking.bookingStatus === 'CONFIRMED' ? (
-          <div className="pt-4 border-t border-[#214B35]/10 space-y-1.5 text-xs text-[#17231C]/80">
-            <h2 className="font-bold text-sm text-[#14452B]">
-              {i18n.language === 'hi' ? 'पुष्ट बुकिंग अंतिम है' : 'Confirmed Booking Policy'}
-            </h2>
-            <p className="leading-relaxed">
-              {i18n.language === 'hi'
-                ? 'एक बार जब हम आपका अग्रिम सत्यापित कर लेते हैं और आपकी बुकिंग की पुष्टि हो जाती है, तो आप मन बदलने के कारण इसे रद्द नहीं कर सकते और न ही उस कारण से रिफंड प्राप्त कर सकते हैं। यदि भुगतान में कोई समस्या है, हम आपकी बुकिंग पूरी नहीं कर सकते, या आपको गलत या क्षतिग्रस्त पौधे मिलते हैं, तो ऊपर दिए गए भुगतान एवं ऑर्डर सहायता से संपर्क करें। यह नीति आपके कानूनी अधिकारों को सीमित नहीं करती है।'
-                : 'Once we verify your advance and confirm your booking, you cannot cancel for a change of mind or get a refund for that reason. If there is a payment problem, we cannot fulfil your booking, or you receive the wrong or damaged plants, contact Payment & Order Support above. This policy does not limit your legal rights.'}
-            </p>
-          </div>
-        ) : booking.bookingStatus !== 'CANCELLED' && booking.bookingStatus !== 'COMPLETED' && booking.bookingStatus !== 'EXPIRED' ? (
-          <div className="pt-4 border-t border-[#214B35]/10 space-y-2">
-            <h2 className="font-bold text-sm text-[#14452B]">Cancel Unconfirmed Hold</h2>
-            {cancelMsg ? (
-              <p className="text-xs text-emerald-800">{cancelMsg}</p>
-            ) : (
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  placeholder="Reason for releasing unconfirmed hold..."
-                  value={cancelReason}
-                  onChange={(e) => setCancelReason(e.target.value)}
-                  className="flex-1 px-3 py-1.5 rounded-lg border border-[#214B35]/25 text-sm"
-                />
-                <button
-                  type="button"
-                  onClick={requestCancellation}
-                  className="px-4 py-1.5 rounded-lg border border-red-300 text-red-700 text-xs font-semibold hover:bg-red-50"
-                >
-                  Submit Request
-                </button>
+        {/* Policy-versioned cancellation / final-booking rule */}
+        {(() => {
+          const pvCode = booking.policyVersion?.versionCode ?? null;
+          const isV2 = pvCode === 'v2.0-2026';
+          const isV1 = pvCode === 'v1.0-2026';
+          const isUnknownPolicy = !pvCode || pvCode === 'UNKNOWN-NOTEBOOK';
+
+          if (booking.bookingStatus === 'CONFIRMED' && isV2) {
+            return (
+              <div className="pt-4 border-t border-[#214B35]/10 space-y-1.5 text-xs text-[#17231C]/80">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-bold text-sm text-[#14452B]">
+                    {i18n.language === 'hi' ? 'पुष्ट बुकिंग अंतिम है' : 'Confirmed Booking Policy'}
+                  </h2>
+                  <span className="px-2 py-0.5 rounded bg-stone-100 font-mono text-[11px] font-semibold">
+                    Policy Accepted: {pvCode}
+                  </span>
+                </div>
+                <p className="leading-relaxed">
+                  {i18n.language === 'hi'
+                    ? 'एक बार जब हम आपका अग्रिम सत्यापित कर लेते हैं और आपकी बुकिंग की पुष्टि हो जाती है, तो आप मन बदलने के कारण इसे रद्द नहीं कर सकते और न ही उस कारण से रिफंड प्राप्त कर सकते हैं। यदि भुगतान में कोई समस्या है, हम आपकी बुकिंग पूरी नहीं कर सकते, या आपको गलत या क्षतिग्रस्त पौधे मिलते हैं, तो ऊपर दिए गए भुगतान एवं ऑर्डर सहायता से संपर्क करें। यह नीति आपके कानूनी अधिकारों को सीमित नहीं करती है।'
+                    : 'Once we verify your advance and confirm your booking, you cannot cancel for a change of mind or get a refund for that reason. If there is a payment problem, we cannot fulfil your booking, or you receive the wrong or damaged plants, contact Payment & Order Support above. This policy does not limit your legal rights.'}
+                </p>
               </div>
-            )}
-          </div>
-        ) : null}
+            );
+          }
+
+          if (booking.bookingStatus === 'CANCELLED' || booking.bookingStatus === 'COMPLETED' || booking.bookingStatus === 'EXPIRED') {
+            return null;
+          }
+
+          return (
+            <div className="pt-4 border-t border-[#214B35]/10 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-bold text-sm text-[#14452B]">
+                  {isV1
+                    ? 'Request Cancellation (v1.0 Staff Review)'
+                    : isUnknownPolicy
+                      ? 'Historical Order Review Request'
+                      : 'Cancel Unconfirmed Hold'}
+                </h2>
+                <span className="px-2 py-0.5 rounded bg-stone-100 font-mono text-[11px] font-semibold">
+                  Policy: {pvCode ?? 'Not Recorded (Staff Review)'}
+                </span>
+              </div>
+              <p className="text-xs text-[#17231C]/75">
+                {isV1
+                  ? 'This booking was placed under policy v1.0-2026. Submitting a cancellation request routes it to nursery staff for review against verified payments and plant allocation; refunds are not automatic.'
+                  : isUnknownPolicy
+                    ? 'No online policy acceptance version was recorded for this order. Submitting a request routes it to nursery staff for manual review.'
+                    : 'Unconfirmed holds without verified 10% advance can be released below.'}
+              </p>
+              {cancelMsg ? (
+                <p className="text-xs text-emerald-800 font-semibold">{cancelMsg}</p>
+              ) : (
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="Reason for request..."
+                    value={cancelReason}
+                    onChange={(e) => setCancelReason(e.target.value)}
+                    className="flex-1 px-3 py-1.5 rounded-lg border border-[#214B35]/25 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={requestCancellation}
+                    className="px-4 py-1.5 rounded-lg border border-red-300 text-red-700 text-xs font-semibold hover:bg-red-50"
+                  >
+                    Submit Request
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
       <BookingDocumentModal
         doc={activeDoc}
