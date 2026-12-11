@@ -1553,6 +1553,7 @@ pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap) -
         JOIN plant_varieties pv ON pv.id = ib.plant_variety_id
         JOIN seasons s ON s.id = ib.season_id
         JOIN nursery_locations nl ON nl.id = ib.nursery_location_id
+        WHERE pv.is_active = true
         ORDER BY pv.name ASC
         "#,
     )

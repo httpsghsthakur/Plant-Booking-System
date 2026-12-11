@@ -92,6 +92,7 @@ function hasSlugMismatch(slug: string | undefined, name: string): boolean {
 
 export function AdminVarietiesPage() {
   const [varieties, setVarieties] = useState<VarietyRow[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [editTarget, setEditTarget] = useState<VarietyRow | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<VarietyRow | null>(null);
@@ -244,16 +245,25 @@ export function AdminVarietiesPage() {
             Add, edit full botanical/nursery details, configure fixed seasonal prices, or delete unused varieties.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setErr('');
-            setShowCreate(true);
-          }}
-          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#14452B] text-white text-xs font-bold hover:bg-[#0F3822]"
-        >
-          <Plus className="w-4 h-4" /> Add Plant Variety
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowArchived((v) => !v)}
+            className="px-3.5 py-2.5 rounded-xl border border-stone-300 bg-white text-xs font-semibold text-[#17231C] hover:bg-stone-50"
+          >
+            {showArchived ? 'Hide Archived' : `Show Archived (${varieties.filter((v) => !v.isActive).length})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setErr('');
+              setShowCreate(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#14452B] text-white text-xs font-bold hover:bg-[#0F3822]"
+          >
+            <Plus className="w-4 h-4" /> Add Plant Variety
+          </button>
+        </div>
       </div>
 
       {msg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">{msg}</div>}
@@ -273,7 +283,9 @@ export function AdminVarietiesPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-200/70">
-            {varieties.map((v) => (
+            {varieties
+              .filter((v) => (showArchived ? true : v.isActive))
+              .map((v) => (
               <tr key={v.id} className="hover:bg-[#F6F4EC]/50">
                 <td className="p-3.5 font-bold text-[#14452B]">{v.varietyCode}</td>
                 <td className="p-3.5">

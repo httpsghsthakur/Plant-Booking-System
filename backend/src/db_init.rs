@@ -790,6 +790,66 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     "#;
     sqlx::query(publish_v2_policy_sql).execute(pool).await?;
 
+    // Archive WAL-CHANDLER and WAL-LOCAL from active catalogue/varieties and clear unallocated stock
+    // while preserving historical bookings, payments, documents, and any allocated lots.
+    let archive_seed_varieties_sql = r#"
+        UPDATE plant_varieties
+        SET is_active = false, updated_at = NOW()
+        WHERE variety_code IN ('WAL-CHANDLER', 'WAL-LOCAL') AND is_active = true;
+    "#;
+    sqlx::query(archive_seed_varieties_sql).execute(pool).await?;
+
+    let deactivate_seed_prices_sql = r#"
+        UPDATE season_prices sp
+        SET is_active = false, updated_at = NOW()
+        FROM plant_varieties pv
+        WHERE sp.plant_variety_id = pv.id
+          AND pv.variety_code IN ('WAL-CHANDLER', 'WAL-LOCAL')
+          AND sp.is_active = true;
+    "#;
+    sqlx::query(deactivate_seed_prices_sql).execute(pool).await?;
+
+    let clear_unallocated_seed_movements_sql = r#"
+        DELETE FROM lot_movements lm
+        USING inventory_lots il, plant_varieties pv
+        WHERE lm.lot_id = il.id
+          AND il.plant_variety_id = pv.id
+          AND pv.variety_code IN ('WAL-CHANDLER', 'WAL-LOCAL')
+          AND NOT EXISTS (SELECT 1 FROM booking_lot_allocations bla WHERE bla.lot_id = il.id);
+    "#;
+    sqlx::query(clear_unallocated_seed_movements_sql).execute(pool).await?;
+
+    let clear_unallocated_seed_lots_sql = r#"
+        DELETE FROM inventory_lots il
+        USING plant_varieties pv
+        WHERE il.plant_variety_id = pv.id
+          AND pv.variety_code IN ('WAL-CHANDLER', 'WAL-LOCAL')
+          AND NOT EXISTS (SELECT 1 FROM booking_lot_allocations bla WHERE bla.lot_id = il.id);
+    "#;
+    sqlx::query(clear_unallocated_seed_lots_sql).execute(pool).await?;
+
+    let clear_unallocated_seed_balances_sql = r#"
+        DELETE FROM inventory_balances ib
+        USING plant_varieties pv
+        WHERE ib.plant_variety_id = pv.id
+          AND pv.variety_code IN ('WAL-CHANDLER', 'WAL-LOCAL')
+          AND ib.reserved_qty = 0
+          AND ib.allocated_qty = 0
+          AND ib.dispatched_qty = 0
+          AND NOT EXISTS (SELECT 1 FROM inventory_reservations ir WHERE ir.inventory_balance_id = ib.id);
+    "#;
+    sqlx::query(clear_unallocated_seed_balances_sql).execute(pool).await?;
+
+    let zero_remaining_seed_balances_sql = r#"
+        UPDATE inventory_balances ib
+        SET physical_qty = 0, quality_approved_qty = 0, bookable_future_qty = 0, projected_qty = 0, updated_at = NOW()
+        FROM plant_varieties pv
+        WHERE ib.plant_variety_id = pv.id
+          AND pv.variety_code IN ('WAL-CHANDLER', 'WAL-LOCAL')
+          AND (ib.physical_qty > 0 OR ib.quality_approved_qty > 0 OR ib.bookable_future_qty > 0);
+    "#;
+    sqlx::query(zero_remaining_seed_balances_sql).execute(pool).await?;
+
     // Lock down Supabase PostgREST Data API: enable RLS on all public tables with no anon policies.
     // The Rust backend connects as postgres/service role and enforces RBAC & ownership server-side.
     let rls_tables = [
