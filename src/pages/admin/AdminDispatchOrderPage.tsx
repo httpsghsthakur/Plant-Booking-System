@@ -122,6 +122,7 @@ export function AdminDispatchOrderPage() {
   const [data, setData] = useState<DispatchOrderResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
+  const [refreshErr, setRefreshErr] = useState('');
   const [msg, setMsg] = useState('');
 
   const [selectedLotId, setSelectedLotId] = useState('');
@@ -141,34 +142,42 @@ export function AdminDispatchOrderPage() {
     trackingReference?: string | null;
   } | null>(null);
 
-  const load = useCallback(() => {
-    if (!bookingId) return;
+  const load = useCallback(async (): Promise<boolean> => {
+    if (!bookingId) return false;
     setLoading(true);
-    apiFetch<DispatchOrderResponse>(`/admin/dispatch/${bookingId}/order`)
-      .then((res) => {
-        setData(res);
-        setVerifiedQty(String(res.order.totalQuantity));
-        if (res.suggestedLots.length > 0 && !selectedLotId) {
-          setSelectedLotId(res.suggestedLots[0].id);
-          const remainingToAssign = Math.max(
-            1,
-            res.order.totalQuantity - res.assignedLots.reduce((s, l) => s + l.quantity, 0),
-          );
-          setLotQty(String(Math.min(remainingToAssign, res.suggestedLots[0].availableQty)));
-        }
-      })
-      .catch((e) => setErr(e instanceof Error ? e.message : 'Could not load order'))
-      .finally(() => setLoading(false));
-  }, [bookingId, selectedLotId]);
+    setRefreshErr('');
+    try {
+      const res = await apiFetch<DispatchOrderResponse>(`/admin/dispatch/${bookingId}/order`);
+      setData(res);
+      setVerifiedQty(String(res.order.totalQuantity));
+      if (res.suggestedLots.length > 0) {
+        const remainingToAssign = Math.max(
+          1,
+          res.order.totalQuantity - res.assignedLots.reduce((s, l) => s + l.quantity, 0),
+        );
+        setSelectedLotId((prev) => prev || res.suggestedLots[0].id);
+        setLotQty((prev) => prev || String(Math.min(remainingToAssign, res.suggestedLots[0].availableQty)));
+      }
+      return true;
+    } catch (e) {
+      const msgText = e instanceof Error ? e.message : 'Could not load order';
+      setRefreshErr(msgText);
+      setErr((prev) => prev || msgText);
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  }, [bookingId]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const handleAssignLot = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bookingId || !selectedLotId || busyAction) return;
     setErr('');
+    setRefreshErr('');
     setMsg('');
     setBusyAction(true);
     try {
@@ -176,11 +185,15 @@ export function AdminDispatchOrderPage() {
         method: 'POST',
         body: JSON.stringify({ lotId: selectedLotId, quantity: Number(lotQty) }),
       });
-      setMsg(isHi ? 'पौधों का बैच चुन लिया गया।' : 'Plant batch assigned.');
-      load();
+      const ok = await load();
+      if (ok) {
+        setMsg(isHi ? 'पौधों का बैच चुन लिया गया।' : 'Plant batch assigned.');
+      } else {
+        setMsg(isHi ? 'बैच सहेजा गया, पर स्क्रीन रीफ़्रेश नहीं हो सकी। Retry दबाएं।' : 'Plant batch assigned, but refreshing order details failed. Click Retry to sync.');
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to assign batch');
-      load();
+      await load();
     } finally {
       setBusyAction(false);
     }
@@ -189,15 +202,20 @@ export function AdminDispatchOrderPage() {
   const handleMarkReady = async () => {
     if (!bookingId || busyAction) return;
     setErr('');
+    setRefreshErr('');
     setMsg('');
     setBusyAction(true);
     try {
       await apiFetch(`/admin/dispatch/${bookingId}/ready`, { method: 'POST' });
-      setMsg(isHi ? 'पौधे हैंडओवर के लिए तैयार चिह्नित किए गए।' : 'Plants marked prepared and ready.');
-      load();
+      const ok = await load();
+      if (ok) {
+        setMsg(isHi ? 'पौधे हैंडओवर के लिए तैयार चिह्नित किए गए।' : 'Plants marked prepared and ready.');
+      } else {
+        setMsg(isHi ? 'स्थिति सहेजी गई, पर स्क्रीन रीफ़्रेश नहीं हो सकी। Retry दबाएं।' : 'Plants marked prepared, but refreshing order details failed. Click Retry to sync.');
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not mark plants prepared');
-      load();
+      await load();
     } finally {
       setBusyAction(false);
     }
@@ -207,6 +225,7 @@ export function AdminDispatchOrderPage() {
     e.preventDefault();
     if (!data || busyAction) return;
     setErr('');
+    setRefreshErr('');
     setMsg('');
     setBusyAction(true);
     try {
@@ -234,11 +253,11 @@ export function AdminDispatchOrderPage() {
       });
       setConfirmOpen(false);
       setSuccessReceipt(res);
-      load();
+      await load();
     } catch (e) {
       setConfirmOpen(false);
       setErr(e instanceof Error ? e.message : 'Could not record handover');
-      load();
+      await load();
     } finally {
       setBusyAction(false);
     }
@@ -297,6 +316,22 @@ export function AdminDispatchOrderPage() {
           <Printer className="w-3.5 h-3.5" /> {isHi ? 'प्रिंट' : 'Print'}
         </button>
       </div>
+
+      {refreshErr && (
+        <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>{isHi ? 'डेटा पुराना हो सकता है:' : 'Refresh failed (view may be stale):'}</strong> {refreshErr}
+          </span>
+          <button
+            type="button"
+            onClick={() => void load()}
+            disabled={loading}
+            className="px-3 py-1 rounded-lg bg-[#14452B] text-white font-bold disabled:opacity-50"
+          >
+            {loading ? (isHi ? 'रीफ़्रेश हो रहा है...' : 'Retrying...') : (isHi ? 'पुनः प्रयास करें' : 'Retry')}
+          </button>
+        </div>
+      )}
 
       {/* Plain-Language Next Step Banner */}
       {successReceipt ? (

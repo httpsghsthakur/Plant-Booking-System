@@ -29,6 +29,41 @@ pub struct DispatchEligibilityInput<'a> {
     pub total_plant_qty: i64,
     pub assigned_qc_lot_qty: i64,
     pub season_dispatch_status: &'a str,
+    pub schedule_blocker_en: Option<&'a str>,
+    pub schedule_blocker_hi: Option<&'a str>,
+}
+
+/// Evaluate whether current IST date falls within `[max(season_start, order_scheduled), season_end]`.
+/// Returns `Some((blocker_en, blocker_hi))` if today (IST) is before the scheduled date or after the window end.
+pub fn check_dispatch_schedule_ist(
+    season_start: chrono::DateTime<chrono::Utc>,
+    season_end: chrono::DateTime<chrono::Utc>,
+    order_scheduled: Option<chrono::DateTime<chrono::Utc>>,
+) -> Option<(String, String)> {
+    let ist_offset = chrono::Duration::minutes(330);
+    let today_ist = (chrono::Utc::now() + ist_offset).date_naive();
+    let effective_start = match order_scheduled {
+        Some(ord) if ord > season_start => ord,
+        _ => season_start,
+    };
+    let start_ist = (effective_start + ist_offset).date_naive();
+    let end_ist = (season_end + ist_offset).date_naive();
+
+    if today_ist < start_ist {
+        let fmt = start_ist.format("%d %b %Y").to_string();
+        return Some((
+            format!("Scheduled for {fmt} IST — cannot release early"),
+            format!("निर्धारित तिथि {fmt} IST से पहले डिस्पैच नहीं किया जा सकता"),
+        ));
+    }
+    if today_ist > end_ist {
+        let fmt = end_ist.format("%d %b %Y").to_string();
+        return Some((
+            format!("Season dispatch window ended on {fmt} IST"),
+            format!("सीज़न डिस्पैच विंडो {fmt} IST को समाप्त हो गई"),
+        ));
+    }
+    None
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -104,7 +139,7 @@ pub fn evaluate_dispatch_eligibility(
         input.total_plant_qty > 0 && input.assigned_qc_lot_qty >= input.total_plant_qty;
     let plants_prepared =
         matches!(input.fulfilment_status, "READY" | "PARTIALLY_DISPATCHED") && lots_assigned;
-    let dispatch_open = input.season_dispatch_status == "OPEN";
+    let dispatch_open = input.season_dispatch_status == "OPEN" && input.schedule_blocker_en.is_none();
 
     let checklist = DispatchChecklist {
         payment_verified,
@@ -258,7 +293,7 @@ pub fn evaluate_dispatch_eligibility(
         });
     }
 
-    if !dispatch_open {
+    if input.season_dispatch_status != "OPEN" {
         blockers_en.push("Waiting for a manager to open dispatch".to_string());
         blockers_hi.push("मैनेजर द्वारा डिस्पैच खोलने की प्रतीक्षा है".to_string());
         actions.push(DispatchNextAction {
@@ -267,6 +302,21 @@ pub fn evaluate_dispatch_eligibility(
             label_hi: "सीज़न डिस्पैच खोलें".to_string(),
             route: "/admin/seasons".to_string(),
             permitted: perms.can_manage_settings,
+        });
+    } else if let Some(sched_en) = input.schedule_blocker_en {
+        blockers_en.push(sched_en.to_string());
+        blockers_hi.push(
+            input
+                .schedule_blocker_hi
+                .unwrap_or("निर्धारित तिथि से पहले डिस्पैच नहीं किया जा सकता")
+                .to_string(),
+        );
+        actions.push(DispatchNextAction {
+            code: "SCHEDULED_FOR_LATER".to_string(),
+            label_en: "Scheduled for later".to_string(),
+            label_hi: "बाद की तिथि निर्धारित".to_string(),
+            route: format!("/admin/dispatch/{}", input.booking_id),
+            permitted: perms.can_view_bookings,
         });
     }
 
@@ -356,6 +406,8 @@ mod tests {
             total_plant_qty: 20,
             assigned_qc_lot_qty: 20,
             season_dispatch_status: "OPEN",
+            schedule_blocker_en: None,
+            schedule_blocker_hi: None,
         }
     }
 

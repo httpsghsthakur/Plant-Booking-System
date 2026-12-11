@@ -5,7 +5,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle, CheckCircle2, MapPin, ShieldCheck, Sprout } from 'lucide-react';
-import { apiFetch, formatInrFromPaise } from '../../lib/api';
+import { apiFetch, formatInrFromPaise, invalidateApiCache } from '../../lib/api';
 import { formatOfferPrice, getSeasonBadge, getUnbookableMessage, isVarietyBookable } from '../../lib/availability';
 import { useAuth } from '../../context/AuthContext';
 
@@ -177,11 +177,20 @@ export function BookingCheckoutPage() {
           items: lineItems.map((l) => ({ plantVarietyId: l.variety.id, quantity: l.quantity })),
           remarks,
           acceptedPolicy: true,
+          policyVersionId: policyMeta?.id ?? null,
+          policyVersionCode: policyMeta?.versionCode ?? null,
         }),
       });
       setCreatedBooking(booking);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Booking creation failed');
+      const msg = err instanceof Error ? err.message : 'Booking creation failed';
+      if (msg.includes('policy has been updated') || msg.includes('POLICY_VERSION_CHANGED')) {
+        invalidateApiCache('/policies/current');
+        const freshPol = await apiFetch<PolicyMeta | null>('/policies/current').catch(() => null);
+        if (freshPol) setPolicyMeta(freshPol);
+        setAcceptedPolicy(false);
+      }
+      setError(msg);
     } finally {
       setSubmitting(false);
     }

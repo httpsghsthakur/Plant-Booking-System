@@ -805,7 +805,8 @@ pub async fn create_dispatch(
         r#"
         SELECT b.season_id, b.booking_status::text, b.fulfilment_status::text, b.total_paise, b.is_historical,
                b.operational_hold_reason, b.delivery_preference::text, b.delivery_charge_paise, b.delivery_charge_status,
-               s.dispatch_status::text AS season_dispatch_status
+               s.dispatch_status::text AS season_dispatch_status,
+               s.expected_dispatch_start, s.expected_dispatch_end
         FROM bookings b
         JOIN seasons s ON s.id = b.season_id
         WHERE b.id = $1
@@ -827,12 +828,17 @@ pub async fn create_dispatch(
     let deliv_charge_paise: Option<i64> = b.try_get("delivery_charge_paise").ok().flatten();
     let deliv_charge_status: String = b.try_get::<Option<String>, _>("delivery_charge_status").ok().flatten().unwrap_or_else(|| "NOT_REQUIRED".to_string());
     let season_disp: String = b.try_get("season_dispatch_status")?;
+    let disp_start: chrono::DateTime<Utc> = b.try_get("expected_dispatch_start")?;
+    let disp_end: chrono::DateTime<Utc> = b.try_get("expected_dispatch_end")?;
 
     if is_hist {
         return Err(AppError::conflict("HISTORICAL_BOOKING_DISPATCH_FORBIDDEN", "Historical records cannot trigger operational dispatch."));
     }
     if season_disp != "OPEN" {
         return Err(AppError::conflict("SEASON_DISPATCH_DISABLED", "Seasonal dispatch operations are not open."));
+    }
+    if let Some((sched_msg, _)) = crate::dispatch_eligibility::check_dispatch_schedule_ist(disp_start, disp_end, None) {
+        return Err(AppError::conflict("DISPATCH_OUTSIDE_SCHEDULE_WINDOW", sched_msg));
     }
     if b_status != "CONFIRMED" {
         return Err(AppError::conflict("DISPATCH_BOOKING_NOT_CONFIRMED", "Booking must be CONFIRMED."));
@@ -1648,28 +1654,26 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
     .fetch_all(&state.pool)
     .await?;
 
-    let mut list: Vec<Value> = Vec::with_capacity(rows.len());
-    for r in rows {
-        let pid: Uuid = r.try_get("id")?;
-        let p_status: String = r.try_get("status").unwrap_or_default();
-        let raw_credited: i64 = r.try_get::<i64, _>("currently_credited_paise").unwrap_or(0).max(0);
-        let currently_credited = if p_status == "REVERSED" || p_status == "REJECTED" {
-            0
-        } else {
-            raw_credited
-        };
+    let payment_ids: Vec<Uuid> = rows
+        .iter()
+        .filter_map(|r| r.try_get::<Uuid, _>("id").ok())
+        .collect();
 
-        let proof_rows = sqlx::query(
-            "SELECT id, original_filename, content_type, file_size, sha256_hash, scan_status, created_at FROM payment_proofs WHERE payment_id = $1 ORDER BY created_at DESC",
+    let mut proofs_by_payment: std::collections::HashMap<Uuid, Vec<Value>> = std::collections::HashMap::new();
+    let mut alloc_rows_by_payment: std::collections::HashMap<Uuid, Vec<sqlx::postgres::PgRow>> = std::collections::HashMap::new();
+    let mut ledger_by_booking: std::collections::HashMap<Uuid, Vec<Value>> = std::collections::HashMap::new();
+
+    if !payment_ids.is_empty() {
+        let all_proofs = sqlx::query(
+            "SELECT payment_id, id, original_filename, content_type, file_size, sha256_hash, scan_status, created_at FROM payment_proofs WHERE payment_id = ANY($1) ORDER BY created_at DESC",
         )
-        .bind(pid)
+        .bind(&payment_ids)
         .fetch_all(&state.pool)
         .await?;
 
-        let proofs: Vec<Value> = proof_rows
-            .into_iter()
-            .map(|pr| {
-                json!({
+        for pr in all_proofs {
+            if let Ok(pid) = pr.try_get::<Uuid, _>("payment_id") {
+                proofs_by_payment.entry(pid).or_default().push(json!({
                     "id": pr.try_get::<Uuid, _>("id").ok(),
                     "originalFilename": pr.try_get::<String, _>("original_filename").ok(),
                     "contentType": pr.try_get::<String, _>("content_type").ok(),
@@ -1677,13 +1681,13 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
                     "sha256Hash": pr.try_get::<String, _>("sha256_hash").ok(),
                     "scanStatus": pr.try_get::<String, _>("scan_status").ok(),
                     "createdAt": pr.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
-                })
-            })
-            .collect();
+                }));
+            }
+        }
 
-        let alloc_rows = sqlx::query(
+        let all_allocs = sqlx::query(
             r#"
-            SELECT pa.allocated_paise, b.id AS booking_id, b.public_reference, b.subtotal_paise, b.total_paise,
+            SELECT pa.payment_id, pa.allocated_paise, b.id AS booking_id, b.public_reference, b.subtotal_paise, b.total_paise,
                    b.required_advance_paise, b.booking_status::text, b.payment_status::text,
                    b.fulfilment_status::text, b.operational_hold_reason, b.reservation_expires_at,
                    b.delivery_preference::text, b.delivery_charge_paise, b.delivery_charge_status,
@@ -1697,39 +1701,77 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
                    ), 0)::bigint AS net_verified_paise
             FROM payment_allocations pa
             JOIN bookings b ON b.id = pa.booking_id
-            WHERE pa.payment_id = $1
+            WHERE pa.payment_id = ANY($1)
             "#,
         )
-        .bind(pid)
+        .bind(&payment_ids)
         .fetch_all(&state.pool)
         .await?;
 
+        let mut booking_ids: Vec<Uuid> = Vec::new();
+        for al in all_allocs {
+            if let Ok(bid) = al.try_get::<Uuid, _>("booking_id") {
+                booking_ids.push(bid);
+            }
+            if let Ok(pid) = al.try_get::<Uuid, _>("payment_id") {
+                alloc_rows_by_payment.entry(pid).or_default().push(al);
+            }
+        }
+        booking_ids.sort_unstable();
+        booking_ids.dedup();
+
+        if !booking_ids.is_empty() {
+            let all_ledgers = sqlx::query(
+                r#"
+                SELECT booking_id, id, entry_type::text, amount_paise, source_reference, recorded_at
+                FROM (
+                    SELECT booking_id, id, entry_type, amount_paise, source_reference, recorded_at,
+                           ROW_NUMBER() OVER (PARTITION BY booking_id ORDER BY recorded_at DESC) AS rn
+                    FROM financial_ledger_entries
+                    WHERE booking_id = ANY($1)
+                ) ranked
+                WHERE rn <= 12
+                ORDER BY recorded_at DESC
+                "#,
+            )
+            .bind(&booking_ids)
+            .fetch_all(&state.pool)
+            .await?;
+
+            for le in all_ledgers {
+                if let Ok(bid) = le.try_get::<Uuid, _>("booking_id") {
+                    ledger_by_booking.entry(bid).or_default().push(json!({
+                        "id": le.try_get::<Uuid, _>("id").ok(),
+                        "entryType": le.try_get::<String, _>("entry_type").ok(),
+                        "amountPaise": le.try_get::<i64, _>("amount_paise").unwrap_or(0).to_string(),
+                        "sourceReference": le.try_get::<Option<String>, _>("source_reference").ok().flatten(),
+                        "recordedAt": le.try_get::<chrono::DateTime<Utc>, _>("recorded_at").ok(),
+                    }));
+                }
+            }
+        }
+    }
+
+    let mut list: Vec<Value> = Vec::with_capacity(rows.len());
+    for r in rows {
+        let pid: Uuid = r.try_get("id")?;
+        let p_status: String = r.try_get("status").unwrap_or_default();
+        let raw_credited: i64 = r.try_get::<i64, _>("currently_credited_paise").unwrap_or(0).max(0);
+        let currently_credited = if p_status == "REVERSED" || p_status == "REJECTED" {
+            0
+        } else {
+            raw_credited
+        };
+
+        let proofs = proofs_by_payment.remove(&pid).unwrap_or_default();
+        let alloc_rows = alloc_rows_by_payment.remove(&pid).unwrap_or_default();
         let mut allocations: Vec<Value> = Vec::with_capacity(alloc_rows.len());
         for al in alloc_rows {
             let bid: Uuid = al.try_get("booking_id")?;
             let total_paise: i64 = al.try_get("total_paise").unwrap_or(0);
             let net_verified: i64 = al.try_get::<i64, _>("net_verified_paise").unwrap_or(0).max(0);
             let outstanding: i64 = total_paise.saturating_sub(net_verified).max(0);
-
-            let ledger_rows = sqlx::query(
-                "SELECT id, entry_type::text, amount_paise, source_reference, recorded_at FROM financial_ledger_entries WHERE booking_id = $1 ORDER BY recorded_at DESC LIMIT 12",
-            )
-            .bind(bid)
-            .fetch_all(&state.pool)
-            .await?;
-
-            let ledger_entries: Vec<Value> = ledger_rows
-                .into_iter()
-                .map(|le| {
-                    json!({
-                        "id": le.try_get::<Uuid, _>("id").ok(),
-                        "entryType": le.try_get::<String, _>("entry_type").ok(),
-                        "amountPaise": le.try_get::<i64, _>("amount_paise").unwrap_or(0).to_string(),
-                        "sourceReference": le.try_get::<Option<String>, _>("source_reference").ok().flatten(),
-                        "recordedAt": le.try_get::<chrono::DateTime<Utc>, _>("recorded_at").ok(),
-                    })
-                })
-                .collect();
+            let ledger_entries = ledger_by_booking.get(&bid).cloned().unwrap_or_default();
 
             allocations.push(json!({
                 "allocatedPaise": al.try_get::<i64, _>("allocated_paise").unwrap_or(0).to_string(),
@@ -5421,7 +5463,7 @@ pub async fn list_dispatch_orders(
                b.total_paise, b.required_advance_paise, b.created_at,
                c.full_name, c.mobile,
                s.name AS season_name, s.dispatch_status::text AS season_dispatch_status,
-               s.expected_dispatch_start,
+               s.expected_dispatch_start, s.expected_dispatch_end,
                COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS total_qty,
                (SELECT string_agg(bi.variety_name_snapshot || ' × ' || bi.quantity::text, ', ') FROM booking_items bi WHERE bi.booking_id = b.id) AS items_summary,
                COALESCE((
@@ -5508,6 +5550,9 @@ pub async fn list_dispatch_orders(
         let assigned_qc_qty: i64 = r.try_get("assigned_qc_lot_qty")?;
         let season_disp: String = r.try_get("season_dispatch_status")?;
         season_dispatch_status = season_disp.clone();
+        let disp_start: chrono::DateTime<Utc> = r.try_get("expected_dispatch_start")?;
+        let disp_end: chrono::DateTime<Utc> = r.try_get("expected_dispatch_end")?;
+        let sched_blocker = crate::dispatch_eligibility::check_dispatch_schedule_ist(disp_start, disp_end, None);
 
         let bid_str = bid.to_string();
         let elig = crate::dispatch_eligibility::evaluate_dispatch_eligibility(
@@ -5528,6 +5573,8 @@ pub async fn list_dispatch_orders(
                 total_plant_qty: total_qty,
                 assigned_qc_lot_qty: assigned_qc_qty,
                 season_dispatch_status: &season_disp,
+                schedule_blocker_en: sched_blocker.as_ref().map(|(e, _)| e.as_str()),
+                schedule_blocker_hi: sched_blocker.as_ref().map(|(_, h)| h.as_str()),
             },
             &perms,
         );
@@ -5614,7 +5661,7 @@ pub async fn get_dispatch_order_detail(
                b.subtotal_paise, b.total_paise, b.required_advance_paise,
                c.full_name, c.mobile,
                s.name AS season_name, s.dispatch_status::text AS season_dispatch_status,
-               s.expected_dispatch_start,
+               s.expected_dispatch_start, s.expected_dispatch_end,
                COALESCE((
                    SELECT SUM(CASE
                        WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
@@ -5829,6 +5876,10 @@ pub async fn get_dispatch_order_detail(
         })
         .collect();
 
+    let disp_start: chrono::DateTime<Utc> = b.try_get("expected_dispatch_start")?;
+    let disp_end: chrono::DateTime<Utc> = b.try_get("expected_dispatch_end")?;
+    let sched_blocker = crate::dispatch_eligibility::check_dispatch_schedule_ist(disp_start, disp_end, None);
+
     let bid_str = booking_id.to_string();
     let elig = crate::dispatch_eligibility::evaluate_dispatch_eligibility(
         &crate::dispatch_eligibility::DispatchEligibilityInput {
@@ -5848,6 +5899,8 @@ pub async fn get_dispatch_order_detail(
             total_plant_qty: total_qty,
             assigned_qc_lot_qty: assigned_qc_qty,
             season_dispatch_status: &season_disp,
+            schedule_blocker_en: sched_blocker.as_ref().map(|(e, _)| e.as_str()),
+            schedule_blocker_hi: sched_blocker.as_ref().map(|(_, h)| h.as_str()),
         },
         &perms,
     );

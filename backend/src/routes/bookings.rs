@@ -41,6 +41,8 @@ pub struct CreateBookingReq {
     pub items: Vec<BookingItemReq>,
     pub remarks: Option<String>,
     pub accepted_policy: bool,
+    pub policy_version_id: Option<Uuid>,
+    pub policy_version_code: Option<String>,
 }
 
 pub async fn create_booking(
@@ -87,15 +89,33 @@ pub async fn create_booking(
         ));
     }
 
-    let policy_id: Uuid = match season_row.try_get::<Option<Uuid>, _>("policy_version_id")? {
-        Some(pid) => pid,
-        None => sqlx::query_scalar(
-            "SELECT id FROM policy_versions WHERE is_current = true ORDER BY published_at DESC LIMIT 1",
-        )
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| AppError::internal("No active policy version configured."))?,
-    };
+    // Always resolve against the active published policy (`is_current = true`) that checkout displayed,
+    // never silently downgrading to a stale season.policy_version_id.
+    let current_policy = sqlx::query(
+        "SELECT id, version_code FROM policy_versions WHERE is_current = true ORDER BY published_at DESC LIMIT 1",
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::internal("No active policy version configured."))?;
+    let policy_id: Uuid = current_policy.try_get("id")?;
+    let active_policy_code: String = current_policy.try_get("version_code")?;
+
+    if let Some(submitted_id) = req.policy_version_id {
+        if submitted_id != policy_id {
+            return Err(AppError::conflict(
+                "POLICY_VERSION_CHANGED",
+                format!("Booking & cancellation policy has been updated to {active_policy_code}. Please review and accept the updated terms before reserving."),
+            ));
+        }
+    }
+    if let Some(ref submitted_code) = req.policy_version_code {
+        if submitted_code.trim() != active_policy_code {
+            return Err(AppError::conflict(
+                "POLICY_VERSION_CHANGED",
+                format!("Booking & cancellation policy has been updated to {active_policy_code}. Please review and accept the updated terms before reserving."),
+            ));
+        }
+    }
 
     struct ResolvedLine {
         variety_id: Uuid,

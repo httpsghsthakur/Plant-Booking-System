@@ -97,9 +97,26 @@ export function AdminPaymentsPage() {
   const [actionReason, setActionReason] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [lastLoadedAt, setLastLoadedAt] = useState<string | null>(null);
 
   const load = () => {
-    apiFetch<PaymentQueueItem[]>('/admin/payments').then(setPayments);
+    setLoading(true);
+    setLoadError('');
+    apiFetch<PaymentQueueItem[]>('/admin/payments')
+      .then((rows) => {
+        setPayments(rows);
+        setHasLoaded(true);
+        setLastLoadedAt(new Date().toISOString());
+      })
+      .catch((err) => {
+        setLoadError(err instanceof Error ? err.message : 'Failed to load payment verification queue.');
+      })
+      .finally(() => {
+        setLoading(false);
+      });
   };
 
   useEffect(() => {
@@ -304,16 +321,49 @@ export function AdminPaymentsPage() {
                 : 'bg-white text-[#17231C]/75 border-stone-200 hover:bg-stone-50'
             }`}
           >
-            {t.label} ({tabCounts[t.key]})
+            {t.label} ({!hasLoaded && (loading || loadError) ? '—' : tabCounts[t.key]})
           </button>
         ))}
       </div>
 
       {message && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">{message}</div>}
       {error && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm">{error}</div>}
+      {loadError && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong>{hasLoaded ? 'Showing stale payment queue' : 'Could not load payment queue'}:</strong> {loadError}
+            {hasLoaded && lastLoadedAt && (
+              <span className="ml-2 text-[#17231C]/70">(Last updated: {formatIstDateTime(lastLoadedAt)})</span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={load}
+            disabled={loading}
+            className="px-3.5 py-1.5 rounded-lg bg-[#14452B] text-white font-bold hover:bg-[#0F3822] disabled:opacity-50"
+          >
+            {loading ? 'Retrying...' : 'Retry'}
+          </button>
+        </div>
+      )}
 
       <div className="space-y-4">
-        {filteredPayments.length === 0 ? (
+        {!hasLoaded && loading ? (
+          <div className="bg-white rounded-xl border border-stone-200 p-8 text-center text-sm text-[#17231C]/65">
+            Loading payment verification queue...
+          </div>
+        ) : !hasLoaded && loadError ? (
+          <div className="bg-white rounded-xl border border-red-200 p-8 text-center space-y-3">
+            <p className="text-sm font-semibold text-red-800">Payment queue could not be loaded. Counts and items are unavailable until the request succeeds.</p>
+            <button
+              type="button"
+              onClick={load}
+              className="px-4 py-2 rounded-lg bg-[#14452B] text-white text-xs font-bold hover:bg-[#0F3822]"
+            >
+              Retry loading queue
+            </button>
+          </div>
+        ) : filteredPayments.length === 0 ? (
           <div className="bg-white rounded-xl border border-stone-200 p-8 text-center text-sm text-[#17231C]/65">
             No payments in this queue.
           </div>
