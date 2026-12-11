@@ -809,7 +809,7 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
               AND ib.quality_approved_qty IS DISTINCT FROM lt.expected_qc_qty
             RETURNING ib.id, lt.old_qc_qty, lt.expected_qc_qty
         )
-        INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, old_values, new_values, reason, created_at)
+        INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, previous_values, new_values, reason, created_at)
         SELECT gen_random_uuid(),
                'SYSTEM_RECONCILIATION',
                'SYSTEM',

@@ -3072,7 +3072,7 @@ pub async fn list_audit_logs(
 
     let rows = sqlx::query(
         r#"
-        SELECT id, actor_id, actor_role, action, entity_type, entity_id, old_values, new_values, reason, created_at
+        SELECT id, actor_id, actor_role, action, entity_type, entity_id, previous_values AS old_values, new_values, reason, created_at
         FROM audit_logs
         WHERE ($1 = '' OR actor_id ILIKE $2 OR actor_role ILIKE $2)
           AND ($3 = '' OR action ILIKE $4)
