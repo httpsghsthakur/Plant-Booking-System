@@ -29,8 +29,10 @@ interface ReadinessReport {
   pricedVarieties: number;
   activeVarieties: number;
   sellableStock: number;
+  lotBackedStock?: number;
   hasPolicy: boolean;
   hasPaymentAccount: boolean;
+  datesValid?: boolean;
 }
 
 interface FinalPaymentPreview {
@@ -121,11 +123,12 @@ export function AdminSeasonsPage() {
         if (!report.ready) {
           const target = seasons.find((s) => s.id === id)!;
           setReadinessModal({ season: target, report });
-          setErr('Launch readiness check failed: ensure prices, sellable stock, active policy, and payment account are configured before opening.');
+          setErr('Launch readiness check failed: ensure prices, lot-backed sellable stock, active policy, payment account, and dates are configured before opening.');
           return;
         }
-      } catch {
-        // Proceed to server check if readiness endpoint fails
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : 'Launch readiness check failed — cannot open season.');
+        return;
       }
     }
     const targetName = seasons.find((s) => s.id === id)?.name ?? 'this season';
@@ -434,6 +437,10 @@ export function AdminSeasonsPage() {
                 <strong>{readinessModal.report.pricedVarieties} / {readinessModal.report.activeVarieties} varieties</strong>
               </li>
               <li className="flex justify-between">
+                <span>Lot-backed QC-passed stock</span>
+                <strong>{(readinessModal.report.lotBackedStock ?? readinessModal.report.sellableStock).toLocaleString()} plants</strong>
+              </li>
+              <li className="flex justify-between">
                 <span>Sellable stock available</span>
                 <strong>{readinessModal.report.sellableStock.toLocaleString()} plants</strong>
               </li>
@@ -444,6 +451,10 @@ export function AdminSeasonsPage() {
               <li className="flex justify-between">
                 <span>Active receiving payment account</span>
                 <strong>{readinessModal.report.hasPaymentAccount ? 'Configured' : 'Missing'}</strong>
+              </li>
+              <li className="flex justify-between">
+                <span>Booking &amp; dispatch window dates</span>
+                <strong>{readinessModal.report.datesValid === false ? 'Invalid' : 'Valid'}</strong>
               </li>
             </ul>
             <div className="flex justify-end">

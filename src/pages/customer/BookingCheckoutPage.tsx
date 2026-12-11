@@ -640,15 +640,6 @@ export function BookingCheckoutPage() {
 
             {error && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs">{error}</div>}
 
-            {paymentAccount && (
-              <UpiPaymentDetailsCard
-                account={paymentAccount}
-                amountPaise={requiredAdvancePaise}
-                title="Official Advance Payment QR & Account"
-                compact
-              />
-            )}
-
             <button
               type="submit"
               disabled={submitting || Boolean(reserveBlockReason)}

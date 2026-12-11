@@ -126,6 +126,11 @@ export function BookingPaymentPage() {
   const account = company?.paymentAccounts[0];
   const needsUpdate = bookingCtx?.payments?.find((p) => p.status === 'NEEDS_CLARIFICATION' || p.status === 'REJECTED');
   const statusDisp = bookingCtx ? getBookingStatusDisplay(bookingCtx.bookingStatus, bookingCtx.operationalHoldReason) : null;
+  const isBlockedStatus = bookingCtx
+    ? ['EXPIRED', 'CANCELLED', 'COMPLETED'].includes(bookingCtx.bookingStatus)
+    : false;
+  const outstandingBig = BigInt(summary.outstandingPaise || '0');
+  const isEligibleForPayment = Boolean(bookingCtx) && !isBlockedStatus && outstandingBig > 0n;
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 space-y-6">
@@ -205,19 +210,29 @@ export function BookingPaymentPage() {
           </div>
         )}
 
-        <UpiPaymentDetailsCard
-          account={account as PaymentAccountInfo | undefined}
-          amountPaise={
-            BigInt(summary.netVerifiedPaise) < BigInt(summary.requiredAdvancePaise)
-              ? BigInt(summary.requiredAdvancePaise) - BigInt(summary.netVerifiedPaise)
-              : BigInt(summary.outstandingPaise)
-          }
-          bookingReference={summary.publicReference}
-          title={t('payment.officialDetails')}
-        />
+        {isEligibleForPayment ? (
+          <UpiPaymentDetailsCard
+            account={account as PaymentAccountInfo | undefined}
+            amountPaise={
+              BigInt(summary.netVerifiedPaise) < BigInt(summary.requiredAdvancePaise)
+                ? BigInt(summary.requiredAdvancePaise) - BigInt(summary.netVerifiedPaise)
+                : outstandingBig
+            }
+            bookingReference={summary.publicReference}
+            title={t('payment.officialDetails')}
+          />
+        ) : (
+          <div className="p-4 rounded-xl bg-stone-100 border border-stone-300 text-xs text-[#17231C]/80 font-medium">
+            {bookingCtx?.bookingStatus === 'EXPIRED'
+              ? 'This 24-hour reservation hold has expired. Payment instructions are disabled — please create a new reservation when bookings are open.'
+              : bookingCtx?.bookingStatus === 'CANCELLED'
+                ? 'This booking has been cancelled. Payment instructions are disabled.'
+                : 'This booking has ₹0 remaining balance due. No further payment is required.'}
+          </div>
+        )}
       </div>
 
-      {success ? (
+      {!isEligibleForPayment ? null : success ? (
         <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-6 space-y-3">
           <h2 className="text-lg font-bold text-emerald-900">Proof received.</h2>
           <p className="text-sm text-emerald-800">

@@ -1489,6 +1489,16 @@ pub async fn transition_season_window(
         _ => return Err(AppError::bad_request("INVALID_ACTION", "Unsupported season action.")),
     };
 
+    if next_status == "OPEN" {
+        let report = compute_season_readiness(&state.pool, season_id).await?;
+        if !report["ready"].as_bool().unwrap_or(false) {
+            return Err(AppError::conflict(
+                "SEASON_NOT_LAUNCH_READY",
+                "Launch readiness check failed: verify seasonal prices, QC-passed lot-backed stock, active policy, payment account, and season dates before opening.",
+            ));
+        }
+    }
+
     sqlx::query(r#"UPDATE seasons SET status = $1::"SeasonStatus", updated_at = NOW() WHERE id = $2"#)
         .bind(next_status)
         .bind(season_id)
@@ -3554,6 +3564,65 @@ pub async fn get_dispatch_pick_list(
     })))
 }
 
+async fn compute_season_readiness(pool: &sqlx::PgPool, season_id: Uuid) -> Result<Value, AppError> {
+    let priced_varieties: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM season_prices sp JOIN plant_varieties pv ON pv.id = sp.plant_variety_id WHERE sp.season_id = $1 AND sp.is_active = true AND sp.unit_price_paise > 0 AND pv.is_active = true",
+    )
+    .bind(season_id)
+    .fetch_one(pool)
+    .await?;
+
+    let active_varieties: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plant_varieties WHERE is_active = true")
+        .fetch_one(pool)
+        .await?;
+
+    let lot_backed_stock: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(available_qty), 0)::bigint FROM inventory_lots WHERE season_id = $1 AND qc_status = 'QC_PASSED' AND readiness_type = 'READY_NOW' AND available_qty > 0",
+    )
+    .bind(season_id)
+    .fetch_one(pool)
+    .await?;
+
+    let balance_ready_stock: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(GREATEST(0, quality_approved_qty - safety_buffer_qty - reserved_qty - allocated_qty)), 0)::bigint FROM inventory_balances WHERE season_id = $1",
+    )
+    .bind(season_id)
+    .fetch_one(pool)
+    .await?;
+
+    let sellable_stock = lot_backed_stock.min(balance_ready_stock);
+
+    let has_policy: bool = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM policy_versions WHERE is_current = true")
+        .fetch_one(pool)
+        .await?
+        > 0;
+
+    let has_payment_account: bool = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM payment_accounts WHERE is_active = true")
+        .fetch_one(pool)
+        .await?
+        > 0;
+
+    let dates_valid: bool = sqlx::query_scalar::<_, bool>(
+        "SELECT COALESCE((booking_opens_at < booking_closes_at AND expected_dispatch_start <= expected_dispatch_end), false) FROM seasons WHERE id = $1",
+    )
+    .bind(season_id)
+    .fetch_optional(pool)
+    .await?
+    .unwrap_or(false);
+
+    let ready = priced_varieties > 0 && sellable_stock > 0 && has_policy && has_payment_account && dates_valid;
+    Ok(json!({
+        "ready": ready,
+        "pricedVarieties": priced_varieties,
+        "activeVarieties": active_varieties,
+        "sellableStock": sellable_stock,
+        "lotBackedStock": lot_backed_stock,
+        "hasPolicy": has_policy,
+        "hasPaymentAccount": has_payment_account,
+        "datesValid": dates_valid
+    }))
+}
+
 pub async fn season_launch_readiness(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3562,46 +3631,8 @@ pub async fn season_launch_readiness(
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("settings:manage")?;
 
-    let priced_varieties: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM season_prices sp JOIN plant_varieties pv ON pv.id = sp.plant_variety_id WHERE sp.season_id = $1 AND sp.is_active = true AND sp.unit_price_paise > 0 AND pv.is_active = true",
-    )
-    .bind(season_id)
-    .fetch_one(&state.pool)
-    .await?;
-
-    let active_varieties: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plant_varieties WHERE is_active = true")
-        .fetch_one(&state.pool)
-        .await?;
-
-    let sellable_stock: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(GREATEST(0, quality_approved_qty + bookable_future_qty - safety_buffer_qty - reserved_qty - allocated_qty)), 0)::bigint FROM inventory_balances WHERE season_id = $1",
-    )
-    .bind(season_id)
-    .fetch_one(&state.pool)
-    .await?;
-
-    let has_policy: bool = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM policy_versions WHERE is_active = true")
-        .fetch_one(&state.pool)
-        .await?
-        > 0;
-
-    let has_payment_account: bool = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM payment_accounts WHERE is_active = true")
-        .fetch_one(&state.pool)
-        .await?
-        > 0;
-
-    let ready = priced_varieties > 0 && sellable_stock > 0 && has_policy && has_payment_account;
-    Ok(Json(json!({
-        "ok": true,
-        "data": {
-            "ready": ready,
-            "pricedVarieties": priced_varieties,
-            "activeVarieties": active_varieties,
-            "sellableStock": sellable_stock,
-            "hasPolicy": has_policy,
-            "hasPaymentAccount": has_payment_account
-        }
-    })))
+    let report = compute_season_readiness(&state.pool, season_id).await?;
+    Ok(Json(json!({ "ok": true, "data": report })))
 }
 
 pub async fn request_final_payment_preview(

@@ -651,6 +651,71 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     "#;
     sqlx::query(reconcile_slug_sql).execute(pool).await?;
 
+    // Reconcile unverified legacy aggregate inventory balances (with 0 lots) into PENDING_QC lots
+    // and clear unverified quality_approved_qty until staff physically inspects and passes QC.
+    let reconcile_legacy_stock_sql = r#"
+        WITH legacy_balances AS (
+            SELECT ib.id AS balance_id,
+                   ib.season_id,
+                   ib.plant_variety_id,
+                   ib.nursery_location_id,
+                   GREATEST(ib.physical_qty, ib.quality_approved_qty) AS total_legacy_qty,
+                   GREATEST(0, GREATEST(ib.physical_qty, ib.quality_approved_qty) - ib.reserved_qty - ib.allocated_qty) AS avail_qty
+            FROM inventory_balances ib
+            WHERE (ib.physical_qty > 0 OR ib.quality_approved_qty > 0)
+              AND NOT EXISTS (
+                  SELECT 1 FROM inventory_lots il
+                  WHERE il.season_id = ib.season_id
+                    AND il.plant_variety_id = ib.plant_variety_id
+                    AND il.nursery_location_id = ib.nursery_location_id
+              )
+        ),
+        inserted_lots AS (
+            INSERT INTO inventory_lots (
+                id, lot_code, season_id, plant_variety_id, nursery_location_id,
+                initial_qty, available_qty, qc_status, readiness_type,
+                notes, received_by, created_at, updated_at
+            )
+            SELECT md5(lb.balance_id::text || 'legacy-lot')::uuid,
+                   'LEGACY-QC-' || UPPER(SUBSTRING(lb.balance_id::text, 1, 6)),
+                   lb.season_id,
+                   lb.plant_variety_id,
+                   lb.nursery_location_id,
+                   lb.total_legacy_qty,
+                   lb.avail_qty,
+                   'PENDING_QC',
+                   'READY_NOW',
+                   'Reconciled from unverified legacy aggregate balance — requires physical count & QC inspection before sale/dispatch.',
+                   'SYSTEM_RECONCILIATION',
+                   NOW(),
+                   NOW()
+            FROM legacy_balances lb
+            ON CONFLICT (lot_code) DO NOTHING
+            RETURNING id, available_qty, nursery_location_id
+        ),
+        cleared_unverified AS (
+            UPDATE inventory_balances ib
+            SET quality_approved_qty = 0,
+                version = ib.version + 1,
+                updated_at = NOW()
+            FROM legacy_balances lb
+            WHERE ib.id = lb.balance_id AND ib.quality_approved_qty > 0
+        )
+        INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, to_location_id, reason, actor_id, created_at)
+        SELECT md5(il.id::text || 'legacy-mv')::uuid,
+               il.id,
+               'LEGACY_RECONCILIATION',
+               il.available_qty,
+               0,
+               il.available_qty,
+               il.nursery_location_id,
+               'Converted unverified legacy aggregate stock to PENDING_QC lot (must pass QC before sale)',
+               'SYSTEM_RECONCILIATION',
+               NOW()
+        FROM inserted_lots il;
+    "#;
+    sqlx::query(reconcile_legacy_stock_sql).execute(pool).await?;
+
     // Lock down Supabase PostgREST Data API: enable RLS on all public tables with no anon policies.
     // The Rust backend connects as postgres/service role and enforces RBAC & ownership server-side.
     let rls_tables = [
