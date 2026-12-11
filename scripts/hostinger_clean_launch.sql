@@ -2,9 +2,10 @@
 -- Kishtwar Gold Nuts LLP — Clean Commercial Launch Reset Script (Dry-Run First)
 -- ============================================================================
 -- PURPOSE:
---   Prepare a fresh/clean Hostinger launch database with ZERO dummy orders,
---   bookings, test payments, proofs, invoices, or dispatches while preserving:
---     1) Existing Admin & Staff accounts (login email, password_hash, roles, MFA)
+--   Prepare a clean database with ZERO dummy orders, bookings, test payments,
+--   proofs, invoices, delivery quotes, refunds, or dispatches while preserving:
+--     1) ALL existing accounts: admin, staff, AND customer users/profiles
+--        (login email, password_hash, roles, permissions, and MFA unchanged)
 --     2) Approved plant varieties, seasonal prices, nursery locations, policies,
 --        company settings, and receiving payment accounts
 --     3) Approved physical inventory & verified QC_PASSED lots
@@ -31,8 +32,7 @@ SELECT 'BEFORE' AS phase,
        (SELECT COUNT(*) FROM dispatches) AS dispatches,
        (SELECT COUNT(*) FROM booking_lot_allocations) AS lot_allocations,
        (SELECT COUNT(*) FROM customers) AS customers,
-       (SELECT COUNT(*) FROM users u WHERE EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.name <> 'CUSTOMER')) AS preserved_staff_admins,
-       (SELECT COUNT(*) FROM users u WHERE NOT EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.name <> 'CUSTOMER')) AS dummy_customer_users,
+       (SELECT COUNT(*) FROM users) AS total_users,
        (SELECT COUNT(*) FROM plant_varieties WHERE is_active = true) AS active_varieties;
 
 -- 2. REMOVE ALL TRANSACTIONAL / DUMMY ORDER RECORDS (FK-safe order)
@@ -53,15 +53,9 @@ DELETE FROM contact_inquiries;
 DELETE FROM notifications;
 DELETE FROM audit_logs;
 
--- 3. REMOVE DUMMY CUSTOMER PROFILES & CUSTOMER-ONLY LOGIN ACCOUNTS
---    PRESERVES all admin/staff accounts in `users` (even if used for test orders!)
-DELETE FROM customers;
-DELETE FROM users u
-WHERE NOT EXISTS (
-    SELECT 1 FROM user_roles ur
-    JOIN roles r ON r.id = ur.role_id
-    WHERE ur.user_id = u.id AND r.name <> 'CUSTOMER'
-);
+-- 3. KEEP ALL ACCOUNTS INTACT
+--    Do NOT delete, reset, or recreate any admin, staff, or customer account
+--    in `users` or `customers` (login credentials, roles, permissions, and MFA remain untouched).
 
 -- 4. RESET DUMMY HOLD/ALLOCATION/DISPATCH COUNTERS ON INVENTORY BALANCES
 --    (Preserves physical_qty, safety_buffer_qty, bookable_future_qty, and verified QC_PASSED lots)
@@ -105,8 +99,7 @@ SELECT 'AFTER' AS phase,
        (SELECT COUNT(*) FROM dispatches) AS dispatches,
        (SELECT COUNT(*) FROM booking_lot_allocations) AS lot_allocations,
        (SELECT COUNT(*) FROM customers) AS customers,
-       (SELECT COUNT(*) FROM users u WHERE EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.name <> 'CUSTOMER')) AS preserved_staff_admins,
-       (SELECT COUNT(*) FROM users u WHERE NOT EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.name <> 'CUSTOMER')) AS dummy_customer_users,
+       (SELECT COUNT(*) FROM users) AS total_users,
        (SELECT COUNT(*) FROM plant_varieties WHERE is_active = true) AS active_varieties;
 
 -- DRY-RUN DEFAULT: rolls back all changes.
