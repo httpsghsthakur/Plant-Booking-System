@@ -34,7 +34,16 @@ interface AdminBookingRow {
   items: Array<{ quantity: number }>;
 }
 
-interface AdminBookingDetail extends AdminBookingRow {
+interface AdminBookingDetail extends Omit<AdminBookingRow, 'customer' | 'items' | 'netVerifiedPaise' | 'outstandingPaise'> {
+  customer: AdminBookingRow['customer'] & { email: string | null };
+  items: Array<{
+    varietyNameSnapshot: string;
+    quantity: number;
+    unitPricePaise: string;
+    lineTotalPaise: string;
+  }>;
+  netVerifiedPaise: string;
+  outstandingPaise: string;
   remarks?: string | null;
   confirmedAt?: string | null;
   payments: Array<{
@@ -866,7 +875,7 @@ export function AdminBookingsPage() {
           deliveryPreference={detail.deliveryPreference}
           requiredAdvancePaise={detail.requiredAdvancePaise}
           items={detail.items.map((it) => ({
-            varietyName: it.varietyName,
+            varietyName: it.varietyNameSnapshot,
             quantity: it.quantity,
             unitPricePaise: it.unitPricePaise,
             lineTotalPaise: it.lineTotalPaise,
