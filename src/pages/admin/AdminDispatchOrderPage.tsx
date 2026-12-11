@@ -128,6 +128,8 @@ export function AdminDispatchOrderPage() {
   const [selectedLotId, setSelectedLotId] = useState('');
   const [lotQty, setLotQty] = useState('');
   const [busyAction, setBusyAction] = useState(false);
+  const [assignIdemKey, setAssignIdemKey] = useState(() => `lot-${Date.now()}`);
+  const [assignOutcomeUnknown, setAssignOutcomeUnknown] = useState(false);
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [verifiedQty, setVerifiedQty] = useState('');
@@ -142,13 +144,14 @@ export function AdminDispatchOrderPage() {
     trackingReference?: string | null;
   } | null>(null);
 
-  const load = useCallback(async (): Promise<boolean> => {
-    if (!bookingId) return false;
+  const load = useCallback(async (): Promise<DispatchOrderResponse | null> => {
+    if (!bookingId) return null;
     setLoading(true);
     setRefreshErr('');
     try {
       const res = await apiFetch<DispatchOrderResponse>(`/admin/dispatch/${bookingId}/order`);
       setData(res);
+      setAssignOutcomeUnknown(false);
       setVerifiedQty(String(res.order.totalQuantity));
       if (res.suggestedLots.length > 0) {
         const remainingToAssign = Math.max(
@@ -158,12 +161,12 @@ export function AdminDispatchOrderPage() {
         setSelectedLotId((prev) => prev || res.suggestedLots[0].id);
         setLotQty((prev) => prev || String(Math.min(remainingToAssign, res.suggestedLots[0].availableQty)));
       }
-      return true;
+      return res;
     } catch (e) {
       const msgText = e instanceof Error ? e.message : 'Could not load order';
       setRefreshErr(msgText);
       setErr((prev) => prev || msgText);
-      return false;
+      return null;
     } finally {
       setLoading(false);
     }
@@ -175,25 +178,57 @@ export function AdminDispatchOrderPage() {
 
   const handleAssignLot = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bookingId || !selectedLotId || busyAction) return;
+    if (!bookingId || !selectedLotId || busyAction || assignOutcomeUnknown) return;
     setErr('');
     setRefreshErr('');
     setMsg('');
     setBusyAction(true);
+    const keyToUse = assignIdemKey;
     try {
       await apiFetch(`/admin/dispatch/${bookingId}/assign-lot`, {
         method: 'POST',
-        body: JSON.stringify({ lotId: selectedLotId, quantity: Number(lotQty) }),
+        body: JSON.stringify({
+          lotId: selectedLotId,
+          quantity: Number(lotQty),
+          idempotencyKey: keyToUse,
+        }),
       });
-      const ok = await load();
-      if (ok) {
+      setAssignIdemKey(`lot-${bookingId}-${Date.now()}`);
+      const fresh = await load();
+      if (fresh) {
         setMsg(isHi ? 'पौधों का बैच चुन लिया गया।' : 'Plant batch assigned.');
       } else {
-        setMsg(isHi ? 'बैच सहेजा गया, पर स्क्रीन रीफ़्रेश नहीं हो सकी। Retry दबाएं।' : 'Plant batch assigned, but refreshing order details failed. Click Retry to sync.');
+        setMsg(isHi ? 'बैच सहेजा गया, पर स्क्रीन रीफ़्रेश नहीं हो सकी। Retry दबाएं।' : 'Plant batch assigned, but refreshing order details failed. Click Check status to sync.');
       }
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed to assign batch');
-      await load();
+      const errMsg = e instanceof Error ? e.message : 'Failed to assign batch';
+      const isTimeoutOrNetwork =
+        errMsg.toLowerCase().includes('timed out') ||
+        errMsg.toLowerCase().includes('network') ||
+        errMsg.toLowerCase().includes('fetch');
+      const fresh = await load();
+      if (fresh) {
+        const alreadySaved = fresh.assignedLots.some((al) => al.lotId === selectedLotId);
+        if (alreadySaved) {
+          setAssignIdemKey(`lot-${bookingId}-${Date.now()}`);
+          setMsg(
+            isHi
+              ? 'सर्वर पर बैच सहेजा जा चुका है और विवरण अपडेट हो गए हैं।'
+              : 'Save succeeded on the server after a slow response — the assigned batch is now shown below.',
+          );
+        } else {
+          setErr(errMsg);
+        }
+      } else if (isTimeoutOrNetwork) {
+        setAssignOutcomeUnknown(true);
+        setErr(
+          isHi
+            ? 'समय समाप्त होने के बाद परिणाम अज्ञात है। दोबारा प्रयास करने से पहले "स्थिति जांचें" दबाएं।'
+            : 'Request timed out and the save outcome is still unknown. Click "Check status" before retrying so plants are not allocated twice.',
+        );
+      } else {
+        setErr(errMsg);
+      }
     } finally {
       setBusyAction(false);
     }
@@ -207,11 +242,11 @@ export function AdminDispatchOrderPage() {
     setBusyAction(true);
     try {
       await apiFetch(`/admin/dispatch/${bookingId}/ready`, { method: 'POST' });
-      const ok = await load();
-      if (ok) {
+      const fresh = await load();
+      if (fresh) {
         setMsg(isHi ? 'पौधे हैंडओवर के लिए तैयार चिह्नित किए गए।' : 'Plants marked prepared and ready.');
       } else {
-        setMsg(isHi ? 'स्थिति सहेजी गई, पर स्क्रीन रीफ़्रेश नहीं हो सकी। Retry दबाएं।' : 'Plants marked prepared, but refreshing order details failed. Click Retry to sync.');
+        setMsg(isHi ? 'स्थिति सहेजी गई, पर स्क्रीन रीफ़्रेश नहीं हो सकी। Check status दबाएं।' : 'Plants marked prepared, but refreshing order details failed. Click Check status to sync.');
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not mark plants prepared');
@@ -596,13 +631,25 @@ export function AdminDispatchOrderPage() {
                   </div>
                 )}
                 {suggestedLots.length > 0 && (
-                  <button
-                    type="submit"
-                    disabled={busyAction}
-                    className="px-4 py-2 rounded-lg bg-[#14452B] text-white font-bold disabled:opacity-50"
-                  >
-                    {isHi ? 'बैच चुनें' : 'Confirm batch'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={busyAction || assignOutcomeUnknown}
+                      className="px-4 py-2 rounded-lg bg-[#14452B] text-white font-bold disabled:opacity-50"
+                    >
+                      {busyAction ? (isHi ? 'सहेजा जा रहा है...' : 'Assigning...') : (isHi ? 'बैच चुनें' : 'Confirm batch')}
+                    </button>
+                    {assignOutcomeUnknown && (
+                      <button
+                        type="button"
+                        onClick={() => void load()}
+                        disabled={loading}
+                        className="px-4 py-2 rounded-lg border border-amber-500 bg-amber-50 text-amber-950 font-bold hover:bg-amber-100 disabled:opacity-50"
+                      >
+                        {loading ? (isHi ? 'जांच हो रही है...' : 'Checking...') : (isHi ? 'स्थिति जांचें' : 'Check status')}
+                      </button>
+                    )}
+                  </div>
                 )}
               </form>
             )}

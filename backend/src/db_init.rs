@@ -596,8 +596,12 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             quantity INT NOT NULL,
             assigned_by TEXT NOT NULL,
             assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            idempotency_key TEXT,
             UNIQUE (booking_id, lot_id)
         );"#,
+        r#"ALTER TABLE booking_lot_allocations ADD COLUMN IF NOT EXISTS idempotency_key TEXT;"#,
+        r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_bla_booking_idem_key ON booking_lot_allocations (booking_id, idempotency_key) WHERE idempotency_key IS NOT NULL;"#,
+        r#"ALTER TABLE bookings ADD COLUMN IF NOT EXISTS scheduled_handover_date TIMESTAMPTZ;"#,
     ];
 
     for sql in statements {

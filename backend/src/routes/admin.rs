@@ -805,6 +805,7 @@ pub async fn create_dispatch(
         r#"
         SELECT b.season_id, b.booking_status::text, b.fulfilment_status::text, b.total_paise, b.is_historical,
                b.operational_hold_reason, b.delivery_preference::text, b.delivery_charge_paise, b.delivery_charge_status,
+               b.scheduled_handover_date,
                s.dispatch_status::text AS season_dispatch_status,
                s.expected_dispatch_start, s.expected_dispatch_end
         FROM bookings b
@@ -830,6 +831,7 @@ pub async fn create_dispatch(
     let season_disp: String = b.try_get("season_dispatch_status")?;
     let disp_start: chrono::DateTime<Utc> = b.try_get("expected_dispatch_start")?;
     let disp_end: chrono::DateTime<Utc> = b.try_get("expected_dispatch_end")?;
+    let order_scheduled: Option<chrono::DateTime<Utc>> = b.try_get("scheduled_handover_date").ok().flatten();
 
     if is_hist {
         return Err(AppError::conflict("HISTORICAL_BOOKING_DISPATCH_FORBIDDEN", "Historical records cannot trigger operational dispatch."));
@@ -837,7 +839,7 @@ pub async fn create_dispatch(
     if season_disp != "OPEN" {
         return Err(AppError::conflict("SEASON_DISPATCH_DISABLED", "Seasonal dispatch operations are not open."));
     }
-    if let Some((sched_msg, _)) = crate::dispatch_eligibility::check_dispatch_schedule_ist(disp_start, disp_end, None) {
+    if let Some((sched_msg, _)) = crate::dispatch_eligibility::check_dispatch_schedule_ist(disp_start, disp_end, order_scheduled) {
         return Err(AppError::conflict("DISPATCH_OUTSIDE_SCHEDULE_WINDOW", sched_msg));
     }
     if b_status != "CONFIRMED" {
@@ -4107,6 +4109,7 @@ pub async fn list_lot_movements(
 pub struct AssignBookingLotReq {
     pub lot_id: Uuid,
     pub quantity: i32,
+    pub idempotency_key: Option<String>,
 }
 
 pub async fn assign_booking_lot(
@@ -4121,8 +4124,39 @@ pub async fn assign_booking_lot(
     if req.quantity <= 0 {
         return Err(AppError::bad_request("INVALID_QUANTITY", "Quantity must be positive."));
     }
+    let idem_key = req.idempotency_key.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     let mut tx = state.pool.begin().await?;
+
+    // Serialize concurrent batch assignments for the same booking
+    sqlx::query("SELECT id FROM bookings WHERE id = $1 FOR UPDATE")
+        .bind(booking_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
+
+    if let Some(ik) = idem_key {
+        let existing: Option<(Uuid, i32)> = sqlx::query_as(
+            "SELECT lot_id, quantity FROM booking_lot_allocations WHERE booking_id = $1 AND idempotency_key = $2 LIMIT 1",
+        )
+        .bind(booking_id)
+        .bind(ik)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((ex_lot_id, ex_qty)) = existing {
+            let ex_code: String = sqlx::query_scalar("SELECT lot_code FROM inventory_lots WHERE id = $1")
+                .bind(ex_lot_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .unwrap_or_default();
+            tx.commit().await?;
+            return Ok(Json(json!({
+                "ok": true,
+                "data": { "lotCode": ex_code, "assignedQty": ex_qty, "idempotentReplay": true }
+            })));
+        }
+    }
+
     let lot = sqlx::query(
         "SELECT lot_code, available_qty, qc_status, plant_variety_id FROM inventory_lots WHERE id = $1 FOR UPDATE",
     )
@@ -4134,11 +4168,51 @@ pub async fn assign_booking_lot(
     let avail: i32 = lot.try_get("available_qty")?;
     let lot_code: String = lot.try_get("lot_code")?;
     let qc_status: String = lot.try_get("qc_status")?;
+    let lot_variety_id: Uuid = lot.try_get("plant_variety_id")?;
     if qc_status == "REJECTED" {
         return Err(AppError::conflict("LOT_REJECTED", "Cannot assign a rejected lot."));
     }
+    if qc_status != "QC_PASSED" {
+        return Err(AppError::conflict("LOT_NOT_QC_PASSED", "Only QC_PASSED lots can be assigned to an order."));
+    }
     if req.quantity > avail {
         return Err(AppError::conflict("INSUFFICIENT_LOT_QTY", format!("Lot {lot_code} only has {avail} plants available.")));
+    }
+
+    // Prevent retry / double-assignment from allocating more plants than the order requires
+    let ordered_variety_qty: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(quantity), 0)::bigint FROM booking_items WHERE booking_id = $1 AND plant_variety_id = $2",
+    )
+    .bind(booking_id)
+    .bind(lot_variety_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if ordered_variety_qty <= 0 {
+        return Err(AppError::bad_request(
+            "VARIETY_NOT_IN_ORDER",
+            "Selected lot variety is not part of this booking.",
+        ));
+    }
+    let already_assigned_variety_qty: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(SUM(bla.quantity), 0)::bigint
+        FROM booking_lot_allocations bla
+        JOIN inventory_lots il ON il.id = bla.lot_id
+        WHERE bla.booking_id = $1 AND il.plant_variety_id = $2
+        "#,
+    )
+    .bind(booking_id)
+    .bind(lot_variety_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if already_assigned_variety_qty + i64::from(req.quantity) > ordered_variety_qty {
+        return Err(AppError::conflict(
+            "ALLOCATION_EXCEEDS_ORDER_QTY",
+            format!(
+                "Cannot assign {} plants: {} of {} ordered plants are already assigned to this booking.",
+                req.quantity, already_assigned_variety_qty, ordered_variety_qty
+            ),
+        ));
     }
 
     let new_avail = avail - req.quantity;
@@ -4150,9 +4224,11 @@ pub async fn assign_booking_lot(
 
     sqlx::query(
         r#"
-        INSERT INTO booking_lot_allocations (id, booking_id, lot_id, quantity, assigned_by, assigned_at)
-        VALUES ($1, $2, $3, $4, $5, NOW())
-        ON CONFLICT (booking_id, lot_id) DO UPDATE SET quantity = booking_lot_allocations.quantity + EXCLUDED.quantity
+        INSERT INTO booking_lot_allocations (id, booking_id, lot_id, quantity, assigned_by, assigned_at, idempotency_key)
+        VALUES ($1, $2, $3, $4, $5, NOW(), $6)
+        ON CONFLICT (booking_id, lot_id) DO UPDATE
+        SET quantity = booking_lot_allocations.quantity + EXCLUDED.quantity,
+            idempotency_key = COALESCE(EXCLUDED.idempotency_key, booking_lot_allocations.idempotency_key)
         "#,
     )
     .bind(Uuid::new_v4())
@@ -4160,6 +4236,7 @@ pub async fn assign_booking_lot(
     .bind(req.lot_id)
     .bind(req.quantity)
     .bind(auth.user_id.to_string())
+    .bind(idem_key)
     .execute(&mut *tx)
     .await?;
 
@@ -4177,7 +4254,7 @@ pub async fn assign_booking_lot(
     .await?;
 
     tx.commit().await?;
-    Ok(Json(json!({ "ok": true, "data": { "lotCode": lot_code, "assignedQty": req.quantity } })))
+    Ok(Json(json!({ "ok": true, "data": { "lotCode": lot_code, "assignedQty": req.quantity, "idempotentReplay": false } })))
 }
 
 pub async fn get_dispatch_pick_list(
@@ -5460,7 +5537,7 @@ pub async fn list_dispatch_orders(
         SELECT b.id, b.public_reference, b.booking_status::text, b.fulfilment_status::text,
                b.is_historical, b.operational_hold_reason, b.delivery_preference::text,
                b.delivery_charge_paise, b.delivery_charge_status,
-               b.total_paise, b.required_advance_paise, b.created_at,
+               b.total_paise, b.required_advance_paise, b.scheduled_handover_date, b.created_at,
                c.full_name, c.mobile,
                s.name AS season_name, s.dispatch_status::text AS season_dispatch_status,
                s.expected_dispatch_start, s.expected_dispatch_end,
@@ -5552,7 +5629,8 @@ pub async fn list_dispatch_orders(
         season_dispatch_status = season_disp.clone();
         let disp_start: chrono::DateTime<Utc> = r.try_get("expected_dispatch_start")?;
         let disp_end: chrono::DateTime<Utc> = r.try_get("expected_dispatch_end")?;
-        let sched_blocker = crate::dispatch_eligibility::check_dispatch_schedule_ist(disp_start, disp_end, None);
+        let order_scheduled: Option<chrono::DateTime<Utc>> = r.try_get("scheduled_handover_date").ok().flatten();
+        let sched_blocker = crate::dispatch_eligibility::check_dispatch_schedule_ist(disp_start, disp_end, order_scheduled);
 
         let bid_str = bid.to_string();
         let elig = crate::dispatch_eligibility::evaluate_dispatch_eligibility(
@@ -5604,7 +5682,7 @@ pub async fn list_dispatch_orders(
             "itemsSummary": r.try_get::<Option<String>, _>("items_summary")?.unwrap_or_else(|| format!("{total_qty} plants")),
             "totalQuantity": total_qty,
             "deliveryPreference": deliv_pref,
-            "scheduledDate": r.try_get::<chrono::DateTime<Utc>, _>("expected_dispatch_start").ok(),
+            "scheduledDate": order_scheduled.unwrap_or(disp_start),
             "seasonName": r.try_get::<String, _>("season_name")?,
             "eligibility": elig,
             "lastHandover": {
@@ -5658,7 +5736,7 @@ pub async fn get_dispatch_order_detail(
         SELECT b.id, b.public_reference, b.season_id, b.booking_status::text, b.fulfilment_status::text,
                b.is_historical, b.operational_hold_reason, b.delivery_preference::text,
                b.delivery_charge_paise, b.delivery_charge_status, b.delivery_address_snapshot,
-               b.subtotal_paise, b.total_paise, b.required_advance_paise,
+               b.subtotal_paise, b.total_paise, b.required_advance_paise, b.scheduled_handover_date,
                c.full_name, c.mobile,
                s.name AS season_name, s.dispatch_status::text AS season_dispatch_status,
                s.expected_dispatch_start, s.expected_dispatch_end,
@@ -5878,7 +5956,8 @@ pub async fn get_dispatch_order_detail(
 
     let disp_start: chrono::DateTime<Utc> = b.try_get("expected_dispatch_start")?;
     let disp_end: chrono::DateTime<Utc> = b.try_get("expected_dispatch_end")?;
-    let sched_blocker = crate::dispatch_eligibility::check_dispatch_schedule_ist(disp_start, disp_end, None);
+    let order_scheduled: Option<chrono::DateTime<Utc>> = b.try_get("scheduled_handover_date").ok().flatten();
+    let sched_blocker = crate::dispatch_eligibility::check_dispatch_schedule_ist(disp_start, disp_end, order_scheduled);
 
     let bid_str = booking_id.to_string();
     let elig = crate::dispatch_eligibility::evaluate_dispatch_eligibility(
@@ -5930,7 +6009,7 @@ pub async fn get_dispatch_order_detail(
                 "deliveryChargeStatus": deliv_status,
                 "totalPaise": total_paise.to_string(),
                 "netVerifiedPaise": net_verified.to_string(),
-                "scheduledDate": b.try_get::<chrono::DateTime<Utc>, _>("expected_dispatch_start").ok(),
+                "scheduledDate": order_scheduled.unwrap_or(disp_start),
                 "seasonName": b.try_get::<String, _>("season_name")?,
                 "seasonDispatchStatus": season_disp,
                 "nurseryLocationId": primary_location_id,
