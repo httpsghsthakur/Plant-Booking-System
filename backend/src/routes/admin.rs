@@ -2685,13 +2685,16 @@ pub async fn update_inventory_balance(
 
     let mut tx = state.pool.begin().await?;
     let row = sqlx::query(
-        "SELECT reserved_qty, allocated_qty FROM inventory_balances WHERE id = $1 FOR UPDATE",
+        "SELECT season_id, plant_variety_id, nursery_location_id, reserved_qty, allocated_qty FROM inventory_balances WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::not_found("INVENTORY_NOT_FOUND", "Inventory balance not found."))?;
 
+    let season_id: Uuid = row.try_get("season_id")?;
+    let plant_variety_id: Uuid = row.try_get("plant_variety_id")?;
+    let nursery_location_id: Uuid = row.try_get("nursery_location_id")?;
     let reserved: i32 = row.try_get("reserved_qty")?;
     let allocated: i32 = row.try_get("allocated_qty")?;
     let committed = reserved + allocated;
@@ -2731,6 +2734,54 @@ pub async fn update_inventory_balance(
     .bind(id)
     .execute(&mut *tx)
     .await?;
+
+    let target_avail = (req.quality_approved_qty - committed).max(0);
+    let existing_qc_avail: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(available_qty), 0)::bigint FROM inventory_lots WHERE season_id = $1 AND plant_variety_id = $2 AND nursery_location_id = $3 AND qc_status = 'QC_PASSED' AND readiness_type = 'READY_NOW'",
+    )
+    .bind(season_id)
+    .bind(plant_variety_id)
+    .bind(nursery_location_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let delta = target_avail - (existing_qc_avail as i32);
+    if delta > 0 {
+        let lot_id = Uuid::new_v4();
+        let lot_code = generate_public_ref("LOT");
+        let lot_note = req.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Synced from Variety Balance edit");
+        sqlx::query(
+            r#"
+            INSERT INTO inventory_lots (
+                id, lot_code, season_id, plant_variety_id, nursery_location_id,
+                initial_qty, available_qty, qc_status, readiness_type,
+                notes, received_by, inspected_by, inspected_at, created_at, updated_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $6, 'QC_PASSED', 'READY_NOW', $7, $8, $8, NOW(), NOW(), NOW())
+            "#,
+        )
+        .bind(lot_id)
+        .bind(&lot_code)
+        .bind(season_id)
+        .bind(plant_variety_id)
+        .bind(nursery_location_id)
+        .bind(delta)
+        .bind(lot_note)
+        .bind(auth.user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, to_location_id, reason, actor_id, created_at) VALUES ($1, $2, 'RECEIVE', $3, 0, $3, $4, $5, $6, NOW())",
+        )
+        .bind(Uuid::new_v4())
+        .bind(lot_id)
+        .bind(delta)
+        .bind(nursery_location_id)
+        .bind(lot_note)
+        .bind(auth.user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    }
 
     let reason_str = req.reason.unwrap_or_else(|| "Direct inventory balance edit".to_string());
     sqlx::query(
