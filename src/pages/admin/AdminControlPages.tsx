@@ -513,6 +513,7 @@ interface AnalyticsSummaryData {
       slug: string;
       name: string;
       varietyCode: string;
+      isActive?: boolean;
       labelHistory: string[];
       requestedUnits: number;
       confirmedUnits: number;
@@ -780,7 +781,14 @@ export function AdminAnalyticsPage() {
                     <p className="font-semibold text-[#17231C]/75">Confirmed vs Ready Stock by Variety</p>
                     {data.demand.varieties.map((v) => (
                       <div key={v.varietyId} className="flex justify-between py-1 border-b border-stone-100 last:border-0">
-                        <span className="font-medium">{v.name}</span>
+                        <span className="font-medium">
+                          {v.name}
+                          {v.isActive === false && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[10px] font-semibold">
+                              Archived
+                            </span>
+                          )}
+                        </span>
                         <span className="tabular-nums">
                           {safeCount(v.confirmedUnits)} confirmed · <strong>{safeCount(v.readyStock)}</strong> ready
                         </span>
@@ -937,7 +945,14 @@ export function AdminAnalyticsPage() {
                     {data.demand.varieties.map((v) => (
                       <tr key={v.varietyId}>
                         <td className="p-3">
-                          <p className="font-bold text-[#14452B]">{v.name}</p>
+                          <p className="font-bold text-[#14452B]">
+                            {v.name}
+                            {v.isActive === false && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-stone-200 text-stone-700 text-[10px] font-semibold">
+                                Archived
+                              </span>
+                            )}
+                          </p>
                           <p className="text-[10px] text-[#17231C]/60">
                             {v.varietyCode} · /{v.slug}
                             {v.labelHistory.length > 0 ? ` (prev: ${v.labelHistory.join(', ')})` : ''}
