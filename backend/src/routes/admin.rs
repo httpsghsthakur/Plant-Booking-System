@@ -4431,7 +4431,7 @@ pub async fn analytics_summary(
     // 2. Variety Demand & Stock by stable plant_variety_id
     let variety_rows = sqlx::query(
         r#"
-        SELECT pv.id, pv.slug, pv.name, pv.variety_code,
+        SELECT pv.id, pv.slug, pv.name, pv.variety_code, pv.is_active,
                COALESCE((
                    SELECT array_agg(DISTINCT r.old_slug) FROM plant_variety_slug_redirects r WHERE r.plant_variety_id = pv.id
                ), ARRAY[]::text[]) AS label_history,
@@ -4496,9 +4496,16 @@ pub async fn analytics_summary(
                    WHERE bi.plant_variety_id = pv.id AND b.is_archived = false AND b.booking_status != 'CANCELLED'
                ), 0)::bigint AS avg_agreed_price_paise
         FROM plant_varieties pv
-        WHERE pv.is_active = true
+        WHERE (
+            pv.is_active = true
+            OR EXISTS (
+                SELECT 1 FROM booking_items bi
+                JOIN bookings b ON b.id = bi.booking_id
+                WHERE bi.plant_variety_id = pv.id AND b.is_archived = false
+            )
+        )
           AND ($2::uuid IS NULL OR pv.id = $2)
-        ORDER BY pv.name ASC
+        ORDER BY pv.is_active DESC, pv.name ASC
         "#,
     )
     .bind(params.season_id)
@@ -4523,6 +4530,7 @@ pub async fn analytics_summary(
             "slug": vr.try_get::<String, _>("slug").ok(),
             "name": vr.try_get::<String, _>("name").ok(),
             "varietyCode": vr.try_get::<String, _>("variety_code").ok(),
+            "isActive": vr.try_get::<bool, _>("is_active").unwrap_or(true),
             "labelHistory": vr.try_get::<Vec<String>, _>("label_history").unwrap_or_default(),
             "requestedUnits": vr.try_get::<i64, _>("requested_units").unwrap_or(0),
             "confirmedUnits": vr.try_get::<i64, _>("confirmed_units").unwrap_or(0),

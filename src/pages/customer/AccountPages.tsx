@@ -686,17 +686,28 @@ export function AccountBookingDetailPage() {
                 <UploadCloud className="w-4 h-4" /> Payment Proof
               </h2>
               <p className="text-[#17231C]/70">
-                Upload payment screenshot for advance or remaining instalment.
+                {BigInt(paymentSummary.outstandingPaise) <= 0n
+                  ? '100% of your booking total is verified. No further payment proof is needed.'
+                  : ['EXPIRED', 'CANCELLED', 'COMPLETED'].includes(booking.bookingStatus)
+                    ? 'Payment proof uploads are closed for this booking.'
+                    : 'Upload payment screenshot for advance or remaining instalment.'}
               </p>
             </div>
-            <Link
-              to={`/booking/payment/${booking.id}`}
-              className="border-2 border-dashed border-[#214B35]/25 rounded-xl p-5 text-center hover:bg-white transition-colors space-y-1"
-            >
-              <UploadCloud className="w-6 h-6 mx-auto text-[#14452B]" />
-              <p className="font-semibold text-[#14452B]">Click to upload payment screenshot</p>
-              <p className="text-[11px] text-[#17231C]/60">JPG, PNG, WEBP, PDF (Max 10 MB)</p>
-            </Link>
+            {BigInt(paymentSummary.outstandingPaise) > 0n &&
+            !['EXPIRED', 'CANCELLED', 'COMPLETED'].includes(booking.bookingStatus) ? (
+              <Link
+                to={`/booking/payment/${booking.id}`}
+                className="border-2 border-dashed border-[#214B35]/25 rounded-xl p-5 text-center hover:bg-white transition-colors space-y-1"
+              >
+                <UploadCloud className="w-6 h-6 mx-auto text-[#14452B]" />
+                <p className="font-semibold text-[#14452B]">Click to upload payment screenshot</p>
+                <p className="text-[11px] text-[#17231C]/60">JPG, PNG, WEBP, PDF (Max 10 MB)</p>
+              </Link>
+            ) : (
+              <div className="rounded-xl bg-white border border-[#214B35]/15 p-4 text-center text-[#14452B] font-semibold">
+                {BigInt(paymentSummary.outstandingPaise) <= 0n ? 'Paid in full (₹0 due)' : 'Uploads closed'}
+              </div>
+            )}
           </div>
 
           <div className="rounded-xl bg-[#F5F7F5] border border-[#214B35]/10 p-4 space-y-2.5 text-xs">
