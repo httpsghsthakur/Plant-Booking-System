@@ -19,6 +19,8 @@
 --     counts, then replace the final ROLLBACK; with COMMIT; only when ready.
 -- ============================================================================
 
+\set ON_ERROR_STOP on
+
 BEGIN;
 
 -- 1. BEFORE COUNTS (Review these in dry-run output)
@@ -47,20 +49,42 @@ DELETE FROM refunds;
 DELETE FROM cancellations;
 DELETE FROM payments;
 DELETE FROM inventory_reservations;
+DELETE FROM booking_status_events;
 DELETE FROM booking_items;
 DELETE FROM bookings;
-DELETE FROM contact_inquiries;
-DELETE FROM notifications;
-DELETE FROM audit_logs;
+DELETE FROM contact_inquiries WHERE linked_booking_id IS NOT NULL;
+DELETE FROM notifications
+WHERE event_key IN (
+    'BOOKING_CREATED', 'BOOKING_CONFIRMED', 'BOOKING_CANCELLED',
+    'PAYMENT_VERIFIED', 'PAYMENT_REJECTED', 'PAYMENT_REVERSED',
+    'FINAL_PAYMENT_REQUESTED', 'FINAL_PAYMENT_REMINDER',
+    'DISPATCH_CREATED', 'REFUND_APPROVED', 'REFUND_PAID'
+)
+   OR dedupe_key LIKE 'booking:%'
+   OR dedupe_key LIKE 'final-pay:%';
+DELETE FROM audit_logs
+WHERE entity_type IN (
+    'BOOKING', 'Booking', 'PAYMENT', 'Payment',
+    'DISPATCH', 'Dispatch', 'REFUND', 'Refund',
+    'CANCELLATION', 'DELIVERY_CHARGE', 'BOOKING_DOCUMENT'
+);
 
 -- 3. KEEP ALL ACCOUNTS INTACT
 --    Do NOT delete, reset, or recreate any admin, staff, or customer account
 --    in `users` or `customers` (login credentials, roles, permissions, and MFA remain untouched).
 
--- 4. RESET DUMMY HOLD/ALLOCATION/DISPATCH COUNTERS ON INVENTORY BALANCES
---    (Preserves physical_qty, safety_buffer_qty, bookable_future_qty, and verified QC_PASSED lots)
+-- 4. RECONCILE INVENTORY LOTS & BALANCES FROM REMAINING NON-BOOKING MOVEMENTS
+--    (Restores dispatched/assigned test quantities back into lot available_qty and
+--     reconciles physical_qty & quality_approved_qty from remaining lots.)
 UPDATE inventory_lots il
-SET available_qty = il.initial_qty,
+SET available_qty = LEAST(
+        il.initial_qty,
+        GREATEST(0, COALESCE((
+            SELECT SUM(lm.quantity_delta)::int
+            FROM lot_movements lm
+            WHERE lm.lot_id = il.id
+        ), il.initial_qty))
+    ),
     updated_at = NOW()
 WHERE il.qc_status <> 'REJECTED';
 
@@ -68,6 +92,15 @@ UPDATE inventory_balances ib
 SET reserved_qty = 0,
     allocated_qty = 0,
     dispatched_qty = 0,
+    physical_qty = COALESCE((
+        SELECT SUM(il.available_qty)::int
+        FROM inventory_lots il
+        WHERE il.season_id = ib.season_id
+          AND il.plant_variety_id = ib.plant_variety_id
+          AND il.nursery_location_id = ib.nursery_location_id
+          AND il.qc_status <> 'REJECTED'
+          AND il.available_qty > 0
+    ), 0),
     quality_approved_qty = COALESCE((
         SELECT SUM(il.available_qty)::int
         FROM inventory_lots il
