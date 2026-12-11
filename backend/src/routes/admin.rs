@@ -2534,12 +2534,16 @@ pub async fn adjust_inventory(
 
     let mut tx = state.pool.begin().await?;
     let row = sqlx::query(
-        "SELECT quality_approved_qty, bookable_future_qty, reserved_qty, allocated_qty FROM inventory_balances WHERE id = $1 FOR UPDATE",
+        "SELECT season_id, plant_variety_id, nursery_location_id, quality_approved_qty, bookable_future_qty, reserved_qty, allocated_qty FROM inventory_balances WHERE id = $1 FOR UPDATE",
     )
     .bind(req.inventory_balance_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::not_found("INVENTORY_NOT_FOUND", "Inventory balance not found."))?;
+
+    let season_id: Uuid = row.try_get("season_id")?;
+    let plant_variety_id: Uuid = row.try_get("plant_variety_id")?;
+    let nursery_location_id: Uuid = row.try_get("nursery_location_id")?;
 
     let quality_approved: i32 = row.try_get("quality_approved_qty")?;
     let bookable_future: i32 = row.try_get("bookable_future_qty")?;
@@ -2563,6 +2567,42 @@ pub async fn adjust_inventory(
                 .bind(req.inventory_balance_id)
                 .execute(&mut *tx)
                 .await?;
+
+            let lot_id = Uuid::new_v4();
+            let lot_code = generate_public_ref("LOT");
+            let lot_note = req.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Added via Add Stock");
+            sqlx::query(
+                r#"
+                INSERT INTO inventory_lots (
+                    id, lot_code, season_id, plant_variety_id, nursery_location_id,
+                    initial_qty, available_qty, qc_status, readiness_type,
+                    notes, received_by, inspected_by, inspected_at, created_at, updated_at
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $6, 'QC_PASSED', 'READY_NOW', $7, $8, $8, NOW(), NOW(), NOW())
+                "#,
+            )
+            .bind(lot_id)
+            .bind(&lot_code)
+            .bind(season_id)
+            .bind(plant_variety_id)
+            .bind(nursery_location_id)
+            .bind(req.quantity)
+            .bind(lot_note)
+            .bind(auth.user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, to_location_id, reason, actor_id, created_at) VALUES ($1, $2, 'RECEIVE', $3, 0, $3, $4, $5, $6, NOW())",
+            )
+            .bind(Uuid::new_v4())
+            .bind(lot_id)
+            .bind(req.quantity)
+            .bind(nursery_location_id)
+            .bind(lot_note)
+            .bind(auth.user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
         }
         "MORTALITY" => {
             sqlx::query("UPDATE inventory_balances SET mortality_qty = mortality_qty + $1, quality_approved_qty = GREATEST(0, quality_approved_qty - $1), version = version + 1, updated_at = NOW() WHERE id = $2")

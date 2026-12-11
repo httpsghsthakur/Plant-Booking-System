@@ -457,6 +457,18 @@ export function AdminSeasonsPage() {
                 <strong>{readinessModal.report.datesValid === false ? 'Invalid' : 'Valid'}</strong>
               </li>
             </ul>
+            {!readinessModal.report.ready && (readinessModal.report.lotBackedStock ?? readinessModal.report.sellableStock) <= 0 && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-[11px] space-y-1">
+                <p className="font-bold">Why is Lot-backed QC-passed stock 0?</p>
+                <p>
+                  Only plants inside a <strong>QC_PASSED</strong> lot count as sellable. If you have <code>PENDING_QC</code> lots or added balances earlier, open{' '}
+                  <Link to="/admin/inventory" className="underline font-bold text-[#14452B]">
+                    Inventory → Nursery Lots
+                  </Link>{' '}
+                  and click <strong>Receive lot</strong> (or <strong>Inspect lot → QC_PASSED</strong>).
+                </p>
+              </div>
+            )}
             <div className="flex justify-end">
               <button type="button" onClick={() => setReadinessModal(null)} className="px-4 py-2 rounded-xl bg-[#14452B] text-white font-semibold">
                 Close
