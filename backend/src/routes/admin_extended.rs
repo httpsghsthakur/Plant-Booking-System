@@ -1040,6 +1040,7 @@ pub async fn confirm_import(
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        let receipt_summary = receipt.to_string();
         write_audit(
             &state.pool,
             auth.user_id,
@@ -1047,7 +1048,7 @@ pub async fn confirm_import(
             "NOTEBOOK_IMPORT_CONFIRMED",
             "ImportJob",
             &job_id.to_string(),
-            Some(receipt.clone()),
+            Some(&receipt_summary),
         )
         .await;
         return Ok(Json(json!({ "ok": true, "data": receipt })));
