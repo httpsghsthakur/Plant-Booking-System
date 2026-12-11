@@ -30,6 +30,7 @@ interface ReadinessReport {
   activeVarieties: number;
   sellableStock: number;
   lotBackedStock?: number;
+  pendingQcStock?: number;
   hasPolicy: boolean;
   hasPaymentAccount: boolean;
   datesValid?: boolean;
@@ -440,6 +441,12 @@ export function AdminSeasonsPage() {
                 <span>Lot-backed QC-passed stock</span>
                 <strong>{(readinessModal.report.lotBackedStock ?? readinessModal.report.sellableStock).toLocaleString()} plants</strong>
               </li>
+              {(readinessModal.report.pendingQcStock ?? 0) > 0 && (
+                <li className="flex justify-between text-amber-800">
+                  <span>Pending QC lots (awaiting inspection)</span>
+                  <strong>{readinessModal.report.pendingQcStock?.toLocaleString()} plants</strong>
+                </li>
+              )}
               <li className="flex justify-between">
                 <span>Sellable stock available</span>
                 <strong>{readinessModal.report.sellableStock.toLocaleString()} plants</strong>

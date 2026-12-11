@@ -3926,6 +3926,13 @@ async fn compute_season_readiness(pool: &sqlx::PgPool, season_id: Uuid) -> Resul
     .fetch_one(pool)
     .await?;
 
+    let pending_qc_stock: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(available_qty), 0)::bigint FROM inventory_lots WHERE season_id = $1 AND qc_status = 'PENDING_QC' AND available_qty > 0",
+    )
+    .bind(season_id)
+    .fetch_one(pool)
+    .await?;
+
     let balance_ready_stock: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(GREATEST(0, quality_approved_qty - safety_buffer_qty - reserved_qty - allocated_qty)), 0)::bigint FROM inventory_balances WHERE season_id = $1",
     )
@@ -3960,6 +3967,7 @@ async fn compute_season_readiness(pool: &sqlx::PgPool, season_id: Uuid) -> Resul
         "activeVarieties": active_varieties,
         "sellableStock": sellable_stock,
         "lotBackedStock": lot_backed_stock,
+        "pendingQcStock": pending_qc_stock,
         "hasPolicy": has_policy,
         "hasPaymentAccount": has_payment_account,
         "datesValid": dates_valid
