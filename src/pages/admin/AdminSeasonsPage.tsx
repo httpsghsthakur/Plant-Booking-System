@@ -467,13 +467,23 @@ export function AdminSeasonsPage() {
             {!readinessModal.report.ready && (readinessModal.report.lotBackedStock ?? readinessModal.report.sellableStock) <= 0 && (
               <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-[11px] space-y-1">
                 <p className="font-bold">Why is Lot-backed QC-passed stock 0?</p>
-                <p>
-                  Only plants inside a <strong>QC_PASSED</strong> lot count as sellable. If you have <code>PENDING_QC</code> lots or added balances earlier, open{' '}
-                  <Link to="/admin/inventory" className="underline font-bold text-[#14452B]">
-                    Inventory → Nursery Lots
-                  </Link>{' '}
-                  and click <strong>Receive lot</strong> (or <strong>Inspect lot → QC_PASSED</strong>).
-                </p>
+                {(readinessModal.report.pendingQcStock ?? 0) > 0 ? (
+                  <p>
+                    You already have <strong>{readinessModal.report.pendingQcStock?.toLocaleString()} plants</strong> in existing <code>PENDING_QC</code> lots awaiting inspection. Open{' '}
+                    <Link to="/admin/inventory?tab=lots" className="underline font-bold text-[#14452B]">
+                      Inventory → Nursery Lots
+                    </Link>{' '}
+                    and <strong>Inspect existing lots</strong> (<code>QC_PASSED</code>) after physical verification. Do not click <em>Receive lot</em> again for the same plants.
+                  </p>
+                ) : (
+                  <p>
+                    Only plants inside a <strong>QC_PASSED</strong> lot count as sellable. Open{' '}
+                    <Link to="/admin/inventory?tab=lots" className="underline font-bold text-[#14452B]">
+                      Inventory → Nursery Lots
+                    </Link>{' '}
+                    to receive a lot and record QC inspection.
+                  </p>
+                )}
               </div>
             )}
             <div className="flex justify-end">

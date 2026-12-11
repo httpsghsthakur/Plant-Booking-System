@@ -694,70 +694,8 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     "#;
     sqlx::query(backfill_source_balance_sql).execute(pool).await?;
 
-    // Sync active varieties whose QC-approved balance was set via Edit/Add Stock without a lot row yet.
-    let sync_active_qc_lots_sql = r#"
-        WITH active_qc_balances AS (
-            SELECT ib.id AS balance_id,
-                   ib.season_id,
-                   ib.plant_variety_id,
-                   ib.nursery_location_id,
-                   ib.quality_approved_qty,
-                   GREATEST(0, ib.quality_approved_qty - ib.reserved_qty - ib.allocated_qty) AS avail_qty
-            FROM inventory_balances ib
-            JOIN plant_varieties pv ON pv.id = ib.plant_variety_id
-            WHERE pv.is_active = true
-              AND ib.quality_approved_qty > 0
-              AND NOT EXISTS (
-                  SELECT 1 FROM inventory_lots il
-                  WHERE il.source_balance_id = ib.id
-                     OR (
-                         il.season_id = ib.season_id
-                         AND il.plant_variety_id = ib.plant_variety_id
-                         AND il.nursery_location_id = ib.nursery_location_id
-                     )
-              )
-        ),
-        inserted_qc_lots AS (
-            INSERT INTO inventory_lots (
-                id, lot_code, source_balance_id, season_id, plant_variety_id, nursery_location_id,
-                initial_qty, available_qty, qc_status, readiness_type,
-                notes, received_by, inspected_by, inspected_at, created_at, updated_at
-            )
-            SELECT md5(ab.balance_id::text || 'active-qc-lot')::uuid,
-                   'LOT-QC-' || UPPER(SUBSTRING(md5(ab.balance_id::text), 1, 10)),
-                   ab.balance_id,
-                   ab.season_id,
-                   ab.plant_variety_id,
-                   ab.nursery_location_id,
-                   ab.quality_approved_qty,
-                   ab.avail_qty,
-                   'QC_PASSED',
-                   'READY_NOW',
-                   'Synced from active QC-approved variety balance.',
-                   'SYSTEM_SYNC',
-                   'SYSTEM_SYNC',
-                   NOW(),
-                   NOW(),
-                   NOW()
-            FROM active_qc_balances ab
-            ON CONFLICT (source_balance_id) DO NOTHING
-            RETURNING id, available_qty, nursery_location_id
-        )
-        INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, to_location_id, reason, actor_id, created_at)
-        SELECT md5(il.id::text || 'active-qc-mv')::uuid,
-               il.id,
-               'RECEIVE',
-               il.available_qty,
-               0,
-               il.available_qty,
-               il.nursery_location_id,
-               'Synced QC-approved balance into traceable lot',
-               'SYSTEM_SYNC',
-               NOW()
-        FROM inserted_qc_lots il
-        ON CONFLICT (id) DO NOTHING;
-    "#;
-    sqlx::query(sync_active_qc_lots_sql).execute(pool).await?;
+    // NOTE: Never auto-approve un-lotted balances into QC_PASSED lots.
+    // All un-lotted balances go through reconcile_legacy_stock_sql as PENDING_QC below.
 
     let reconcile_legacy_stock_sql = r#"
         WITH legacy_balances AS (
@@ -826,6 +764,65 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         ON CONFLICT (id) DO NOTHING;
     "#;
     sqlx::query(reconcile_legacy_stock_sql).execute(pool).await?;
+
+    // Idempotent repair: ensure inventory_balances.quality_approved_qty matches actual QC_PASSED READY_NOW lots
+    // (plus open lot assignments not yet dispatched), never overstating uninspected PENDING_QC stock.
+    let sync_balance_qc_from_lots_sql = r#"
+        WITH lot_qc_totals AS (
+            SELECT ib.id AS balance_id,
+                   ib.quality_approved_qty AS old_qc_qty,
+                   (
+                       COALESCE((
+                           SELECT SUM(il.available_qty)::int
+                           FROM inventory_lots il
+                           WHERE il.season_id = ib.season_id
+                             AND il.plant_variety_id = ib.plant_variety_id
+                             AND il.nursery_location_id = ib.nursery_location_id
+                             AND il.qc_status = 'QC_PASSED'
+                             AND il.readiness_type = 'READY_NOW'
+                             AND il.available_qty > 0
+                       ), 0)
+                       + COALESCE((
+                           SELECT SUM(bla.quantity)::int
+                           FROM booking_lot_allocations bla
+                           JOIN inventory_lots il ON il.id = bla.lot_id
+                           JOIN bookings b ON b.id = bla.booking_id
+                           WHERE il.season_id = ib.season_id
+                             AND il.plant_variety_id = ib.plant_variety_id
+                             AND il.nursery_location_id = ib.nursery_location_id
+                             AND il.qc_status = 'QC_PASSED'
+                             AND il.readiness_type = 'READY_NOW'
+                             AND b.is_archived = false
+                             AND b.booking_status::text NOT IN ('CANCELLED', 'EXPIRED', 'COMPLETED')
+                             AND b.fulfilment_status::text NOT IN ('DISPATCHED', 'DELIVERED', 'PICKED_UP', 'COMPLETED')
+                       ), 0)
+                   ) AS expected_qc_qty
+            FROM inventory_balances ib
+        ),
+        updated_balances AS (
+            UPDATE inventory_balances ib
+            SET quality_approved_qty = lt.expected_qc_qty,
+                version = ib.version + 1,
+                updated_at = NOW()
+            FROM lot_qc_totals lt
+            WHERE ib.id = lt.balance_id
+              AND ib.quality_approved_qty IS DISTINCT FROM lt.expected_qc_qty
+            RETURNING ib.id, lt.old_qc_qty, lt.expected_qc_qty
+        )
+        INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, old_values, new_values, reason, created_at)
+        SELECT gen_random_uuid(),
+               'SYSTEM_RECONCILIATION',
+               'SYSTEM',
+               'STOCK_QC_BALANCE_RECONCILED',
+               'INVENTORY_BALANCE',
+               ub.id::text,
+               jsonb_build_object('qualityApprovedQty', ub.old_qc_qty),
+               jsonb_build_object('qualityApprovedQty', ub.expected_qc_qty),
+               'Synced Variety Balance QC Approved quantity from QC_PASSED Nursery Lots',
+               NOW()
+        FROM updated_balances ub;
+    "#;
+    sqlx::query(sync_balance_qc_from_lots_sql).execute(pool).await?;
 
     // Publish policy v2.0-2026 with final-booking rule & consumer exceptions (older bookings keep v1.0-2026).
     let publish_v2_policy_sql = r#"

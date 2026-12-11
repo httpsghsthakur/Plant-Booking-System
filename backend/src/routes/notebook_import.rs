@@ -709,13 +709,16 @@ pub async fn stage_notebook_orders(
                     stock_ok = false;
                     break;
                 }
-                let avail: i64 = sqlx::query_scalar(
-                    "SELECT COALESCE(SUM(GREATEST(0, quality_approved_qty - safety_buffer_qty - reserved_qty - allocated_qty)), 0)::bigint FROM inventory_balances WHERE season_id = $1 AND plant_variety_id = $2",
-                )
-                .bind(season_id)
-                .bind(it.variety_id)
-                .fetch_one(pool)
-                .await?;
+                let avail_sql = format!(
+                    "SELECT COALESCE(SUM(GREATEST(0, ({qc}) - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned})))), 0)::bigint FROM inventory_balances ib WHERE ib.season_id = $1 AND ib.plant_variety_id = $2",
+                    qc = crate::stock::LOT_QC_PASSED_READY_SQL,
+                    assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL,
+                );
+                let avail: i64 = sqlx::query_scalar(&avail_sql)
+                    .bind(season_id)
+                    .bind(it.variety_id)
+                    .fetch_one(pool)
+                    .await?;
                 if avail < it.quantity as i64 {
                     stock_ok = false;
                     break;
@@ -888,22 +891,25 @@ pub async fn confirm_notebook_orders(
 
         if can_reserve_stock {
             for it in &ord.items {
-                let bal = sqlx::query(
+                let bal_sql = format!(
                     r#"
-                    SELECT id, quality_approved_qty, safety_buffer_qty, reserved_qty, allocated_qty
-                    FROM inventory_balances
-                    WHERE season_id = $1 AND plant_variety_id = $2
-                      AND (quality_approved_qty - safety_buffer_qty - reserved_qty - allocated_qty) >= $3
-                    ORDER BY quality_approved_qty DESC
+                    SELECT ib.id
+                    FROM inventory_balances ib
+                    WHERE ib.season_id = $1 AND ib.plant_variety_id = $2
+                      AND (({qc}) - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned}))) >= $3
+                    ORDER BY ({qc}) DESC
                     LIMIT 1
                     FOR UPDATE
                     "#,
-                )
-                .bind(ord.season_id)
-                .bind(it.variety_id)
-                .bind(it.quantity)
-                .fetch_optional(&mut **tx)
-                .await?;
+                    qc = crate::stock::LOT_QC_PASSED_READY_SQL,
+                    assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL,
+                );
+                let bal = sqlx::query(&bal_sql)
+                    .bind(ord.season_id)
+                    .bind(it.variety_id)
+                    .bind(it.quantity)
+                    .fetch_optional(&mut **tx)
+                    .await?;
 
                 if let Some(b) = bal {
                     locked_balances.push((b.try_get::<Uuid, _>("id")?, it.quantity));

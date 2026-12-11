@@ -6,6 +6,7 @@ mod error;
 mod financial;
 mod routes;
 mod state_machines;
+mod stock;
 mod storage;
 mod translation;
 

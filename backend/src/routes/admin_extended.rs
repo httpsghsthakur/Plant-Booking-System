@@ -447,27 +447,35 @@ pub async fn create_manual_booking(
         ));
     }
 
-    let bal_row = sqlx::query(
+    let bal_sql = format!(
         r#"
-        SELECT id, quality_approved_qty, bookable_future_qty, safety_buffer_qty, reserved_qty, allocated_qty
-        FROM inventory_balances
-        WHERE season_id = $1 AND plant_variety_id = $2
+        SELECT ib.id, ib.nursery_location_id, ib.bookable_future_qty, ib.safety_buffer_qty, ib.reserved_qty, ib.allocated_qty
+        FROM inventory_balances ib
+        WHERE ib.season_id = $1 AND ib.plant_variety_id = $2
+        ORDER BY (({qc}) + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned}))) DESC
         FOR UPDATE
         LIMIT 1
         "#,
-    )
-    .bind(req.season_id)
-    .bind(req.plant_variety_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::conflict("INVENTORY_NOT_FOUND", "No inventory balance found."))?;
+        qc = crate::stock::LOT_QC_PASSED_READY_SQL,
+        assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL,
+    );
+    let bal_row = sqlx::query(&bal_sql)
+        .bind(req.season_id)
+        .bind(req.plant_variety_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::conflict("INVENTORY_NOT_FOUND", "No inventory balance found."))?;
 
     let bal_id: Uuid = bal_row.try_get("id")?;
-    let avail = bal_row.try_get::<i32, _>("quality_approved_qty")?
-        + bal_row.try_get::<i32, _>("bookable_future_qty")?
-        - bal_row.try_get::<i32, _>("safety_buffer_qty")?
-        - bal_row.try_get::<i32, _>("reserved_qty")?
-        - bal_row.try_get::<i32, _>("allocated_qty")?;
+    let loc_id: Uuid = bal_row.try_get("nursery_location_id")?;
+    let lot_metrics = crate::stock::compute_lot_stock_metrics_tx(&mut tx, req.season_id, req.plant_variety_id, loc_id).await?;
+    let avail = crate::stock::compute_ready_sellable_qty(
+        lot_metrics.lot_qc_passed_ready_qty,
+        lot_metrics.lot_assigned_open_qty,
+        bal_row.try_get::<i32, _>("safety_buffer_qty")?,
+        bal_row.try_get::<i32, _>("reserved_qty")?,
+        bal_row.try_get::<i32, _>("allocated_qty")?,
+    ) + bal_row.try_get::<i32, _>("bookable_future_qty")?;
     if avail < req.quantity {
         return Err(AppError::conflict("INSUFFICIENT_INVENTORY", format!("Only {avail} plants available.")));
     }

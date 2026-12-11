@@ -62,11 +62,14 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
     )
     .fetch_one(&state.pool)
     .await?;
-    let plants_available: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(GREATEST(0, quality_approved_qty + bookable_future_qty - safety_buffer_qty - reserved_qty - allocated_qty)), 0)::bigint FROM inventory_balances",
-    )
-    .fetch_one(&state.pool)
-    .await?;
+    let plants_available_sql = format!(
+        "SELECT COALESCE(SUM(GREATEST(0, ({qc}) + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned})))), 0)::bigint FROM inventory_balances ib JOIN plant_varieties pv ON pv.id = ib.plant_variety_id WHERE pv.is_active = true",
+        qc = crate::stock::LOT_QC_PASSED_READY_SQL,
+        assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL
+    );
+    let plants_available: i64 = sqlx::query_scalar(&plants_available_sql)
+        .fetch_one(&state.pool)
+        .await?;
     let plants_dispatched: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(dispatched_qty), 0)::bigint FROM inventory_balances",
     )
@@ -453,13 +456,16 @@ pub async fn verify_payment(
                 let vid: Uuid = it.try_get("plant_variety_id")?;
                 let qty: i32 = it.try_get("quantity")?;
                 let vname: String = it.try_get("variety_name_snapshot")?;
-                let avail: i64 = sqlx::query_scalar(
-                    "SELECT COALESCE(SUM(GREATEST(0, quality_approved_qty + bookable_future_qty - safety_buffer_qty - reserved_qty - allocated_qty)), 0)::bigint FROM inventory_balances WHERE season_id = $1 AND plant_variety_id = $2",
-                )
-                .bind(season_id)
-                .bind(vid)
-                .fetch_one(&mut *tx)
-                .await?;
+                let avail_sql = format!(
+                    "SELECT COALESCE(SUM(GREATEST(0, ({qc}) + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned})))), 0)::bigint FROM inventory_balances ib WHERE ib.season_id = $1 AND ib.plant_variety_id = $2",
+                    qc = crate::stock::LOT_QC_PASSED_READY_SQL,
+                    assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL
+                );
+                let avail: i64 = sqlx::query_scalar(&avail_sql)
+                    .bind(season_id)
+                    .bind(vid)
+                    .fetch_one(&mut *tx)
+                    .await?;
                 if avail < i64::from(qty) {
                     return Err(AppError::conflict(
                         "EXPIRED_HOLD_NO_STOCK",
@@ -1740,10 +1746,13 @@ pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap) -
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("inventory:view")?;
 
-    let rows = sqlx::query(
+    let inv_sql = format!(
         r#"
         SELECT ib.id, ib.season_id, ib.plant_variety_id, ib.nursery_location_id,
-               ib.projected_qty, ib.physical_qty, ib.quality_approved_qty,
+               ib.projected_qty, ib.physical_qty,
+               ({qc}) AS lot_qc_passed_ready_qty,
+               ({pending}) AS lot_pending_qc_qty,
+               ({assigned}) AS lot_assigned_open_qty,
                ib.damaged_qty, ib.rejected_qty, ib.mortality_qty,
                ib.safety_buffer_qty, ib.bookable_future_qty,
                ib.reserved_qty, ib.allocated_qty, ib.dispatched_qty,
@@ -1755,19 +1764,26 @@ pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap) -
         WHERE pv.is_active = true
         ORDER BY pv.name ASC
         "#,
-    )
-    .fetch_all(&state.pool)
-    .await?;
+        qc = crate::stock::LOT_QC_PASSED_READY_SQL,
+        pending = crate::stock::LOT_PENDING_QC_SQL,
+        assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL,
+    );
+    let rows = sqlx::query(&inv_sql)
+        .fetch_all(&state.pool)
+        .await?;
 
     let list: Vec<Value> = rows
         .into_iter()
         .map(|r| {
-            let qa = r.try_get::<i32, _>("quality_approved_qty").unwrap_or(0);
+            let lot_qc_passed_ready = r.try_get::<i32, _>("lot_qc_passed_ready_qty").unwrap_or(0);
+            let lot_pending_qc = r.try_get::<i32, _>("lot_pending_qc_qty").unwrap_or(0);
+            let lot_assigned_open = r.try_get::<i32, _>("lot_assigned_open_qty").unwrap_or(0);
+            let qa = lot_qc_passed_ready + lot_assigned_open;
             let sb = r.try_get::<i32, _>("safety_buffer_qty").unwrap_or(0);
             let res = r.try_get::<i32, _>("reserved_qty").unwrap_or(0);
             let alloc = r.try_get::<i32, _>("allocated_qty").unwrap_or(0);
             let future = r.try_get::<i32, _>("bookable_future_qty").unwrap_or(0);
-            let ready_sellable = (qa - sb - res - alloc).max(0);
+            let ready_sellable = crate::stock::compute_ready_sellable_qty(lot_qc_passed_ready, lot_assigned_open, sb, res, alloc);
             json!({
                 "id": r.try_get::<Uuid, _>("id").ok(),
                 "seasonId": r.try_get::<Uuid, _>("season_id").ok(),
@@ -1776,6 +1792,8 @@ pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap) -
                 "projectedQty": r.try_get::<i32, _>("projected_qty").unwrap_or(0),
                 "physicalQty": r.try_get::<i32, _>("physical_qty").unwrap_or(0),
                 "qualityApprovedQty": qa,
+                "pendingQcQty": lot_pending_qc,
+                "lotBackedReadyQty": lot_qc_passed_ready,
                 "damagedQty": r.try_get::<i32, _>("damaged_qty").unwrap_or(0),
                 "rejectedQty": r.try_get::<i32, _>("rejected_qty").unwrap_or(0),
                 "mortalityQty": r.try_get::<i32, _>("mortality_qty").unwrap_or(0),
@@ -2111,13 +2129,16 @@ pub async fn record_booking_payment(
             let vid: Uuid = it.try_get("plant_variety_id")?;
             let qty: i32 = it.try_get("quantity")?;
             let vname: String = it.try_get("variety_name_snapshot")?;
-            let avail: i64 = sqlx::query_scalar(
-                "SELECT COALESCE(SUM(GREATEST(0, quality_approved_qty + bookable_future_qty - safety_buffer_qty - reserved_qty - allocated_qty)), 0)::bigint FROM inventory_balances WHERE season_id = $1 AND plant_variety_id = $2",
-            )
-            .bind(season_id)
-            .bind(vid)
-            .fetch_one(&mut *tx)
-            .await?;
+            let avail_sql = format!(
+                "SELECT COALESCE(SUM(GREATEST(0, ({qc}) + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned})))), 0)::bigint FROM inventory_balances ib WHERE ib.season_id = $1 AND ib.plant_variety_id = $2",
+                qc = crate::stock::LOT_QC_PASSED_READY_SQL,
+                assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL
+            );
+            let avail: i64 = sqlx::query_scalar(&avail_sql)
+                .bind(season_id)
+                .bind(vid)
+                .fetch_one(&mut *tx)
+                .await?;
             if avail < i64::from(qty) {
                 return Err(AppError::conflict(
                     "EXPIRED_HOLD_NO_STOCK",
@@ -2545,24 +2566,17 @@ pub async fn adjust_inventory(
     let plant_variety_id: Uuid = row.try_get("plant_variety_id")?;
     let nursery_location_id: Uuid = row.try_get("nursery_location_id")?;
 
-    let quality_approved: i32 = row.try_get("quality_approved_qty")?;
+    let lot_metrics = crate::stock::compute_lot_stock_metrics_tx(&mut tx, season_id, plant_variety_id, nursery_location_id).await?;
+    let quality_approved = lot_metrics.effective_qc_approved_qty;
     let bookable_future: i32 = row.try_get("bookable_future_qty")?;
     let reserved: i32 = row.try_get("reserved_qty")?;
     let allocated: i32 = row.try_get("allocated_qty")?;
 
-    if req.adjustment_type != "ADD_PHYSICAL" && (quality_approved - req.quantity + bookable_future) < (reserved + allocated) {
-        return Err(AppError::conflict(
-            "OVERBOOKING_PREVENTED",
-            format!(
-                "Cannot reduce quality-approved stock below already reserved + allocated plants ({}).",
-                reserved + allocated
-            ),
-        ));
-    }
-
     match req.adjustment_type.as_str() {
         "ADD_PHYSICAL" => {
-            sqlx::query("UPDATE inventory_balances SET physical_qty = physical_qty + $1, quality_approved_qty = quality_approved_qty + $1, version = version + 1, updated_at = NOW() WHERE id = $2")
+            // Receiving plants increases physical_qty and creates a PENDING_QC lot.
+            // Only recorded QC inspection may increase QC-approved / sellable stock.
+            sqlx::query("UPDATE inventory_balances SET physical_qty = physical_qty + $1, version = version + 1, updated_at = NOW() WHERE id = $2")
                 .bind(req.quantity)
                 .bind(req.inventory_balance_id)
                 .execute(&mut *tx)
@@ -2570,15 +2584,15 @@ pub async fn adjust_inventory(
 
             let lot_id = Uuid::new_v4();
             let lot_code = generate_public_ref("LOT");
-            let lot_note = req.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Added via Add Stock");
+            let lot_note = req.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Added via Add Stock (awaiting QC inspection)");
             sqlx::query(
                 r#"
                 INSERT INTO inventory_lots (
                     id, lot_code, season_id, plant_variety_id, nursery_location_id,
                     initial_qty, available_qty, qc_status, readiness_type,
-                    notes, received_by, inspected_by, inspected_at, created_at, updated_at
+                    notes, received_by, created_at, updated_at
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $6, 'QC_PASSED', 'READY_NOW', $7, $8, $8, NOW(), NOW(), NOW())
+                VALUES ($1, $2, $3, $4, $5, $6, $6, 'PENDING_QC', 'READY_NOW', $7, $8, NOW(), NOW())
                 "#,
             )
             .bind(lot_id)
@@ -2604,28 +2618,107 @@ pub async fn adjust_inventory(
             .execute(&mut *tx)
             .await?;
         }
-        "MORTALITY" => {
-            sqlx::query("UPDATE inventory_balances SET mortality_qty = mortality_qty + $1, quality_approved_qty = GREATEST(0, quality_approved_qty - $1), version = version + 1, updated_at = NOW() WHERE id = $2")
-                .bind(req.quantity)
-                .bind(req.inventory_balance_id)
-                .execute(&mut *tx)
+        other => {
+            // Deduct loss from matching lots (PENDING_QC / QC_HOLD first if available, then QC_PASSED if needed),
+            // ensuring QC-approved stock never drops below reserved + allocated commitments.
+            let total_lot_avail: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(available_qty), 0)::bigint FROM inventory_lots WHERE season_id = $1 AND plant_variety_id = $2 AND nursery_location_id = $3 AND available_qty > 0",
+            )
+            .bind(season_id)
+            .bind(plant_variety_id)
+            .bind(nursery_location_id)
+            .fetch_one(&mut *tx)
+            .await?;
+
+            let mut remaining_to_deduct = req.quantity;
+            let mut qc_passed_deducted = 0_i32;
+
+            if total_lot_avail > 0 {
+                let candidate_lots = sqlx::query(
+                    r#"
+                    SELECT id, available_qty, qc_status
+                    FROM inventory_lots
+                    WHERE season_id = $1 AND plant_variety_id = $2 AND nursery_location_id = $3 AND available_qty > 0
+                    ORDER BY CASE qc_status WHEN 'PENDING_QC' THEN 0 WHEN 'QC_HOLD' THEN 1 WHEN 'QC_PASSED' THEN 2 ELSE 3 END, created_at ASC
+                    FOR UPDATE
+                    "#,
+                )
+                .bind(season_id)
+                .bind(plant_variety_id)
+                .bind(nursery_location_id)
+                .fetch_all(&mut *tx)
                 .await?;
-        }
-        "QUALITY_REJECT" => {
-            sqlx::query("UPDATE inventory_balances SET rejected_qty = rejected_qty + $1, quality_approved_qty = GREATEST(0, quality_approved_qty - $1), version = version + 1, updated_at = NOW() WHERE id = $2")
-                .bind(req.quantity)
-                .bind(req.inventory_balance_id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        _ => {
-            sqlx::query("UPDATE inventory_balances SET damaged_qty = damaged_qty + $1, quality_approved_qty = GREATEST(0, quality_approved_qty - $1), version = version + 1, updated_at = NOW() WHERE id = $2")
-                .bind(req.quantity)
-                .bind(req.inventory_balance_id)
-                .execute(&mut *tx)
-                .await?;
+
+                for cl in candidate_lots {
+                    if remaining_to_deduct <= 0 {
+                        break;
+                    }
+                    let cl_id: Uuid = cl.try_get("id")?;
+                    let cl_avail: i32 = cl.try_get("available_qty")?;
+                    let cl_qc: String = cl.try_get("qc_status")?;
+                    let take = remaining_to_deduct.min(cl_avail);
+                    if cl_qc == "QC_PASSED" {
+                        qc_passed_deducted += take;
+                    }
+                    let next_avail = cl_avail - take;
+                    sqlx::query("UPDATE inventory_lots SET available_qty = $1, updated_at = NOW() WHERE id = $2")
+                        .bind(next_avail)
+                        .bind(cl_id)
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query(
+                        "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, reason, actor_id, created_at) VALUES ($1, $2, 'ADJUST', $3, $4, $5, $6, $7, NOW())",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(cl_id)
+                    .bind(-take)
+                    .bind(cl_avail)
+                    .bind(next_avail)
+                    .bind(req.reason.as_deref().unwrap_or(other))
+                    .bind(auth.user_id.to_string())
+                    .execute(&mut *tx)
+                    .await?;
+                    remaining_to_deduct -= take;
+                }
+            }
+
+            if (quality_approved - qc_passed_deducted + bookable_future) < (reserved + allocated) {
+                return Err(AppError::conflict(
+                    "OVERBOOKING_PREVENTED",
+                    format!(
+                        "Cannot reduce quality-approved stock below already reserved + allocated plants ({}).",
+                        reserved + allocated
+                    ),
+                ));
+            }
+
+            match other {
+                "MORTALITY" => {
+                    sqlx::query("UPDATE inventory_balances SET physical_qty = GREATEST(0, physical_qty - $1), mortality_qty = mortality_qty + $1, version = version + 1, updated_at = NOW() WHERE id = $2")
+                        .bind(req.quantity)
+                        .bind(req.inventory_balance_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                "QUALITY_REJECT" => {
+                    sqlx::query("UPDATE inventory_balances SET physical_qty = GREATEST(0, physical_qty - $1), rejected_qty = rejected_qty + $1, version = version + 1, updated_at = NOW() WHERE id = $2")
+                        .bind(req.quantity)
+                        .bind(req.inventory_balance_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                _ => {
+                    sqlx::query("UPDATE inventory_balances SET physical_qty = GREATEST(0, physical_qty - $1), damaged_qty = damaged_qty + $1, version = version + 1, updated_at = NOW() WHERE id = $2")
+                        .bind(req.quantity)
+                        .bind(req.inventory_balance_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
         }
     }
+
+    crate::stock::sync_balance_qc_from_lots_tx(&mut tx, season_id, plant_variety_id, nursery_location_id).await?;
 
     let note = req.reason.clone().unwrap_or_else(|| req.adjustment_type.clone());
     sqlx::query(
@@ -2697,14 +2790,16 @@ pub async fn update_inventory_balance(
     let nursery_location_id: Uuid = row.try_get("nursery_location_id")?;
     let reserved: i32 = row.try_get("reserved_qty")?;
     let allocated: i32 = row.try_get("allocated_qty")?;
+    let lot_metrics = crate::stock::compute_lot_stock_metrics_tx(&mut tx, season_id, plant_variety_id, nursery_location_id).await?;
+    let effective_qc = lot_metrics.effective_qc_approved_qty;
     let committed = reserved + allocated;
 
-    if (req.quality_approved_qty + bookable_future) < committed {
+    if (effective_qc + bookable_future) < committed {
         return Err(AppError::conflict(
             "OVERBOOKING_PREVENTED",
             format!(
-                "Quality Approved + Bookable Future ({}) cannot be less than already Reserved + Allocated ({committed}).",
-                req.quality_approved_qty + bookable_future
+                "Lot-backed QC Approved + Bookable Future ({}) cannot be less than already Reserved + Allocated ({committed}).",
+                effective_qc + bookable_future
             ),
         ));
     }
@@ -2725,7 +2820,7 @@ pub async fn update_inventory_balance(
         "#,
     )
     .bind(req.physical_qty)
-    .bind(req.quality_approved_qty)
+    .bind(effective_qc)
     .bind(damaged)
     .bind(rejected)
     .bind(mortality)
@@ -2734,54 +2829,6 @@ pub async fn update_inventory_balance(
     .bind(id)
     .execute(&mut *tx)
     .await?;
-
-    let target_avail = (req.quality_approved_qty - committed).max(0);
-    let existing_qc_avail: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(available_qty), 0)::bigint FROM inventory_lots WHERE season_id = $1 AND plant_variety_id = $2 AND nursery_location_id = $3 AND qc_status = 'QC_PASSED' AND readiness_type = 'READY_NOW'",
-    )
-    .bind(season_id)
-    .bind(plant_variety_id)
-    .bind(nursery_location_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let delta = target_avail - (existing_qc_avail as i32);
-    if delta > 0 {
-        let lot_id = Uuid::new_v4();
-        let lot_code = generate_public_ref("LOT");
-        let lot_note = req.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Synced from Variety Balance edit");
-        sqlx::query(
-            r#"
-            INSERT INTO inventory_lots (
-                id, lot_code, season_id, plant_variety_id, nursery_location_id,
-                initial_qty, available_qty, qc_status, readiness_type,
-                notes, received_by, inspected_by, inspected_at, created_at, updated_at
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $6, 'QC_PASSED', 'READY_NOW', $7, $8, $8, NOW(), NOW(), NOW())
-            "#,
-        )
-        .bind(lot_id)
-        .bind(&lot_code)
-        .bind(season_id)
-        .bind(plant_variety_id)
-        .bind(nursery_location_id)
-        .bind(delta)
-        .bind(lot_note)
-        .bind(auth.user_id.to_string())
-        .execute(&mut *tx)
-        .await?;
-
-        sqlx::query(
-            "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, to_location_id, reason, actor_id, created_at) VALUES ($1, $2, 'RECEIVE', $3, 0, $3, $4, $5, $6, NOW())",
-        )
-        .bind(Uuid::new_v4())
-        .bind(lot_id)
-        .bind(delta)
-        .bind(nursery_location_id)
-        .bind(lot_note)
-        .bind(auth.user_id.to_string())
-        .execute(&mut *tx)
-        .await?;
-    }
 
     let reason_str = req.reason.unwrap_or_else(|| "Direct inventory balance edit".to_string());
     sqlx::query(
@@ -3401,8 +3448,9 @@ pub async fn receive_inventory_lot(
     if req.quantity <= 0 {
         return Err(AppError::bad_request("INVALID_QUANTITY", "Lot quantity must be positive."));
     }
+    // Receiving plants always enters PENDING_QC (or QC_HOLD if specified);
+    // only recorded inspection via Inspect Lot may approve quantities into QC_PASSED.
     let qc_status = match req.qc_status.as_deref() {
-        Some("QC_PASSED") => "QC_PASSED",
         Some("QC_HOLD") => "QC_HOLD",
         _ => "PENDING_QC",
     };
@@ -3452,18 +3500,16 @@ pub async fn receive_inventory_lot(
     .execute(&mut *tx)
     .await?;
 
-    // Sync inventory_balances
-    let qa_add = if qc_status == "QC_PASSED" && readiness_type == "READY_NOW" { req.quantity } else { 0 };
+    // Sync inventory_balances (only physical_qty + future_qty; QC_PASSED is updated by inspect_inventory_lot)
     let fut_add = if readiness_type == "FUTURE_SEASON" { req.quantity } else { 0 };
 
     sqlx::query(
         r#"
         INSERT INTO inventory_balances (id, nursery_location_id, season_id, plant_variety_id, physical_qty, quality_approved_qty, bookable_future_qty, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+        VALUES ($1, $2, $3, $4, $5, 0, $6, NOW())
         ON CONFLICT (nursery_location_id, season_id, plant_variety_id) DO UPDATE
         SET physical_qty = inventory_balances.physical_qty + $5,
-            quality_approved_qty = inventory_balances.quality_approved_qty + $6,
-            bookable_future_qty = inventory_balances.bookable_future_qty + $7,
+            bookable_future_qty = inventory_balances.bookable_future_qty + $6,
             version = inventory_balances.version + 1,
             updated_at = NOW()
         "#,
@@ -3473,10 +3519,11 @@ pub async fn receive_inventory_lot(
     .bind(req.season_id)
     .bind(req.plant_variety_id)
     .bind(req.quantity)
-    .bind(qa_add)
     .bind(fut_add)
     .execute(&mut *tx)
     .await?;
+
+    crate::stock::sync_balance_qc_from_lots_tx(&mut tx, req.season_id, req.plant_variety_id, req.nursery_location_id).await?;
 
     sqlx::query(
         "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, to_location_id, reason, actor_id, created_at) VALUES ($1, $2, 'RECEIVE', $3, 0, $3, $4, $5, $6, NOW())",
@@ -3499,6 +3546,7 @@ pub async fn receive_inventory_lot(
 pub struct InspectLotReq {
     pub qc_status: String,
     pub reason: String,
+    pub accepted_qty: Option<i32>,
 }
 
 pub async fn inspect_inventory_lot(
@@ -3521,19 +3569,88 @@ pub async fn inspect_inventory_lot(
 
     let mut tx = state.pool.begin().await?;
     let lot = sqlx::query(
-        "SELECT season_id, plant_variety_id, nursery_location_id, available_qty, qc_status, readiness_type FROM inventory_lots WHERE id = $1 FOR UPDATE",
+        "SELECT lot_code, season_id, plant_variety_id, nursery_location_id, available_qty, qc_status, readiness_type FROM inventory_lots WHERE id = $1 FOR UPDATE",
     )
     .bind(lot_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::not_found("LOT_NOT_FOUND", "Inventory lot not found."))?;
 
+    let lot_code: String = lot.try_get("lot_code")?;
     let old_qc: String = lot.try_get("qc_status")?;
     let avail: i32 = lot.try_get("available_qty")?;
     let season_id: Uuid = lot.try_get("season_id")?;
     let variety_id: Uuid = lot.try_get("plant_variety_id")?;
     let location_id: Uuid = lot.try_get("nursery_location_id")?;
     let readiness: String = lot.try_get("readiness_type")?;
+
+    if let Some(aq) = req.accepted_qty {
+        if aq <= 0 || aq > avail {
+            return Err(AppError::bad_request("INVALID_ACCEPTED_QTY", format!("Accepted quantity must be between 1 and {avail}.")));
+        }
+        if next_qc == "QC_PASSED" && aq < avail {
+            let rem = avail - aq;
+            sqlx::query(
+                "UPDATE inventory_lots SET available_qty = $1, updated_at = NOW() WHERE id = $2",
+            )
+            .bind(rem)
+            .bind(lot_id)
+            .execute(&mut *tx)
+            .await?;
+
+            let child_id = Uuid::new_v4();
+            let child_code = format!("{lot_code}-P{}", &child_id.to_string()[..4].to_uppercase());
+            sqlx::query(
+                r#"
+                INSERT INTO inventory_lots (
+                    id, lot_code, season_id, plant_variety_id, nursery_location_id,
+                    initial_qty, available_qty, qc_status, readiness_type,
+                    notes, received_by, inspected_by, inspected_at, created_at, updated_at
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $6, 'QC_PASSED', $7, $8, $9, $9, NOW(), NOW(), NOW())
+                "#,
+            )
+            .bind(child_id)
+            .bind(&child_code)
+            .bind(season_id)
+            .bind(variety_id)
+            .bind(location_id)
+            .bind(aq)
+            .bind(&readiness)
+            .bind(reason)
+            .bind(auth.user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, reason, actor_id, created_at) VALUES ($1, $2, 'QC_SPLIT', $3, $4, $5, $6, $7, NOW())",
+            )
+            .bind(Uuid::new_v4())
+            .bind(lot_id)
+            .bind(-aq)
+            .bind(avail)
+            .bind(rem)
+            .bind(format!("Partial QC pass ({aq} -> {child_code}): {reason}"))
+            .bind(auth.user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, reason, actor_id, created_at) VALUES ($1, $2, 'QC_INSPECT', $3, 0, $3, $4, $5, NOW())",
+            )
+            .bind(Uuid::new_v4())
+            .bind(child_id)
+            .bind(aq)
+            .bind(format!("{old_qc} -> QC_PASSED (partial): {reason}"))
+            .bind(auth.user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+
+            crate::stock::sync_balance_qc_from_lots_tx(&mut tx, season_id, variety_id, location_id).await?;
+            tx.commit().await?;
+            return Ok(Json(json!({ "ok": true, "data": { "qcStatus": "QC_PASSED", "acceptedQty": aq, "childLotCode": child_code } })));
+        }
+    }
 
     sqlx::query(
         "UPDATE inventory_lots SET qc_status = $1, inspected_by = $2, inspected_at = NOW(), notes = $3, updated_at = NOW() WHERE id = $4",
@@ -3545,30 +3662,19 @@ pub async fn inspect_inventory_lot(
     .execute(&mut *tx)
     .await?;
 
-    if readiness == "READY_NOW" && old_qc != next_qc {
-        if next_qc == "QC_PASSED" {
-            sqlx::query(
-                "UPDATE inventory_balances SET quality_approved_qty = quality_approved_qty + $1, version = version + 1, updated_at = NOW() WHERE nursery_location_id = $2 AND season_id = $3 AND plant_variety_id = $4",
-            )
-            .bind(avail)
-            .bind(location_id)
-            .bind(season_id)
-            .bind(variety_id)
-            .execute(&mut *tx)
-            .await?;
-        } else if old_qc == "QC_PASSED" {
-            sqlx::query(
-                "UPDATE inventory_balances SET quality_approved_qty = GREATEST(0, quality_approved_qty - $1), rejected_qty = rejected_qty + CASE WHEN $5 = 'REJECTED' THEN $1 ELSE 0 END, version = version + 1, updated_at = NOW() WHERE nursery_location_id = $2 AND season_id = $3 AND plant_variety_id = $4",
-            )
-            .bind(avail)
-            .bind(location_id)
-            .bind(season_id)
-            .bind(variety_id)
-            .bind(next_qc)
-            .execute(&mut *tx)
-            .await?;
-        }
+    if readiness == "READY_NOW" && old_qc != next_qc && old_qc == "QC_PASSED" && next_qc == "REJECTED" {
+        sqlx::query(
+            "UPDATE inventory_balances SET rejected_qty = rejected_qty + $1, version = version + 1, updated_at = NOW() WHERE nursery_location_id = $2 AND season_id = $3 AND plant_variety_id = $4",
+        )
+        .bind(avail)
+        .bind(location_id)
+        .bind(season_id)
+        .bind(variety_id)
+        .execute(&mut *tx)
+        .await?;
     }
+
+    crate::stock::sync_balance_qc_from_lots_tx(&mut tx, season_id, variety_id, location_id).await?;
 
     sqlx::query(
         "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, reason, actor_id, created_at) VALUES ($1, $2, 'QC_INSPECT', 0, $3, $3, $4, $5, NOW())",
@@ -3694,6 +3800,9 @@ pub async fn transfer_inventory_lot(
     .bind(fut_delta)
     .execute(&mut *tx)
     .await?;
+
+    crate::stock::sync_balance_qc_from_lots_tx(&mut tx, season_id, variety_id, from_loc).await?;
+    crate::stock::sync_balance_qc_from_lots_tx(&mut tx, season_id, variety_id, req.to_location_id).await?;
 
     sqlx::query(
         "INSERT INTO lot_movements (id, lot_id, movement_type, quantity_delta, old_qty, new_qty, from_location_id, to_location_id, reason, actor_id, created_at) VALUES ($1, $2, 'TRANSFER', $3, $4, $5, $6, $7, $8, $9, NOW())",
@@ -3933,14 +4042,15 @@ async fn compute_season_readiness(pool: &sqlx::PgPool, season_id: Uuid) -> Resul
     .fetch_one(pool)
     .await?;
 
-    let balance_ready_stock: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(GREATEST(0, quality_approved_qty - safety_buffer_qty - reserved_qty - allocated_qty)), 0)::bigint FROM inventory_balances WHERE season_id = $1",
-    )
-    .bind(season_id)
-    .fetch_one(pool)
-    .await?;
-
-    let sellable_stock = lot_backed_stock.min(balance_ready_stock);
+    let readiness_sellable_sql = format!(
+        "SELECT COALESCE(SUM(GREATEST(0, ({qc}) - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned})))), 0)::bigint FROM inventory_balances ib JOIN plant_varieties pv ON pv.id = ib.plant_variety_id WHERE ib.season_id = $1 AND pv.is_active = true",
+        qc = crate::stock::LOT_QC_PASSED_READY_SQL,
+        assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL,
+    );
+    let sellable_stock: i64 = sqlx::query_scalar(&readiness_sellable_sql)
+        .bind(season_id)
+        .fetch_one(pool)
+        .await?;
 
     let has_policy: bool = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM policy_versions WHERE is_current = true")
         .fetch_one(pool)
@@ -4820,17 +4930,20 @@ pub async fn analytics_summary(
     .fetch_all(&state.pool)
     .await?;
 
+    let ready_stock_sql = format!(
+        "SELECT COALESCE(SUM(GREATEST(0, ({qc}) - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned})))), 0)::bigint FROM inventory_balances ib WHERE ib.plant_variety_id = $1 AND ($2::uuid IS NULL OR ib.season_id = $2) AND ($3::uuid IS NULL OR ib.nursery_location_id = $3)",
+        qc = crate::stock::LOT_QC_PASSED_READY_SQL,
+        assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL
+    );
     let mut variety_demand: Vec<Value> = Vec::with_capacity(variety_rows.len());
     for vr in variety_rows {
         let vid: Uuid = vr.try_get("id")?;
-        let ready_stock: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(quality_approved_qty - safety_buffer_qty - reserved_qty - allocated_qty), 0)::bigint FROM inventory_balances WHERE plant_variety_id = $1 AND ($2::uuid IS NULL OR season_id = $2) AND ($3::uuid IS NULL OR nursery_location_id = $3)",
-        )
-        .bind(vid)
-        .bind(params.season_id)
-        .bind(params.location_id)
-        .fetch_one(&state.pool)
-        .await?;
+        let ready_stock: i64 = sqlx::query_scalar(&ready_stock_sql)
+            .bind(vid)
+            .bind(params.season_id)
+            .bind(params.location_id)
+            .fetch_one(&state.pool)
+            .await?;
 
         variety_demand.push(json!({
             "varietyId": vid,
@@ -4850,10 +4963,13 @@ pub async fn analytics_summary(
     }
 
     // 3. Stock & Quality rows (preserve negative discrepancies!)
-    let stock_rows = sqlx::query(
+    let stock_sql = format!(
         r#"
         SELECT ib.id, pv.id AS variety_id, pv.name AS variety_name, nl.name AS location_name,
-               ib.physical_qty, ib.quality_approved_qty, ib.safety_buffer_qty,
+               ib.physical_qty,
+               ({qc}) AS lot_qc_passed_ready_qty,
+               ({assigned}) AS lot_assigned_open_qty,
+               ib.safety_buffer_qty,
                ib.reserved_qty, ib.allocated_qty, ib.bookable_future_qty,
                ib.damaged_qty, ib.rejected_qty, ib.mortality_qty
         FROM inventory_balances ib
@@ -4864,22 +4980,27 @@ pub async fn analytics_summary(
           AND ($3::uuid IS NULL OR ib.nursery_location_id = $3)
         ORDER BY pv.name ASC
         "#,
-    )
-    .bind(params.season_id)
-    .bind(params.variety_id)
-    .bind(params.location_id)
-    .fetch_all(&state.pool)
-    .await?;
+        qc = crate::stock::LOT_QC_PASSED_READY_SQL,
+        assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL
+    );
+    let stock_rows = sqlx::query(&stock_sql)
+        .bind(params.season_id)
+        .bind(params.variety_id)
+        .bind(params.location_id)
+        .fetch_all(&state.pool)
+        .await?;
 
     let mut uncommitted_ready_total = 0_i64;
     let stock_breakdown: Vec<Value> = stock_rows
         .into_iter()
         .map(|sr| {
-            let qa = sr.try_get::<i32, _>("quality_approved_qty").unwrap_or(0);
+            let lot_qc_ready = sr.try_get::<i32, _>("lot_qc_passed_ready_qty").unwrap_or(0);
+            let lot_assigned = sr.try_get::<i32, _>("lot_assigned_open_qty").unwrap_or(0);
+            let qa = lot_qc_ready + lot_assigned;
             let sb = sr.try_get::<i32, _>("safety_buffer_qty").unwrap_or(0);
             let res = sr.try_get::<i32, _>("reserved_qty").unwrap_or(0);
             let alloc = sr.try_get::<i32, _>("allocated_qty").unwrap_or(0);
-            let uncommitted = qa - sb - res - alloc;
+            let uncommitted = lot_qc_ready - sb - res - (alloc - lot_assigned).max(0);
             uncommitted_ready_total += i64::from(uncommitted);
             json!({
                 "id": sr.try_get::<Uuid, _>("id").ok(),

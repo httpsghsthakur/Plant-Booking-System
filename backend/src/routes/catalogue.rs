@@ -84,7 +84,7 @@ pub async fn list_plants(
     let q = query.q.unwrap_or_default().trim().to_string();
     let like = format!("%{q}%");
 
-    let rows = sqlx::query(
+    let plants_sql = format!(
         r#"
         SELECT pv.id, pv.slug, pv.name, pv.name_hi, pv.variety_code, pv.botanical_name,
                pv.category, pv.description, pv.description_hi, pv.plant_age, pv.rootstock_info,
@@ -93,12 +93,12 @@ pub async fn list_plants(
                s.id AS season_id, s.name AS season_name, s.status::text AS season_status,
                sp.unit_price_paise,
                COALESCE((
-                   SELECT SUM(GREATEST(0, ib.quality_approved_qty + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - ib.allocated_qty))
+                   SELECT SUM(GREATEST(0, ({qc}) + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned}))))
                    FROM inventory_balances ib
                    WHERE ib.plant_variety_id = pv.id AND ib.season_id = s.id
                ), 0)::bigint AS sellable_qty,
                COALESCE((
-                   SELECT SUM(GREATEST(0, ib.quality_approved_qty - ib.safety_buffer_qty - ib.reserved_qty - ib.allocated_qty))
+                   SELECT SUM(GREATEST(0, ({qc}) - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned}))))
                    FROM inventory_balances ib
                    WHERE ib.plant_variety_id = pv.id AND ib.season_id = s.id
                ), 0)::bigint AS ready_sellable_qty,
@@ -121,11 +121,14 @@ pub async fn list_plants(
           AND ($1 = '' OR pv.name ILIKE $2 OR pv.name_hi ILIKE $2 OR pv.botanical_name ILIKE $2)
         ORDER BY pv.name ASC
         "#,
-    )
-    .bind(&q)
-    .bind(&like)
-    .fetch_all(&state.pool)
-    .await?;
+        qc = crate::stock::LOT_QC_PASSED_READY_SQL,
+        assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL,
+    );
+    let rows = sqlx::query(&plants_sql)
+        .bind(&q)
+        .bind(&like)
+        .fetch_all(&state.pool)
+        .await?;
 
     let list: Vec<Value> = rows.iter().map(map_plant_row).collect();
     Ok(Json(json!({ "ok": true, "data": list })))
@@ -135,7 +138,8 @@ pub async fn get_plant_by_slug(
     State(state): State<AppState>,
     Path(slug): Path<String>,
 ) -> Result<Json<Value>, AppError> {
-    let base_sql = r#"
+    let base_sql = format!(
+        r#"
         SELECT pv.id, pv.slug, pv.name, pv.name_hi, pv.variety_code, pv.botanical_name,
                pv.category, pv.description, pv.description_hi, pv.plant_age, pv.rootstock_info,
                pv.climatic_conditions, pv.planting_guide, pv.planting_guide_hi,
@@ -143,12 +147,12 @@ pub async fn get_plant_by_slug(
                s.id AS season_id, s.name AS season_name, s.status::text AS season_status,
                sp.unit_price_paise,
                COALESCE((
-                   SELECT SUM(GREATEST(0, ib.quality_approved_qty + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - ib.allocated_qty))
+                   SELECT SUM(GREATEST(0, ({qc}) + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned}))))
                    FROM inventory_balances ib
                    WHERE ib.plant_variety_id = pv.id AND ib.season_id = s.id
                ), 0)::bigint AS sellable_qty,
                COALESCE((
-                   SELECT SUM(GREATEST(0, ib.quality_approved_qty - ib.safety_buffer_qty - ib.reserved_qty - ib.allocated_qty))
+                   SELECT SUM(GREATEST(0, ({qc}) - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned}))))
                    FROM inventory_balances ib
                    WHERE ib.plant_variety_id = pv.id AND ib.season_id = s.id
                ), 0)::bigint AS ready_sellable_qty,
@@ -167,7 +171,10 @@ pub async fn get_plant_by_slug(
             LIMIT 1
         ) s ON true
         LEFT JOIN season_prices sp ON sp.plant_variety_id = pv.id AND sp.season_id = s.id AND sp.is_active = true
-    "#;
+    "#,
+        qc = crate::stock::LOT_QC_PASSED_READY_SQL,
+        assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL,
+    );
 
     let direct = sqlx::query(&format!("{base_sql} WHERE pv.slug = $1 AND pv.is_active = true"))
         .bind(&slug)

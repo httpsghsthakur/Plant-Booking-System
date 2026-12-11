@@ -12,6 +12,8 @@ interface InventoryBalanceRow {
   projectedQty?: number;
   physicalQty: number;
   qualityApprovedQty: number;
+  pendingQcQty?: number;
+  lotBackedReadyQty?: number;
   damagedQty: number;
   rejectedQty: number;
   mortalityQty: number;
@@ -59,12 +61,21 @@ interface LotMovementRow {
 }
 
 export function AdminInventoryPage() {
+  const [searchParams] = useSearchParams();
   const [balances, setBalances] = useState<InventoryBalanceRow[]>([]);
   const [lots, setLots] = useState<InventoryLotRow[]>([]);
   const [locations, setLocations] = useState<Array<{ id: string; name: string }>>([]);
   const [seasons, setSeasons] = useState<Array<{ id: string; name: string }>>([]);
   const [varieties, setVarieties] = useState<Array<{ id: string; name: string }>>([]);
-  const [invTab, setInvTab] = useState<'BALANCES' | 'LOTS'>('BALANCES');
+  const [invTab, setInvTab] = useState<'BALANCES' | 'LOTS'>(
+    searchParams.get('tab') === 'lots' ? 'LOTS' : 'BALANCES',
+  );
+  const [lotFilter, setLotFilter] = useState<{
+    plantVarietyId?: string;
+    seasonId?: string;
+    nurseryLocationId?: string;
+    label: string;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [adjustTarget, setAdjustTarget] = useState<InventoryBalanceRow | null>(null);
   const [adjType, setAdjType] = useState<'ADD_PHYSICAL' | 'MORTALITY' | 'DAMAGE' | 'QUALITY_REJECT'>('ADD_PHYSICAL');
@@ -88,12 +99,13 @@ export function AdminInventoryPage() {
     plantVarietyId: '',
     nurseryLocationId: '',
     quantity: '100',
-    qcStatus: 'QC_PASSED',
+    qcStatus: 'PENDING_QC',
     readinessType: 'READY_NOW',
     reason: 'Received from nursery block',
   });
   const [inspectLot, setInspectLot] = useState<InventoryLotRow | null>(null);
   const [inspectQc, setInspectQc] = useState<'QC_PASSED' | 'QC_HOLD' | 'REJECTED'>('QC_PASSED');
+  const [inspectAcceptedQty, setInspectAcceptedQty] = useState('');
   const [inspectReason, setInspectReason] = useState('');
   const [transferLot, setTransferLot] = useState<InventoryLotRow | null>(null);
   const [transferToLoc, setTransferToLoc] = useState('');
@@ -128,7 +140,7 @@ export function AdminInventoryPage() {
       plantVarietyId: varieties[0]?.id ?? '',
       nurseryLocationId: locations[0]?.id ?? '',
       quantity: '100',
-      qcStatus: 'QC_PASSED',
+      qcStatus: 'PENDING_QC',
       readinessType: 'READY_NOW',
       reason: 'Received at nursery block',
     });
@@ -163,9 +175,17 @@ export function AdminInventoryPage() {
     setErr('');
     setSubmitting(true);
     try {
+      const parsedAccepted =
+        inspectQc === 'QC_PASSED' && inspectAcceptedQty.trim() !== ''
+          ? Number(inspectAcceptedQty)
+          : undefined;
       await apiFetch(`/admin/inventory/lots/${inspectLot.id}/inspect`, {
         method: 'POST',
-        body: JSON.stringify({ qcStatus: inspectQc, reason: inspectReason }),
+        body: JSON.stringify({
+          qcStatus: inspectQc,
+          reason: inspectReason,
+          acceptedQty: parsedAccepted,
+        }),
       });
       setInspectLot(null);
       setMsg(`Updated QC status for lot ${inspectLot.lotCode} to ${inspectQc}.`);
@@ -367,6 +387,7 @@ export function AdminInventoryPage() {
                 <th className="p-3.5">Variety</th>
                 <th className="p-3.5">Location / Season</th>
                 <th className="p-3.5">Physical</th>
+                <th className="p-3.5">Pending QC</th>
                 <th className="p-3.5">QC Approved</th>
                 <th className="p-3.5">Reserved (24h)</th>
                 <th className="p-3.5">Allocated</th>
@@ -378,17 +399,18 @@ export function AdminInventoryPage() {
             <tbody className="divide-y divide-stone-200/70">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="p-6 text-center text-[#17231C]/60">Loading inventory...</td>
+                  <td colSpan={10} className="p-6 text-center text-[#17231C]/60">Loading inventory...</td>
                 </tr>
               ) : balances.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-8 text-center text-[#17231C]/60">No inventory balances configured yet.</td>
+                  <td colSpan={10} className="p-8 text-center text-[#17231C]/60">No inventory balances configured yet.</td>
                 </tr>
               ) : (
                 balances.map((b) => {
                   const sellableNow =
                     b.readySellableQty ??
                     Math.max(0, b.qualityApprovedQty - b.safetyBufferQty - b.reservedQty - b.allocatedQty);
+                  const pendingQc = b.pendingQcQty ?? 0;
                   const lossTotal = (b.damagedQty ?? 0) + (b.mortalityQty ?? 0) + (b.rejectedQty ?? 0);
                   return (
                     <tr key={b.id} className="hover:bg-[#F6F4EC]/50">
@@ -404,6 +426,28 @@ export function AdminInventoryPage() {
                         <p>{b.physicalQty.toLocaleString()}</p>
                         {lossTotal > 0 && (
                           <p className="text-[10px] text-red-700">Loss/Dmg: {lossTotal.toLocaleString()}</p>
+                        )}
+                      </td>
+                      <td className="p-3.5 tabular-nums">
+                        <p className={pendingQc > 0 ? 'font-bold text-amber-800' : 'text-[#17231C]/60'}>
+                          {pendingQc.toLocaleString()}
+                        </p>
+                        {pendingQc > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLotFilter({
+                                plantVarietyId: b.plantVarietyId ?? b.plantVariety.id,
+                                seasonId: b.seasonId ?? b.season.id,
+                                nurseryLocationId: b.nurseryLocationId ?? b.nurseryLocation.id,
+                                label: `${b.plantVariety.name} • ${b.nurseryLocation.name}`,
+                              });
+                              setInvTab('LOTS');
+                            }}
+                            className="text-[10px] font-bold text-[#14452B] underline hover:text-[#0F3822]"
+                          >
+                            Inspect lots →
+                          </button>
                         )}
                       </td>
                       <td className="p-3.5 tabular-nums">
@@ -450,6 +494,20 @@ export function AdminInventoryPage() {
         </div>
       ) : (
         <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
+          {lotFilter && (
+            <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-950 flex items-center justify-between gap-2">
+              <span>
+                Filtered to <strong>{lotFilter.label}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setLotFilter(null)}
+                className="font-bold underline text-[#14452B]"
+              >
+                Show all lots
+              </button>
+            </div>
+          )}
           <table className="w-full text-left text-xs">
             <thead className="bg-[#F6F4EC] text-[#14452B] uppercase border-b border-stone-200">
               <tr>
@@ -462,12 +520,26 @@ export function AdminInventoryPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-200/70">
-              {lots.length === 0 ? (
+              {lots.filter((l) => {
+                if (!lotFilter) return true;
+                if (lotFilter.plantVarietyId && l.plantVarietyId !== lotFilter.plantVarietyId) return false;
+                if (lotFilter.seasonId && l.seasonId !== lotFilter.seasonId) return false;
+                if (lotFilter.nurseryLocationId && l.nurseryLocationId !== lotFilter.nurseryLocationId) return false;
+                return true;
+              }).length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-8 text-center text-[#17231C]/60">No nursery lots received yet. Click "Receive lot" above.</td>
+                  <td colSpan={6} className="p-8 text-center text-[#17231C]/60">No nursery lots match this filter.</td>
                 </tr>
               ) : (
-                lots.map((l) => (
+                lots
+                  .filter((l) => {
+                    if (!lotFilter) return true;
+                    if (lotFilter.plantVarietyId && l.plantVarietyId !== lotFilter.plantVarietyId) return false;
+                    if (lotFilter.seasonId && l.seasonId !== lotFilter.seasonId) return false;
+                    if (lotFilter.nurseryLocationId && l.nurseryLocationId !== lotFilter.nurseryLocationId) return false;
+                    return true;
+                  })
+                  .map((l) => (
                   <tr key={l.id} className="hover:bg-[#F6F4EC]/50">
                     <td className="p-3.5 font-mono font-bold text-[#14452B]">{l.lotCode}</td>
                     <td className="p-3.5">
@@ -485,7 +557,8 @@ export function AdminInventoryPage() {
                           type="button"
                           onClick={() => {
                             setInspectLot(l);
-                            setInspectQc((l.qcStatus as 'QC_PASSED' | 'QC_HOLD' | 'REJECTED') || 'QC_PASSED');
+                            setInspectQc((l.qcStatus as 'QC_PASSED' | 'QC_HOLD' | 'REJECTED') === 'REJECTED' ? 'REJECTED' : 'QC_PASSED');
+                            setInspectAcceptedQty(String(l.availableQty));
                             setInspectReason('');
                           }}
                           className="px-2.5 py-1.5 rounded-lg border border-[#14452B]/30 text-[#14452B] font-semibold"
@@ -670,16 +743,16 @@ export function AdminInventoryPage() {
               </div>
               <div>
                 <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
-                  Quality Approved
+                  Quality Approved (Lot-Backed)
                 </label>
                 <input
                   type="number"
                   min={0}
-                  required
+                  disabled
                   value={editForm.qualityApprovedQty}
-                  onChange={(e) => setEditForm((f) => ({ ...f, qualityApprovedQty: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm font-bold tabular-nums"
+                  className="w-full px-3 py-2 rounded-xl bg-stone-100 border border-stone-200 text-sm font-bold tabular-nums text-[#17231C]/60 cursor-not-allowed"
                 />
+                <p className="text-[10px] text-[#17231C]/60 mt-0.5">Derived from QC_PASSED Nursery Lots — use Inspect lot to approve.</p>
               </div>
               <div>
                 <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
@@ -813,12 +886,12 @@ export function AdminInventoryPage() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold mb-1">QC Status</label>
+              <label className="block font-semibold mb-1">Initial QC Status</label>
               <select value={lotForm.qcStatus} onChange={(e) => setLotForm({ ...lotForm, qcStatus: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-stone-300">
-                <option value="QC_PASSED">QC Passed</option>
-                <option value="PENDING_QC">Pending QC</option>
+                <option value="PENDING_QC">Pending QC (Requires Inspection)</option>
                 <option value="QC_HOLD">QC Hold</option>
               </select>
+              <p className="text-[10px] text-[#17231C]/60 mt-0.5">Received lots must pass physical inspection via Inspect lot before becoming sellable.</p>
             </div>
             <div className="sm:col-span-2">
               <label className="block font-semibold mb-1">Stock Readiness Type</label>
@@ -850,6 +923,21 @@ export function AdminInventoryPage() {
               <option value="REJECTED">Rejected</option>
             </select>
           </div>
+          {inspectQc === 'QC_PASSED' && inspectLot && (
+            <div>
+              <label className="block font-semibold mb-1">
+                Accepted Quantity (Max {inspectLot.availableQty}; leave full for entire lot)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={inspectLot.availableQty}
+                value={inspectAcceptedQty}
+                onChange={(e) => setInspectAcceptedQty(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-stone-300"
+              />
+            </div>
+          )}
           <div>
             <label className="block font-semibold mb-1">Inspection Reason *</label>
             <textarea required rows={2} value={inspectReason} onChange={(e) => setInspectReason(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-stone-300" />
