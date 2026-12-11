@@ -675,7 +675,7 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
 
     // Reconcile unverified legacy aggregate inventory balances (with 0 lots) into PENDING_QC lots
     // Keyed by full source_balance_id (preserving existing LEGACY-QC-000000 and avoiding prefix collisions).
-    let reconcile_legacy_stock_sql = r#"
+    let backfill_source_balance_sql = r#"
         UPDATE inventory_lots il
         SET source_balance_id = ib.id
         FROM inventory_balances ib
@@ -684,7 +684,10 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
           AND il.season_id = ib.season_id
           AND il.plant_variety_id = ib.plant_variety_id
           AND il.nursery_location_id = ib.nursery_location_id;
+    "#;
+    sqlx::query(backfill_source_balance_sql).execute(pool).await?;
 
+    let reconcile_legacy_stock_sql = r#"
         WITH legacy_balances AS (
             SELECT ib.id AS balance_id,
                    ib.season_id,
