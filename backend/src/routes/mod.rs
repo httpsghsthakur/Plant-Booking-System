@@ -4,6 +4,7 @@ pub mod auth;
 pub mod bookings;
 pub mod catalogue;
 pub mod health;
+pub mod notebook_import;
 pub mod translation;
 
 use std::sync::Arc;

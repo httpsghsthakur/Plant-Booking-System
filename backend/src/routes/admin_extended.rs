@@ -909,6 +909,18 @@ pub async fn stage_import(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(req.base64_data.trim())
         .map_err(|_| AppError::bad_request("INVALID_FILE", "Could not decode uploaded file."))?;
+
+    if req.import_type == "NOTEBOOK_ORDERS" {
+        let data = crate::routes::notebook_import::stage_notebook_orders(
+            &state.pool,
+            &req.filename,
+            &bytes,
+            auth.user_id,
+        )
+        .await?;
+        return Ok(Json(json!({ "ok": true, "data": data })));
+    }
+
     let text = String::from_utf8_lossy(&bytes);
 
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -1001,18 +1013,45 @@ pub async fn confirm_import(
     auth.require_permission("import:commit")?;
 
     let mut tx = state.pool.begin().await?;
-    let job = sqlx::query("SELECT status, payload_json FROM import_jobs WHERE id = $1 FOR UPDATE")
+    let job = sqlx::query("SELECT import_type, status, payload_json FROM import_jobs WHERE id = $1 FOR UPDATE")
         .bind(job_id)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| AppError::not_found("IMPORT_NOT_FOUND", "Import job not found."))?;
 
+    let import_type: String = job.try_get("import_type")?;
     let status: String = job.try_get("status")?;
     if status == "CONFIRMED" {
         return Err(AppError::conflict("ALREADY_CONFIRMED", "Import job has already been confirmed."));
     }
 
     let payload: Value = job.try_get("payload_json")?;
+    if import_type == "NOTEBOOK_ORDERS" {
+        let receipt = crate::routes::notebook_import::confirm_notebook_orders(
+            &mut tx,
+            job_id,
+            payload,
+            auth.user_id,
+            &auth.roles.join(","),
+        )
+        .await?;
+        sqlx::query("UPDATE import_jobs SET status = 'CONFIRMED', confirmed_at = NOW() WHERE id = $1")
+            .bind(job_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        write_audit(
+            &state.pool,
+            auth.user_id,
+            &auth.roles.join(","),
+            "NOTEBOOK_IMPORT_CONFIRMED",
+            "ImportJob",
+            &job_id.to_string(),
+            Some(receipt.clone()),
+        )
+        .await;
+        return Ok(Json(json!({ "ok": true, "data": receipt })));
+    }
     let rows = payload.as_array().cloned().unwrap_or_default();
     let mut processed = 0i32;
 

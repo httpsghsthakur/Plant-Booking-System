@@ -1827,19 +1827,84 @@ export function AdminCustomersPage() {
   );
 }
 
+interface NotebookOrderPreview {
+  notebookOrderRef: string;
+  originalOrderDateIst: string;
+  seasonName: string;
+  customerName: string;
+  email?: string | null;
+  mobile: string;
+  computedTotalPaise: string;
+  requiredAdvancePaise: string;
+  reportedPaymentPaise: string;
+  customerAction: string;
+  stockEffect: string;
+  expectedBookingStatus: string;
+  duplicateStatus: string;
+  items: Array<{ lineRef: string; varietyName: string; quantity: number }>;
+  payments: Array<{ paymentRef: string; amountPaise: string; transactionReference: string }>;
+}
+
+interface ImportReceipt {
+  processedRows: number;
+  importedOrders?: number;
+  skippedDuplicates?: number;
+  needsReviewCount?: number;
+  reportedPaymentsCount?: number;
+}
+
+const NOTEBOOK_TEMPLATE_CSV = [
+  'row_type,notebook_order_ref,original_order_date_ist,season_code,customer_name,email,mobile,delivery_preference,delivery_address,pincode,promised_date,agreed_total_inr,notes,line_ref,variety_sku,quantity,unit_price_inr,lot_code,payment_ref,payment_date,amount_inr,payment_method,transaction_reference,receiving_account_alias,payment_note',
+  'ORDER,NB-2026-0001,2026-12-11 11:00,WIN-2026-27,Sample Orchardist,grower@example.com,9876543210,TRANSPORTER_DELIVERY,"Village Shalimar, Kishtwar",182204,2026-12-28,10000,Notebook Page 12,,,,,,,,,,,,,',
+  'ITEM,NB-2026-0001,,,,,,,,,,,,L1,CHANDLER,10,700,, , , , , , ,',
+  'ITEM,NB-2026-0001,,,,,,,,,,,,L2,LOCAL-WALNUT,5,600,,,,,,,,,,',
+  'PAYMENT,NB-2026-0001,,,,,,,,,,,,,,,,,,P1,2026-12-11,1000,UPI,UTR429800001111,,10% advance reported in notebook',
+].join('\n');
+
+const NOTEBOOK_STAGING_FIXTURES_CSV = [
+  'row_type,notebook_order_ref,original_order_date_ist,season_code,customer_name,email,mobile,delivery_preference,delivery_address,pincode,promised_date,agreed_total_inr,notes,line_ref,variety_sku,quantity,unit_price_inr,lot_code,payment_ref,payment_date,amount_inr,payment_method,transaction_reference,receiving_account_alias,payment_note',
+  'ORDER,STG-NB-10K-UNVERIFIED,2026-12-11 10:00,WIN-2026-27,Fixture Zero/Unverified,fixture1@example.com,9000000001,SELF_PICKUP,Kishtwar Nursery,182204,,10000,Staging ₹10k unverified,,,,,,,,,,,,,',
+  'ITEM,STG-NB-10K-UNVERIFIED,,,,,,,,,,,,L1,CHANDLER,10,1000,,,,,,,,,,',
+  'PAYMENT,STG-NB-10K-UNVERIFIED,,,,,,,,,,,,,,,,,,P1,2026-12-11,1000,UPI,STGUTR100001,,Reported only (must stay unconfirmed)',
+  'ORDER,STG-NB-10K-SPLIT,2026-12-11 10:15,WIN-2026-27,Fixture 5pct+5pct,fixture2@example.com,9000000002,SELF_PICKUP,Kishtwar Nursery,182204,,10000,Staging 5%+5% split payments,,,,,,,,,,,,,',
+  'ITEM,STG-NB-10K-SPLIT,,,,,,,,,,,,L1,CHANDLER,10,1000,,,,,,,,,,',
+  'PAYMENT,STG-NB-10K-SPLIT,,,,,,,,,,,,,,,,,,P1,2026-12-11,500,UPI,STGUTR100002A,,First 5% (500)',
+  'PAYMENT,STG-NB-10K-SPLIT,,,,,,,,,,,,,,,,,,P2,2026-12-11,500,BANK_TRANSFER,STGUTR100002B,,Second 5% (500)',
+  'ORDER,STG-NB-NOEMAIL,2026-12-11 10:30,WIN-2026-27,Fixture No Email,,9000000003,SELF_PICKUP,Kishtwar Nursery,182204,,10000,Staff-managed customer without email,,,,,,,,,,,,,',
+  'ITEM,STG-NB-NOEMAIL,,,,,,,,,,,,L1,CHANDLER,10,1000,,,,,,,,,,',
+  'ORDER,STG-NB-EXPIRED,2026-11-01 10:30,WIN-2026-27,Fixture Expired Hold,fixture4@example.com,9000000004,SELF_PICKUP,Kishtwar Nursery,182204,,10000,Historical expired hold goes to review,,,,,,,,,,,,,',
+  'ITEM,STG-NB-EXPIRED,,,,,,,,,,,,L1,CHANDLER,10,1000,,,,,,,,,,',
+].join('\n');
+
 export function AdminImportsPage() {
+  const [importMode, setImportMode] = useState<'NOTEBOOK_ORDERS' | 'HISTORICAL_BOOKINGS'>('NOTEBOOK_ORDERS');
   const [file, setFile] = useState<File | null>(null);
   const [job, setJob] = useState<{
     id: string;
+    importType?: string;
     totalRows: number;
     validRows: number;
     errorRows: number;
-    errors: Array<{ rowNumber: number; field: string; message: string }>;
+    duplicateSkips?: number;
+    totalReportedPaise?: string;
+    ordersPreview?: NotebookOrderPreview[];
+    errors: Array<{ rowNumber: number; orderRef?: string; field: string; message: string }>;
   } | null>(null);
+  const [receipt, setReceipt] = useState<ImportReceipt | null>(null);
   const [reviewedErrors, setReviewedErrors] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const downloadCsv = (filename: string, content: string) => {
+    const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const handleStage = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1850,6 +1915,7 @@ export function AdminImportsPage() {
     setBusy(true);
     setErr('');
     setMsg('');
+    setReceipt(null);
     setReviewedErrors(false);
     try {
       const base64Data = await new Promise<string>((resolve) => {
@@ -1859,7 +1925,7 @@ export function AdminImportsPage() {
       });
       const res = await apiFetch<NonNullable<typeof job>>('/admin/imports/stage', {
         method: 'POST',
-        body: JSON.stringify({ importType: 'HISTORICAL_BOOKINGS', filename: file.name, base64Data }),
+        body: JSON.stringify({ importType: importMode, filename: file.name, base64Data }),
       });
       setJob(res);
     } catch (e) {
@@ -1874,12 +1940,19 @@ export function AdminImportsPage() {
     setBusy(true);
     setErr('');
     try {
-      const res = await apiFetch<{ processedRows: number }>(`/admin/imports/${job.id}/confirm`, { method: 'POST' });
-      setMsg(`Imported ${res.processedRows} historical records without altering current-season inventory.`);
+      const res = await apiFetch<ImportReceipt>(`/admin/imports/${job.id}/confirm`, { method: 'POST' });
+      setReceipt(res);
+      if (importMode === 'NOTEBOOK_ORDERS') {
+        setMsg(
+          `Committed ${res.importedOrders ?? res.processedRows} notebook orders (${res.reportedPaymentsCount ?? 0} reported payments queued for verification). No automatic emails sent.`,
+        );
+      } else {
+        setMsg(`Imported ${res.processedRows} historical records without altering current-season inventory.`);
+      }
       setJob(null);
       setFile(null);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed to confirm historical import.');
+      setErr(e instanceof Error ? e.message : 'Failed to confirm import.');
     } finally {
       setBusy(false);
     }
@@ -1888,73 +1961,201 @@ export function AdminImportsPage() {
   const canConfirm = Boolean(job && job.validRows > 0 && (job.errorRows === 0 || reviewedErrors));
 
   return (
-    <div className="space-y-5 max-w-3xl">
-      <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
-        <FileSpreadsheet className="w-6 h-6 text-[#14452B]" /> CSV Imports
-      </h1>
-      {msg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">{msg}</div>}
-      {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm">{err}</div>}
-      <form onSubmit={handleStage} className="bg-white rounded-2xl border border-stone-200 p-6 space-y-4 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs text-[#17231C]/75">
-            Upload a UTF-8 CSV file (columns: <code>customer_name,mobile,season,variety,quantity,amount</code>). Dry-run validation runs before any historical records are written.
+    <div className="space-y-5 max-w-5xl">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
+          <FileSpreadsheet className="w-6 h-6 text-[#14452B]" /> CSV Imports
+        </h1>
+        <div className="flex gap-2 text-xs">
+          {(
+            [
+              ['NOTEBOOK_ORDERS', 'Notebook Orders'],
+              ['HISTORICAL_BOOKINGS', 'Historical Archive'],
+            ] as const
+          ).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => {
+                setImportMode(mode);
+                setJob(null);
+                setReceipt(null);
+                setErr('');
+                setMsg('');
+              }}
+              className={`px-3.5 py-1.5 rounded-full font-semibold border ${
+                importMode === mode ? 'bg-[#14452B] text-white border-[#14452B]' : 'bg-white border-stone-200'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {msg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-semibold">{msg}</div>}
+      {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm font-semibold">{err}</div>}
+
+      {receipt && importMode === 'NOTEBOOK_ORDERS' && (
+        <div className="bg-white rounded-2xl border border-emerald-300 p-5 space-y-2 text-xs">
+          <p className="font-bold text-sm text-[#14452B]">Notebook Import Receipt</p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#F6F4EC] p-3 rounded-xl">
+            <div><span className="text-[#17231C]/60">Imported Orders</span><p className="font-bold text-sm">{receipt.importedOrders ?? 0}</p></div>
+            <div><span className="text-[#17231C]/60">Skipped Duplicates</span><p className="font-bold text-sm">{receipt.skippedDuplicates ?? 0}</p></div>
+            <div><span className="text-[#17231C]/60">Needs Review (Hold/Stock)</span><p className="font-bold text-sm text-amber-800">{receipt.needsReviewCount ?? 0}</p></div>
+            <div><span className="text-[#17231C]/60">Reported Payments Queued</span><p className="font-bold text-sm text-[#14452B]">{receipt.reportedPaymentsCount ?? 0}</p></div>
+          </div>
+          <p className="text-[#17231C]/75">
+            Next step: Authorized staff must verify reported payments in <strong>Payments</strong> before any booking is confirmed, and invite customers to claim accounts explicitly.
           </p>
+        </div>
+      )}
+
+      <form onSubmit={handleStage} className="bg-white rounded-2xl border border-stone-200 p-6 space-y-4 shadow-xs">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          {importMode === 'NOTEBOOK_ORDERS' ? (
+            <div className="space-y-1 text-xs text-[#17231C]/75 max-w-2xl">
+              <p className="font-bold text-sm text-[#14452B]">Notebook Orders CSV (ORDER, ITEM, PAYMENT rows grouped by NotebookOrderRef)</p>
+              <p>
+                Turns paper-notebook orders into real bookings without double-counting money or stock. Imported payments start as <strong>Reported / needs verification</strong> and never auto-confirm or send customer emails.
+              </p>
+            </div>
+          ) : (
+            <p className="text-xs text-[#17231C]/75">
+              Upload a UTF-8 CSV file (columns: <code>customer_name,mobile,season,variety,quantity,amount</code>). Dry-run validation runs before any historical records are written.
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {importMode === 'NOTEBOOK_ORDERS' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => downloadCsv('kgn-notebook-orders-template.csv', NOTEBOOK_TEMPLATE_CSV)}
+                  className="px-3 py-1.5 rounded-lg border border-[#14452B]/30 text-[#14452B] text-xs font-semibold hover:bg-[#E7F2EA]"
+                >
+                  Download template
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadCsv('kgn-notebook-staging-fixtures.csv', NOTEBOOK_STAGING_FIXTURES_CSV)}
+                  className="px-3 py-1.5 rounded-lg border border-stone-300 text-[#17231C] text-xs font-semibold hover:bg-stone-100"
+                >
+                  Download staging fixtures CSV
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  downloadCsv(
+                    'kgn-historical-import-template.csv',
+                    'customer_name,mobile,season,variety,quantity,amount\nSample Grower,9876543210,Autumn 2025,Chandler,50,22500\n',
+                  )
+                }
+                className="px-3 py-1.5 rounded-lg border border-[#14452B]/30 text-[#14452B] text-xs font-semibold hover:bg-[#E7F2EA]"
+              >
+                Download Sample CSV Template
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <input type="file" accept=".csv" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="text-sm" />
           <button
-            type="button"
-            onClick={() => {
-              const csv = 'customer_name,mobile,season,variety,quantity,amount\nSample Grower,9876543210,Autumn 2025,Chandler,50,22500\n';
-              const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url;
-              a.download = 'kgn-historical-import-template.csv';
-              a.click();
-              URL.revokeObjectURL(url);
-            }}
-            className="px-3 py-1.5 rounded-lg border border-[#14452B]/30 text-[#14452B] text-xs font-semibold hover:bg-[#E7F2EA]"
+            type="submit"
+            disabled={busy}
+            className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white text-xs font-bold disabled:opacity-60"
           >
-            Download Sample CSV Template
+            {busy ? 'Validating...' : importMode === 'NOTEBOOK_ORDERS' ? 'Dry run' : 'Dry-Run Validate'}
           </button>
         </div>
-        <input type="file" accept=".csv" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="text-sm" />
-        <button
-          type="submit"
-          disabled={busy}
-          className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white text-xs font-bold disabled:opacity-60"
-        >
-          {busy ? 'Validating...' : 'Dry-Run Validate'}
-        </button>
       </form>
+
       {job && (
-        <div className="bg-white rounded-2xl border border-stone-200 p-6 space-y-3 text-xs">
-          <div className="grid grid-cols-3 gap-3 bg-[#F6F4EC] p-3 rounded-xl">
-            <div><span className="text-[#17231C]/60">Total Rows</span><p className="font-bold text-sm">{job.totalRows}</p></div>
-            <div><span className="text-[#17231C]/60">Valid Rows</span><p className="font-bold text-sm text-emerald-800">{job.validRows}</p></div>
-            <div><span className="text-[#17231C]/60">Error / Duplicate Rows</span><p className="font-bold text-sm text-red-700">{job.errorRows}</p></div>
+        <div className="bg-white rounded-2xl border border-stone-200 p-6 space-y-4 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#F6F4EC] p-3 rounded-xl">
+            <div><span className="text-[#17231C]/60">Total CSV Rows</span><p className="font-bold text-sm">{job.totalRows}</p></div>
+            <div><span className="text-[#17231C]/60">{importMode === 'NOTEBOOK_ORDERS' ? 'Valid Orders' : 'Valid Rows'}</span><p className="font-bold text-sm text-emerald-800">{job.validRows}</p></div>
+            <div><span className="text-[#17231C]/60">Errors / Conflicts</span><p className="font-bold text-sm text-red-700">{job.errorRows}</p></div>
+            <div>
+              <span className="text-[#17231C]/60">{importMode === 'NOTEBOOK_ORDERS' ? 'Duplicate Skips / Reported ₹' : 'Status'}</span>
+              <p className="font-bold text-sm">
+                {importMode === 'NOTEBOOK_ORDERS'
+                  ? `${job.duplicateSkips ?? 0} skipped · ${formatInrFromPaise(job.totalReportedPaise || '0')}`
+                  : 'Staged'}
+              </p>
+            </div>
           </div>
+
+          {job.ordersPreview && job.ordersPreview.length > 0 && (
+            <div className="overflow-x-auto border border-stone-200 rounded-xl">
+              <table className="w-full text-left text-[11px]">
+                <thead className="bg-[#F6F4EC] text-[#14452B] uppercase">
+                  <tr>
+                    <th className="p-2.5">Notebook Ref</th>
+                    <th className="p-2.5">Customer &amp; Account Action</th>
+                    <th className="p-2.5">Items &amp; Total</th>
+                    <th className="p-2.5">Reported Payments</th>
+                    <th className="p-2.5">Stock &amp; Status Preview</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-200">
+                  {job.ordersPreview.map((op) => (
+                    <tr key={op.notebookOrderRef}>
+                      <td className="p-2.5 font-mono font-bold">
+                        {op.notebookOrderRef}
+                        <div className="text-[10px] font-normal text-[#17231C]/65">{op.originalOrderDateIst}</div>
+                      </td>
+                      <td className="p-2.5">
+                        <p className="font-semibold">{op.customerName}</p>
+                        <p className="text-[#17231C]/65">{op.email || 'No email'} · {op.mobile}</p>
+                        <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-stone-100 font-semibold">
+                          {op.customerAction}
+                        </span>
+                      </td>
+                      <td className="p-2.5">
+                        <p>{op.items.map((i) => `${i.quantity} ${i.varietyName}`).join(', ')}</p>
+                        <p className="font-bold">{formatInrFromPaise(op.computedTotalPaise)} (10%: {formatInrFromPaise(op.requiredAdvancePaise)})</p>
+                      </td>
+                      <td className="p-2.5">
+                        <p className="font-bold">{formatInrFromPaise(op.reportedPaymentPaise)} reported</p>
+                        <p className="text-amber-800">₹0 verified until reviewed</p>
+                      </td>
+                      <td className="p-2.5">
+                        <p className="font-semibold">{op.duplicateStatus === 'DUPLICATE_SKIP' ? 'DUPLICATE_SKIP' : op.stockEffect}</p>
+                        <p className="text-[#17231C]/65">{op.expectedBookingStatus}</p>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
           {job.errors.length > 0 && (
             <div className="space-y-2">
-              <p className="font-bold text-red-800">Row-by-row Errors &amp; Duplicate Reasons:</p>
+              <p className="font-bold text-red-800">Row-by-row Errors &amp; Duplicate/Conflict Reasons:</p>
               <ul className="text-red-700 list-disc pl-5 space-y-1 max-h-48 overflow-y-auto">
                 {job.errors.map((e, idx) => (
                   <li key={`${e.rowNumber}-${e.field}-${idx}`}>
-                    Row {e.rowNumber} ({e.field}): {e.message}
+                    Row {e.rowNumber}{e.orderRef ? ` [${e.orderRef}]` : ''} ({e.field}): {e.message}
                   </li>
                 ))}
               </ul>
               <label className="flex items-center gap-2 font-semibold text-[#17231C] pt-1">
                 <input type="checkbox" checked={reviewedErrors} onChange={(e) => setReviewedErrors(e.target.checked)} />
-                I have reviewed the row errors above and want to import only the {job.validRows} valid rows.
+                I have reviewed the row errors above and want to commit only the {job.validRows} valid records.
               </label>
             </div>
           )}
+
           <button
             type="button"
             disabled={!canConfirm || busy}
             onClick={handleConfirm}
             className="px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold disabled:opacity-50"
           >
-            {busy ? 'Importing...' : 'Confirm import'}
+            {busy ? 'Importing...' : importMode === 'NOTEBOOK_ORDERS' ? 'Commit valid batch' : 'Confirm import'}
           </button>
         </div>
       )}

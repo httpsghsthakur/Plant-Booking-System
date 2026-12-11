@@ -518,6 +518,15 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             ADD COLUMN IF NOT EXISTS payment_reference TEXT,
             ADD COLUMN IF NOT EXISTS amount_inr TEXT,
             ADD COLUMN IF NOT EXISTS payment_date TEXT;"#,
+        r#"ALTER TABLE customers
+            ADD COLUMN IF NOT EXISTS account_claim_status TEXT NOT NULL DEFAULT 'UNCLAIMED',
+            ADD COLUMN IF NOT EXISTS identity_conflict_reason TEXT;"#,
+        r#"ALTER TABLE bookings
+            ADD COLUMN IF NOT EXISTS notebook_payload_hash TEXT,
+            ADD COLUMN IF NOT EXISTS imported_by TEXT,
+            ADD COLUMN IF NOT EXISTS imported_at TIMESTAMPTZ;"#,
+        r#"ALTER TABLE payments
+            ADD COLUMN IF NOT EXISTS external_payment_ref TEXT UNIQUE;"#,
         r#"CREATE TABLE IF NOT EXISTS booking_documents (
             id UUID PRIMARY KEY,
             booking_id UUID NOT NULL REFERENCES bookings(id) ON DELETE RESTRICT,
@@ -731,6 +740,19 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     let publish_v2_policy_sql = r#"
         DO $$
         BEGIN
+            IF NOT EXISTS (SELECT 1 FROM policy_versions WHERE version_code = 'UNKNOWN-NOTEBOOK') THEN
+                INSERT INTO policy_versions (id, version_code, title, title_hi, content_en, content_hi, is_current, published_at)
+                VALUES (
+                    '00000000-0000-0000-0000-000000000000',
+                    'UNKNOWN-NOTEBOOK',
+                    'Historical / Offline Notebook Terms (Not Online-Accepted)',
+                    'ऐतिहासिक / ऑफ़लाइन नोटबुक शर्तें',
+                    'Imported from nursery paper notebook. Online policy acceptance was not recorded at original order time; staff must review terms before changes or refunds.',
+                    'नर्सरी पेपर नोटबुक से आयातित। मूल ऑर्डर के समय ऑनलाइन नीति स्वीकृति दर्ज नहीं की गई थी; बदलाव या रिफंड से पहले स्टाफ समीक्षा आवश्यक है।',
+                    false,
+                    NOW()
+                );
+            END IF;
             IF NOT EXISTS (SELECT 1 FROM policy_versions WHERE version_code = 'v2.0-2026') THEN
                 UPDATE policy_versions SET is_current = false WHERE is_current = true;
                 INSERT INTO policy_versions (id, version_code, title, title_hi, content_en, content_hi, is_current, published_at)
