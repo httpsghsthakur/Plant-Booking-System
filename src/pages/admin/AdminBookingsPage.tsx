@@ -20,6 +20,8 @@ interface AdminBookingRow {
   paymentStatus: string;
   fulfilmentStatus: string;
   deliveryPreference?: string;
+  deliveryChargePaise?: string | null;
+  deliveryChargeStatus?: string;
   operationalHoldReason?: string | null;
   reservationExpiresAt?: string;
   totalPaise: string;
@@ -440,7 +442,13 @@ export function AdminBookingsPage() {
                     <td className="p-3">
                       <span className={`px-2 py-0.5 rounded-full font-semibold ${badgeClass}`}>{disp.label}</span>
                     </td>
-                    <td className="p-3">{getPaymentStatusDisplay(b.paymentStatus)}</td>
+                    <td className="p-3">
+                      {getPaymentStatusDisplay(b.paymentStatus, {
+                        deliveryPreference: b.deliveryPreference,
+                        deliveryChargeStatus: b.deliveryChargeStatus,
+                        deliveryChargePaise: b.deliveryChargePaise,
+                      })}
+                    </td>
                     <td className="p-3">{getFulfilmentStatusDisplay(b.fulfilmentStatus)}</td>
                     <td className="p-3">
                       <button
@@ -485,7 +493,13 @@ export function AdminBookingsPage() {
               </div>
               <div className="p-3 rounded-xl bg-[#F6F4EC] border border-stone-200">
                 <p className="text-[11px] text-[#17231C]/60 uppercase font-bold">Payment status</p>
-                <p className="font-bold text-sm mt-1">{getPaymentStatusDisplay(detail.paymentStatus)}</p>
+                <p className="font-bold text-sm mt-1">
+                  {getPaymentStatusDisplay(detail.paymentStatus, {
+                    deliveryPreference: detail.deliveryPreference,
+                    deliveryChargeStatus: detail.deliveryChargeStatus,
+                    deliveryChargePaise: detail.deliveryChargePaise,
+                  })}
+                </p>
               </div>
               <div className="p-3 rounded-xl bg-[#F6F4EC] border border-stone-200">
                 <p className="text-[11px] text-[#17231C]/60 uppercase font-bold">Plant readiness</p>
@@ -649,7 +663,8 @@ export function AdminBookingsPage() {
                   onClick={() => {
                     setPayForm((p) => ({
                       ...p,
-                      amountInr: ((Number(detail.outstandingPaise ?? detail.totalPaise) || 0) / 100).toString(),
+                      amountInr: '',
+                      transactionReference: '',
                     }));
                     setShowRecordPay(true);
                   }}
@@ -776,6 +791,69 @@ export function AdminBookingsPage() {
         subtitle="Uses the exact same bank verification & ledger rules."
       >
         <form onSubmit={submitDirectPayment} className="space-y-3 text-xs">
+          {detail?.payments.some((p) => ['SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION'].includes(p.status)) && (
+            <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 font-semibold">
+              This booking has a pending customer payment proof. If you are verifying that transfer, use the Payment Verification Queue instead of recording a duplicate manual receipt.
+            </div>
+          )}
+          {detail && (() => {
+            const reqAdvPaise = Number(detail.requiredAdvancePaise ?? Math.round(Number(detail.subtotalPaise ?? detail.totalPaise ?? 0) * 0.1));
+            const netCredPaise = Number(detail.netVerifiedPaise ?? 0);
+            const advRemainingPaise = Math.max(0, reqAdvPaise - netCredPaise);
+            const outPaise = Math.max(0, Number(detail.outstandingPaise ?? 0));
+            const formatInputInr = (paise: number) => (paise % 100 === 0 ? String(paise / 100) : (paise / 100).toFixed(2));
+            const advTargetPaise = advRemainingPaise > 0 ? advRemainingPaise : reqAdvPaise;
+            const advInr = formatInputInr(advTargetPaise);
+            const remInr = formatInputInr(outPaise);
+            return (
+              <div className="p-3 rounded-xl bg-[#F6F4EC] border border-stone-200 space-y-2">
+                <div className="flex flex-wrap justify-between gap-2 text-[11px] text-[#17231C]/75">
+                  <span>10% Advance: <strong className="text-[#17231C]">{formatInrFromPaise(reqAdvPaise)}</strong></span>
+                  <span>Credited: <strong className="text-emerald-800">{formatInrFromPaise(netCredPaise)}</strong></span>
+                  <span>Remaining: <strong className="text-amber-900">{formatInrFromPaise(outPaise)}</strong></span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {advTargetPaise > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPayForm((p) => ({ ...p, amountInr: advInr, notes: '10% advance received at nursery / over call' }))}
+                      className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
+                        payForm.amountInr === advInr
+                          ? 'bg-[#14452B] text-white border-[#14452B]'
+                          : 'bg-white text-[#14452B] border-[#14452B]/30 hover:bg-[#E7F2EA]'
+                      }`}
+                    >
+                      {advRemainingPaise > 0 && netCredPaise > 0 ? 'Remaining 10% Advance' : '10% Advance'} ({formatInrFromPaise(advTargetPaise)})
+                    </button>
+                  )}
+                  {outPaise > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPayForm((p) => ({ ...p, amountInr: remInr, notes: 'Remaining balance received at nursery / over call' }))}
+                      className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
+                        payForm.amountInr === remInr
+                          ? 'bg-[#14452B] text-white border-[#14452B]'
+                          : 'bg-white text-[#14452B] border-[#14452B]/30 hover:bg-[#E7F2EA]'
+                      }`}
+                    >
+                      Remaining Payment ({formatInrFromPaise(outPaise)})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPayForm((p) => ({ ...p, amountInr: '', notes: 'Recorded at nursery / over call' }))}
+                    className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
+                      payForm.amountInr !== advInr && payForm.amountInr !== remInr
+                        ? 'bg-[#14452B] text-white border-[#14452B]'
+                        : 'bg-white text-[#17231C] border-stone-300 hover:bg-stone-50'
+                    }`}
+                  >
+                    Custom Amount
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-semibold mb-1">Method</label>
@@ -795,7 +873,9 @@ export function AdminBookingsPage() {
               <input
                 type="number"
                 step="0.01"
+                min="0.01"
                 required
+                placeholder="Enter exact bank-credited amount"
                 value={payForm.amountInr}
                 onChange={(e) => setPayForm({ ...payForm, amountInr: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-stone-300"
