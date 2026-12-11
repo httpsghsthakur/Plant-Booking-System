@@ -117,7 +117,7 @@ SET reserved_qty = 0,
 -- 5. ENSURE PUBLIC BOOKING & DISPATCH REMAIN PAUSED UNTIL OWNER APPROVAL
 UPDATE seasons
 SET status = CASE WHEN status::text = 'OPEN' THEN 'PAUSED'::"SeasonStatus" ELSE status END,
-    dispatch_status = CASE WHEN dispatch_status::text = 'OPEN' THEN 'PAUSED'::"SeasonDispatchStatus" ELSE dispatch_status END,
+    dispatch_status = CASE WHEN dispatch_status::text = 'OPEN' THEN 'PAUSED'::"DispatchOperationalStatus" ELSE dispatch_status END,
     updated_at = NOW()
 WHERE is_archived = false;
 
