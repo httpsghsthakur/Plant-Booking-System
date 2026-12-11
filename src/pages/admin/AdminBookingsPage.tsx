@@ -182,12 +182,14 @@ export function AdminBookingsPage() {
 
   // Record received payment modal (for call/farm visit)
   const [showRecordPay, setShowRecordPay] = useState(false);
+  const [recordingPay, setRecordingPay] = useState(false);
   const [payForm, setPayForm] = useState({
     paymentMethod: 'CASH_AT_NURSERY',
     amountInr: '',
     transactionReference: '',
     paymentDate: new Date().toISOString().slice(0, 10),
     notes: 'Recorded at nursery / over call',
+    confirmed: false,
   });
 
   const load = () => {
@@ -304,6 +306,11 @@ export function AdminBookingsPage() {
       setActionErr('Enter a valid positive amount in ₹.');
       return;
     }
+    if (!payForm.confirmed) {
+      setActionErr('Please confirm the exact bank/cash-credited amount before posting to the ledger.');
+      return;
+    }
+    setRecordingPay(true);
     try {
       await apiFetch(`/admin/bookings/${detail.id}/record-payment`, {
         method: 'POST',
@@ -322,6 +329,8 @@ export function AdminBookingsPage() {
       load();
     } catch (err) {
       setActionErr(err instanceof Error ? err.message : 'Failed to record payment');
+    } finally {
+      setRecordingPay(false);
     }
   };
 
@@ -665,6 +674,7 @@ export function AdminBookingsPage() {
                       ...p,
                       amountInr: '',
                       transactionReference: '',
+                      confirmed: false,
                     }));
                     setShowRecordPay(true);
                   }}
@@ -816,7 +826,7 @@ export function AdminBookingsPage() {
                   {advTargetPaise > 0 && (
                     <button
                       type="button"
-                      onClick={() => setPayForm((p) => ({ ...p, amountInr: advInr, notes: '10% advance received at nursery / over call' }))}
+                      onClick={() => setPayForm((p) => ({ ...p, amountInr: advInr, notes: '10% advance received at nursery / over call', confirmed: false }))}
                       className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
                         payForm.amountInr === advInr
                           ? 'bg-[#14452B] text-white border-[#14452B]'
@@ -829,7 +839,7 @@ export function AdminBookingsPage() {
                   {outPaise > 0 && (
                     <button
                       type="button"
-                      onClick={() => setPayForm((p) => ({ ...p, amountInr: remInr, notes: 'Remaining balance received at nursery / over call' }))}
+                      onClick={() => setPayForm((p) => ({ ...p, amountInr: remInr, notes: 'Remaining balance received at nursery / over call', confirmed: false }))}
                       className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
                         payForm.amountInr === remInr
                           ? 'bg-[#14452B] text-white border-[#14452B]'
@@ -841,7 +851,7 @@ export function AdminBookingsPage() {
                   )}
                   <button
                     type="button"
-                    onClick={() => setPayForm((p) => ({ ...p, amountInr: '', notes: 'Recorded at nursery / over call' }))}
+                    onClick={() => setPayForm((p) => ({ ...p, amountInr: '', notes: 'Recorded at nursery / over call', confirmed: false }))}
                     className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
                       payForm.amountInr !== advInr && payForm.amountInr !== remInr
                         ? 'bg-[#14452B] text-white border-[#14452B]'
@@ -877,7 +887,7 @@ export function AdminBookingsPage() {
                 required
                 placeholder="Enter exact bank-credited amount"
                 value={payForm.amountInr}
-                onChange={(e) => setPayForm({ ...payForm, amountInr: e.target.value })}
+                onChange={(e) => setPayForm({ ...payForm, amountInr: e.target.value, confirmed: false })}
                 className="w-full px-3 py-2 rounded-lg border border-stone-300"
               />
             </div>
@@ -911,12 +921,31 @@ export function AdminBookingsPage() {
               className="w-full px-3 py-2 rounded-lg border border-stone-300"
             />
           </div>
+          <label className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 font-semibold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={payForm.confirmed}
+              onChange={(e) => setPayForm({ ...payForm, confirmed: e.target.checked })}
+              className="mt-0.5"
+            />
+            <span>
+              I confirm I verified{' '}
+              <strong>
+                {Number(payForm.amountInr) > 0 ? `₹${Number(payForm.amountInr).toLocaleString('en-IN')}` : 'the exact amount'}
+              </strong>{' '}
+              actually credited in the bank/cash ledger for <strong>{detail?.publicReference}</strong>.
+            </span>
+          </label>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setShowRecordPay(false)} className="px-4 py-2 rounded-lg border border-stone-300 font-semibold">
               Cancel
             </button>
-            <button type="submit" className="px-4 py-2 rounded-lg bg-[#14452B] text-white font-bold">
-              Verify &amp; Post to Ledger
+            <button
+              type="submit"
+              disabled={!payForm.confirmed || !(Number(payForm.amountInr) > 0) || recordingPay}
+              className="px-4 py-2 rounded-lg bg-[#14452B] text-white font-bold disabled:opacity-50"
+            >
+              {recordingPay ? 'Posting...' : 'Verify & Post to Ledger'}
             </button>
           </div>
         </form>

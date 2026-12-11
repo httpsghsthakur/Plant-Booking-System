@@ -92,6 +92,7 @@ export function AdminPaymentsPage() {
   const [notes, setNotes] = useState('');
   const [accounts, setAccounts] = useState<Array<{ id: string; label: string; upiId?: string; bankName?: string }>>([]);
   const [confirmVerifyOpen, setConfirmVerifyOpen] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [reasonModal, setReasonModal] = useState<{ item: PaymentQueueItem; mode: 'REJECT' | 'CLARIFY' | 'REVERSE' } | null>(null);
   const [actionReason, setActionReason] = useState('');
   const [message, setMessage] = useState('');
@@ -212,6 +213,8 @@ export function AdminPaymentsPage() {
         return;
       }
     }
+    if (verifying) return;
+    setVerifying(true);
     try {
       const paise = paiseBig.toString();
       await apiFetch(`/admin/payments/${selected.id}/verify`, {
@@ -234,6 +237,8 @@ export function AdminPaymentsPage() {
     } catch (err) {
       setConfirmVerifyOpen(false);
       setError(err instanceof Error ? err.message : 'Verification failed');
+    } finally {
+      setVerifying(false);
     }
   };
 
@@ -717,8 +722,13 @@ export function AdminPaymentsPage() {
             <button type="button" onClick={() => setConfirmVerifyOpen(false)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
               Cancel
             </button>
-            <button type="button" onClick={executeVerify} className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">
-              Confirm &amp; Post to Ledger
+            <button
+              type="button"
+              disabled={verifying}
+              onClick={executeVerify}
+              className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold disabled:opacity-50"
+            >
+              {verifying ? 'Posting...' : 'Confirm & Post to Ledger'}
             </button>
           </div>
         </div>
