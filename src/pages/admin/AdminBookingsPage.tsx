@@ -861,13 +861,25 @@ export function AdminBookingsPage() {
           bookingReference={detail.publicReference}
           customerName={detail.customer.fullName}
           customerMobile={detail.customer.mobile}
+          customerEmail={detail.customer.email}
           seasonName={detail.season.name}
+          deliveryPreference={detail.deliveryPreference}
+          requiredAdvancePaise={detail.requiredAdvancePaise}
           items={detail.items.map((it) => ({
             varietyName: it.varietyName,
             quantity: it.quantity,
             unitPricePaise: it.unitPricePaise,
             lineTotalPaise: it.lineTotalPaise,
           }))}
+          verifiedPayments={detail.payments
+            .filter((p) => p.status === 'VERIFIED' && BigInt(p.currentlyCreditedPaise || '0') > 0n)
+            .map((p) => ({
+              publicReference: p.publicReference,
+              paymentMethod: p.paymentMethod,
+              transactionReference: p.transactionReference,
+              amountPaise: p.currentlyCreditedPaise,
+              paymentDate: p.paymentDate,
+            }))}
           netVerifiedPaise={detail.netVerifiedPaise}
           outstandingPaise={detail.outstandingPaise}
         />

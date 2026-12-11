@@ -420,11 +420,14 @@ interface BookingDetailResponse {
     payments?: Array<{
       id: string;
       publicReference: string;
+      paymentMethod?: string;
+      transactionReference?: string;
       status: string;
       claimedAmountPaise: string;
       currentlyCreditedPaise: string;
       verificationNotes?: string | null;
       clarificationReason?: string | null;
+      paymentDate?: string;
       createdAt: string;
     }>;
     documents: BookingDocumentRecord[];
@@ -769,13 +772,26 @@ export function AccountBookingDetailPage() {
         onClose={() => setActiveDoc(null)}
         bookingReference={booking.publicReference}
         customerName={user?.fullName || 'Valued Grower'}
+        customerEmail={user?.email || null}
         seasonName={booking.season.name}
+        dispatchWindow={`${new Date(booking.season.expectedDispatchStart).toLocaleDateString('en-IN')} – ${new Date(booking.season.expectedDispatchEnd).toLocaleDateString('en-IN')}`}
+        deliveryPreference={booking.deliveryPreference}
+        requiredAdvancePaise={booking.requiredAdvancePaise}
         items={booking.items.map((it) => ({
           varietyName: it.varietyNameSnapshot,
           quantity: it.quantity,
           unitPricePaise: it.unitPricePaise,
           lineTotalPaise: it.lineTotalPaise,
         }))}
+        verifiedPayments={(booking.payments ?? [])
+          .filter((p) => p.status === 'VERIFIED' && BigInt(p.currentlyCreditedPaise || '0') > 0n)
+          .map((p) => ({
+            publicReference: p.publicReference,
+            paymentMethod: p.paymentMethod,
+            transactionReference: p.transactionReference,
+            amountPaise: p.currentlyCreditedPaise,
+            paymentDate: p.paymentDate ?? p.createdAt,
+          }))}
         netVerifiedPaise={paymentSummary.netVerifiedPaise}
         outstandingPaise={paymentSummary.outstandingPaise}
         lang={i18n.language === 'hi' ? 'hi' : 'en'}
