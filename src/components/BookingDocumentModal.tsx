@@ -35,6 +35,9 @@ export interface BookingDocumentModalProps {
   dispatchWindow?: string | null;
   deliveryPreference?: string | null;
   requiredAdvancePaise?: string | null;
+  subtotalPaise?: string | null;
+  deliveryChargePaise?: string | null;
+  packedWeightKg?: string | null;
   items: Array<{ varietyName: string; quantity: number; unitPricePaise: string; lineTotalPaise: string }>;
   verifiedPayments?: DocumentPaymentLine[];
   netVerifiedPaise: string;
@@ -53,6 +56,9 @@ export function BookingDocumentModal({
   dispatchWindow,
   deliveryPreference,
   requiredAdvancePaise,
+  subtotalPaise,
+  deliveryChargePaise,
+  packedWeightKg,
   items,
   verifiedPayments = [],
   netVerifiedPaise,
@@ -278,6 +284,21 @@ export function BookingDocumentModal({
             </div>
 
             <div className="space-y-1.5 text-xs bg-[#F7F6F0] border border-[#E5DEC9] rounded-xl p-3.5">
+              {isPermanent && subtotalPaise && (
+                <div className="flex justify-between text-[11px] text-[#17231C]/75">
+                  <span>{isHi ? 'पौधों का उप-योग' : 'Plant Subtotal'}</span>
+                  <span className="tabular-nums">{formatInrFromPaise(subtotalPaise)}</span>
+                </div>
+              )}
+              {isPermanent && deliveryChargePaise != null && (
+                <div className="flex justify-between text-[11px] text-[#17231C]/75">
+                  <span>
+                    {isHi ? 'डिलीवरी शुल्क' : 'Delivery Charge'}
+                    {packedWeightKg ? ` (${packedWeightKg} kg)` : ''}
+                  </span>
+                  <span className="tabular-nums">{formatInrFromPaise(deliveryChargePaise)}</span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-[#17231C]/75">{isHi ? 'कुल बुकिंग राशि' : 'Total Order Value'}</span>
                 <span className="font-semibold tabular-nums">{formatInrFromPaise(doc.totalBookingPaise)}</span>

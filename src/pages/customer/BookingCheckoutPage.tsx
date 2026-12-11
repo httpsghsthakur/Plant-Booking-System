@@ -592,22 +592,36 @@ export function BookingCheckoutPage() {
             )}
 
             <div className="bg-[#F6F3EA] rounded-xl p-4 space-y-2 text-sm border border-[#E2DDD0]">
-              <div className="flex justify-between font-extrabold text-base text-[#17231C]">
-                <span>{t('checkout.totalValue')}</span>
+              <div className="flex justify-between font-semibold text-sm text-[#17231C]">
+                <span>Plant Subtotal</span>
                 <span className="tabular-nums">{totalPaise > 0n ? formatInrFromPaise(totalPaise) : '—'}</span>
               </div>
-              <div className="flex justify-between text-[#123B26] font-bold">
-                <span>{t('checkout.reqAdvance')}</span>
+              <div className="flex justify-between text-xs text-[#17231C]/80">
+                <span>Delivery Charge</span>
+                <span className="font-semibold">
+                  {deliveryPreference === 'SELF_PICKUP'
+                    ? 'Not required (Self-Pickup)'
+                    : 'Delivery charge pending (quoted after 10% advance)'}
+                </span>
+              </div>
+              <div className="flex justify-between text-[#123B26] font-bold pt-1 border-t border-[#E2DDD0]">
+                <span>{t('checkout.reqAdvance')} (10% of Plant Subtotal)</span>
                 <span className="tabular-nums">
                   {requiredAdvancePaise > 0n ? formatInrFromPaise(requiredAdvancePaise) : '—'}
                 </span>
               </div>
               <div className="flex justify-between text-xs text-[#17231C]/70 pt-1 border-t border-[#E2DDD0]">
-                <span>{t('checkout.remaining90')}</span>
+                <span>Remaining Plant Balance</span>
                 <span className="tabular-nums">
                   {totalPaise > 0n ? formatInrFromPaise(totalPaise - requiredAdvancePaise) : '—'}
+                  {deliveryPreference === 'TRANSPORTER_DELIVERY' ? ' + quoted delivery' : ''}
                 </span>
               </div>
+              {deliveryPreference === 'TRANSPORTER_DELIVERY' && (
+                <p className="text-[11px] text-[#5C3D24] pt-1">
+                  Delivery charges depend on total packed shipment weight and destination PIN code, will be quoted by our nursery team after your 10% advance is verified, and are payable with your remaining balance.
+                </p>
+              )}
             </div>
 
             <div className="space-y-2">

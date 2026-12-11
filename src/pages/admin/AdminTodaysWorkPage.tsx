@@ -268,6 +268,17 @@ export function AdminTodaysWorkPage() {
       );
     }
 
+    if (task.primaryAction.code === 'SET_DELIVERY_CHARGE') {
+      return (
+        <Link
+          to={`/admin/bookings?q=${encodeURIComponent(task.publicReference)}`}
+          className={`${baseCls} bg-amber-600 text-white hover:bg-amber-700 inline-block`}
+        >
+          Set delivery charge
+        </Link>
+      );
+    }
+
     if (task.primaryAction.code === 'ASSIGN_LOT') {
       return (
         <Link to="/admin/dispatch?filter=QC_PENDING" className={`${baseCls} bg-[#14452B] text-white hover:bg-[#0F3822] inline-block`}>

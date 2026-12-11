@@ -493,10 +493,10 @@ pub async fn create_manual_booking(
         INSERT INTO bookings (
             id, public_reference, customer_id, season_id, booking_source, booking_status,
             payment_status, fulfilment_status, currency, subtotal_paise, total_paise, required_advance_paise,
-            policy_version_id, delivery_preference, delivery_address_snapshot, remarks,
+            policy_version_id, delivery_preference, delivery_charge_status, delivery_address_snapshot, remarks,
             reservation_expires_at, created_by, created_at, updated_at, version
         )
-        VALUES ($1, $2, $3, $4, $5::"BookingSource", 'AWAITING_ADVANCE', 'UNPAID', 'NOT_STARTED', 'INR', $6, $7, $8, $9, $10::"DeliveryPreference", '{}'::jsonb, $11, $12, $13, NOW(), NOW(), 1)
+        VALUES ($1, $2, $3, $4, $5::"BookingSource", 'AWAITING_ADVANCE', 'UNPAID', 'NOT_STARTED', 'INR', $6, $7, $8, $9, $10::"DeliveryPreference", CASE WHEN $10 = 'TRANSPORTER_DELIVERY' THEN 'PENDING_QUOTE' ELSE 'NOT_REQUIRED' END, '{}'::jsonb, $11, $12, $13, NOW(), NOW(), 1)
         "#,
     )
     .bind(booking_id)

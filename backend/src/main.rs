@@ -298,6 +298,7 @@ async fn main() {
         .route("/admin/todays-work/:bookingId/assign-to-me", post(routes::admin::assign_booking_to_me))
         .route("/admin/bookings", get(routes::admin::list_bookings).post(routes::admin_extended::create_manual_booking))
         .route("/admin/bookings/:id", get(routes::admin::get_admin_booking_detail))
+        .route("/admin/bookings/:id/delivery-charge", put(routes::admin::set_booking_delivery_charge))
         .route("/admin/bookings/:id/record-payment", post(routes::admin::record_booking_payment))
         .route("/admin/varieties", get(routes::admin_extended::list_varieties).post(routes::admin_extended::create_variety))
         .route("/admin/varieties/:id", put(routes::admin_extended::update_variety_price).delete(routes::admin_extended::delete_variety))

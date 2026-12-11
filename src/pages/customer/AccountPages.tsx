@@ -441,6 +441,13 @@ interface BookingDetailResponse {
     dispatches: Array<{ id: string; publicReference: string; trackingReference: string | null; vehicleNumber: string | null }>;
   };
   paymentSummary: {
+    subtotalPaise?: string;
+    deliveryChargePaise?: string | null;
+    deliveryChargeStatus?: string;
+    deliveryPreference?: string;
+    packedWeightKg?: string | null;
+    isWeightEstimated?: boolean;
+    balancePaymentEligible?: boolean;
     totalPaise: string;
     netVerifiedPaise: string;
     pendingVerificationPaise: string;
@@ -616,6 +623,22 @@ export function AccountBookingDetailPage() {
               <CreditCard className="w-4 h-4" /> Payment Summary
             </h2>
             <div className="flex justify-between text-xs">
+              <span>Plant Subtotal</span>
+              <span className="font-semibold">{formatInrFromPaise(paymentSummary.subtotalPaise || paymentSummary.totalPaise)}</span>
+            </div>
+            <div className="flex justify-between text-xs">
+              <span>Delivery Charge</span>
+              <span className="font-semibold">
+                {booking.deliveryPreference === 'SELF_PICKUP'
+                  ? 'Self-Pickup (₹0)'
+                  : paymentSummary.deliveryChargeStatus === 'PENDING_QUOTE' ||
+                      paymentSummary.deliveryChargeStatus === 'NEEDS_REVIEW' ||
+                      paymentSummary.deliveryChargePaise == null
+                    ? 'Delivery charge pending'
+                    : formatInrFromPaise(paymentSummary.deliveryChargePaise)}
+              </span>
+            </div>
+            <div className="flex justify-between text-xs">
               <span>{t('booking.totalAmount')}</span>
               <span className="font-bold">{formatInrFromPaise(paymentSummary.totalPaise)}</span>
             </div>
@@ -633,19 +656,26 @@ export function AccountBookingDetailPage() {
             <p className="text-[11px] font-semibold text-[#14452B]">
               {paymentSummary.paidPercent}% paid — {remainingPct}% remaining
             </p>
-            {BigInt(paymentSummary.outstandingPaise) === 0n && booking.fulfilmentStatus !== 'DISPATCHED' && booking.fulfilmentStatus !== 'DELIVERED' && (
+            {BigInt(paymentSummary.outstandingPaise) === 0n &&
+              paymentSummary.balancePaymentEligible !== false &&
+              booking.fulfilmentStatus !== 'DISPATCHED' &&
+              booking.fulfilmentStatus !== 'DELIVERED' && (
               <p className="text-[11px] text-[#123B26] bg-[#EBF2ED] border border-[#D4E2D8] rounded-lg px-2.5 py-1.5">
                 Full payment verified. We&apos;ll notify you when your plants are ready and dispatch or pickup is authorized.
               </p>
             )}
-            {BigInt(paymentSummary.outstandingPaise) > 0n && (
+            {paymentSummary.balancePaymentEligible === false ? (
+              <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                Delivery charge pending — remaining balance payment unlocks once our team quotes shipment weight &amp; destination freight.
+              </div>
+            ) : BigInt(paymentSummary.outstandingPaise) > 0n ? (
               <Link
                 to={`/booking/payment/${booking.id}`}
                 className="block text-center w-full py-2 rounded-lg bg-[#14452B] text-white text-xs font-semibold hover:bg-[#0F3822]"
               >
                 {t('booking.payRemaining')} ({formatInrFromPaise(paymentSummary.outstandingPaise)})
               </Link>
-            )}
+            ) : null}
             {booking.documents && booking.documents.length > 0 ? (
               <div className="space-y-1.5 pt-1">
                 {booking.documents.map((doc) => {
@@ -694,6 +724,7 @@ export function AccountBookingDetailPage() {
               </p>
             </div>
             {BigInt(paymentSummary.outstandingPaise) > 0n &&
+            paymentSummary.balancePaymentEligible !== false &&
             !['EXPIRED', 'CANCELLED', 'COMPLETED'].includes(booking.bookingStatus) ? (
               <Link
                 to={`/booking/payment/${booking.id}`}
@@ -846,6 +877,9 @@ export function AccountBookingDetailPage() {
         dispatchWindow={`${new Date(booking.season.expectedDispatchStart).toLocaleDateString('en-IN')} – ${new Date(booking.season.expectedDispatchEnd).toLocaleDateString('en-IN')}`}
         deliveryPreference={booking.deliveryPreference}
         requiredAdvancePaise={booking.requiredAdvancePaise}
+        subtotalPaise={paymentSummary.subtotalPaise}
+        deliveryChargePaise={paymentSummary.deliveryChargePaise}
+        packedWeightKg={paymentSummary.packedWeightKg}
         items={booking.items.map((it) => ({
           varietyName: it.varietyNameSnapshot,
           quantity: it.quantity,

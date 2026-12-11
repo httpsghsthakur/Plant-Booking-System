@@ -8,6 +8,13 @@ import { PaymentHelpCard } from '../../components/PaymentHelpCard';
 
 interface PaymentSummary {
   publicReference: string;
+  subtotalPaise?: string;
+  deliveryChargePaise?: string | null;
+  deliveryChargeStatus?: string;
+  deliveryPreference?: string;
+  packedWeightKg?: string | null;
+  isWeightEstimated?: boolean;
+  balancePaymentEligible?: boolean;
   totalPaise: string;
   requiredAdvancePaise: string;
   netVerifiedPaise: string;
@@ -131,7 +138,8 @@ export function BookingPaymentPage() {
     ? ['EXPIRED', 'CANCELLED', 'COMPLETED'].includes(bookingCtx.bookingStatus)
     : false;
   const outstandingBig = BigInt(summary.outstandingPaise || '0');
-  const isEligibleForPayment = Boolean(bookingCtx) && !isBlockedStatus && outstandingBig > 0n;
+  const balanceEligible = summary.balancePaymentEligible !== false;
+  const isEligibleForPayment = Boolean(bookingCtx) && !isBlockedStatus && outstandingBig > 0n && balanceEligible;
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 space-y-6">
@@ -155,14 +163,24 @@ export function BookingPaymentPage() {
           )}
         </p>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#F6F4EC] p-4 rounded-xl text-sm">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-[#F6F4EC] p-4 rounded-xl text-sm">
           <div>
-            <p className="text-xs text-[#17231C]/65">{t('payment.totalValue')}</p>
-            <p className="font-bold">{formatInrFromPaise(summary.totalPaise)}</p>
+            <p className="text-xs text-[#17231C]/65">Plant Subtotal</p>
+            <p className="font-bold">{formatInrFromPaise(summary.subtotalPaise || summary.totalPaise)}</p>
           </div>
           <div>
-            <p className="text-xs text-[#17231C]/65">{t('payment.minAdvance')}</p>
-            <p className="font-bold text-[#14452B]">{formatInrFromPaise(summary.requiredAdvancePaise)}</p>
+            <p className="text-xs text-[#17231C]/65">Delivery Charge</p>
+            <p className="font-bold">
+              {summary.deliveryPreference === 'SELF_PICKUP'
+                ? 'Self-Pickup (₹0)'
+                : summary.deliveryChargeStatus === 'PENDING_QUOTE' || summary.deliveryChargeStatus === 'NEEDS_REVIEW' || summary.deliveryChargePaise == null
+                  ? 'Delivery charge pending'
+                  : formatInrFromPaise(summary.deliveryChargePaise)}
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-[#17231C]/65">Final Order Total</p>
+            <p className="font-bold">{formatInrFromPaise(summary.totalPaise)}</p>
           </div>
           <div>
             <p className="text-xs text-[#17231C]/65">Net Verified Credit</p>
@@ -228,7 +246,9 @@ export function BookingPaymentPage() {
               ? 'This 24-hour reservation hold has expired. Payment instructions are disabled — please create a new reservation when bookings are open.'
               : bookingCtx?.bookingStatus === 'CANCELLED'
                 ? 'This booking has been cancelled. Payment instructions are disabled.'
-                : 'This booking has ₹0 remaining balance due. No further payment is required.'}
+                : !balanceEligible
+                  ? 'Delivery charge pending — our nursery team is quoting delivery based on packed shipment weight and destination. Final-balance payment instructions will unlock once your delivery charge is saved.'
+                  : 'This booking has ₹0 remaining balance due. No further payment is required.'}
           </div>
         )}
 

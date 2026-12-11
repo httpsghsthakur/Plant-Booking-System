@@ -524,7 +524,14 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         r#"ALTER TABLE bookings
             ADD COLUMN IF NOT EXISTS notebook_payload_hash TEXT,
             ADD COLUMN IF NOT EXISTS imported_by TEXT,
-            ADD COLUMN IF NOT EXISTS imported_at TIMESTAMPTZ;"#,
+            ADD COLUMN IF NOT EXISTS imported_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS delivery_charge_paise BIGINT,
+            ADD COLUMN IF NOT EXISTS delivery_charge_status TEXT NOT NULL DEFAULT 'NOT_REQUIRED',
+            ADD COLUMN IF NOT EXISTS packed_weight_grams BIGINT,
+            ADD COLUMN IF NOT EXISTS is_weight_estimated BOOLEAN NOT NULL DEFAULT false,
+            ADD COLUMN IF NOT EXISTS delivery_quote_notes TEXT,
+            ADD COLUMN IF NOT EXISTS delivery_quoted_by TEXT,
+            ADD COLUMN IF NOT EXISTS delivery_quoted_at TIMESTAMPTZ;"#,
         r#"ALTER TABLE payments
             ADD COLUMN IF NOT EXISTS external_payment_ref TEXT UNIQUE;"#,
         r#"ALTER TABLE inventory_lots
@@ -849,6 +856,20 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
           AND (ib.physical_qty > 0 OR ib.quality_approved_qty > 0 OR ib.bookable_future_qty > 0);
     "#;
     sqlx::query(zero_remaining_seed_balances_sql).execute(pool).await?;
+
+    // Mark active unsettled TRANSPORTER_DELIVERY bookings with no delivery quote as PENDING_QUOTE
+    // without backfilling delivery_charge_paise = 0 or altering historical settled orders.
+    let mark_pending_delivery_quotes_sql = r#"
+        UPDATE bookings
+        SET delivery_charge_status = 'PENDING_QUOTE'
+        WHERE delivery_preference = 'TRANSPORTER_DELIVERY'
+          AND delivery_charge_paise IS NULL
+          AND delivery_charge_status = 'NOT_REQUIRED'
+          AND booking_status NOT IN ('CANCELLED', 'EXPIRED', 'COMPLETED')
+          AND fulfilment_status NOT IN ('DISPATCHED', 'COLLECTED', 'DELIVERED', 'COMPLETED')
+          AND payment_status NOT IN ('FULLY_PAID', 'OVERPAID');
+    "#;
+    sqlx::query(mark_pending_delivery_quotes_sql).execute(pool).await?;
 
     // Lock down Supabase PostgREST Data API: enable RLS on all public tables with no anon policies.
     // The Rust backend connects as postgres/service role and enforces RBAC & ownership server-side.

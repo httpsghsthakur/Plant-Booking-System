@@ -694,7 +694,8 @@ pub async fn create_dispatch(
     let b = sqlx::query(
         r#"
         SELECT b.season_id, b.booking_status::text, b.fulfilment_status::text, b.total_paise, b.is_historical,
-               b.operational_hold_reason, s.dispatch_status::text AS season_dispatch_status
+               b.operational_hold_reason, b.delivery_preference::text, b.delivery_charge_paise, b.delivery_charge_status,
+               s.dispatch_status::text AS season_dispatch_status
         FROM bookings b
         JOIN seasons s ON s.id = b.season_id
         WHERE b.id = $1
@@ -712,6 +713,9 @@ pub async fn create_dispatch(
     let total_paise: i64 = b.try_get("total_paise")?;
     let is_hist: bool = b.try_get("is_historical")?;
     let hold: Option<String> = b.try_get("operational_hold_reason")?;
+    let deliv_pref: String = b.try_get("delivery_preference")?;
+    let deliv_charge_paise: Option<i64> = b.try_get("delivery_charge_paise").ok().flatten();
+    let deliv_charge_status: String = b.try_get::<Option<String>, _>("delivery_charge_status").ok().flatten().unwrap_or_else(|| "NOT_REQUIRED".to_string());
     let season_disp: String = b.try_get("season_dispatch_status")?;
 
     if is_hist {
@@ -725,6 +729,9 @@ pub async fn create_dispatch(
     }
     if hold.is_some() {
         return Err(AppError::conflict("DISPATCH_BLOCKED_BY_HOLD", "Booking has an active operational hold."));
+    }
+    if deliv_pref == "TRANSPORTER_DELIVERY" && (deliv_charge_status != "QUOTED" || deliv_charge_paise.is_none()) {
+        return Err(AppError::conflict("DELIVERY_QUOTE_REQUIRED", "Delivery charge must be quoted before dispatch."));
     }
     if f_status != "READY" && f_status != "PARTIALLY_DISPATCHED" {
         return Err(AppError::conflict("DISPATCH_PLANTS_NOT_READY", "Plants must be marked READY before dispatch."));
@@ -1037,8 +1044,11 @@ pub async fn get_admin_booking_detail(
     let b = sqlx::query(
         r#"
         SELECT b.id, b.public_reference, b.booking_source::text, b.booking_status::text,
-               b.payment_status::text, b.fulfilment_status::text, b.total_paise,
+               b.payment_status::text, b.fulfilment_status::text, b.subtotal_paise, b.total_paise,
                b.required_advance_paise, b.operational_hold_reason, b.delivery_preference::text,
+               b.delivery_charge_paise, b.delivery_charge_status, b.packed_weight_grams,
+               b.is_weight_estimated, b.delivery_quote_notes, b.delivery_quoted_at,
+               b.delivery_address_snapshot,
                b.reservation_expires_at, b.confirmed_at, b.remarks, b.created_at,
                c.id AS customer_id, c.full_name, c.mobile, c.email, c.public_reference AS cust_ref,
                s.id AS season_id, s.name AS season_name, s.dispatch_status::text AS season_dispatch_status
@@ -1226,6 +1236,14 @@ pub async fn get_admin_booking_detail(
             "remarks": b.try_get::<Option<String>, _>("remarks")?,
             "createdAt": b.try_get::<chrono::DateTime<Utc>, _>("created_at")?,
             "totalPaise": total_paise.to_string(),
+            "subtotalPaise": b.try_get::<i64, _>("subtotal_paise").unwrap_or(total_paise).to_string(),
+            "deliveryChargePaise": b.try_get::<Option<i64>, _>("delivery_charge_paise").ok().flatten().map(|v| v.to_string()),
+            "deliveryChargeStatus": b.try_get::<Option<String>, _>("delivery_charge_status").ok().flatten().unwrap_or_else(|| "NOT_REQUIRED".to_string()),
+            "packedWeightKg": b.try_get::<Option<i64>, _>("packed_weight_grams").ok().flatten().map(|g| format!("{:.2}", (g as f64) / 1000.0)),
+            "isWeightEstimated": b.try_get::<Option<bool>, _>("is_weight_estimated").ok().flatten().unwrap_or(false),
+            "deliveryQuoteNotes": b.try_get::<Option<String>, _>("delivery_quote_notes").ok().flatten(),
+            "deliveryQuotedAt": b.try_get::<Option<chrono::DateTime<Utc>>, _>("delivery_quoted_at").ok().flatten(),
+            "deliveryAddressSnapshot": b.try_get::<Value, _>("delivery_address_snapshot").ok(),
             "requiredAdvancePaise": req_adv.to_string(),
             "netVerifiedPaise": net_verified.to_string(),
             "outstandingPaise": outstanding.to_string(),
@@ -1246,6 +1264,187 @@ pub async fn get_admin_booking_detail(
             "ledgerEntries": ledger,
             "assignedLots": assigned_lots,
             "documents": documents
+        }
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetDeliveryChargeReq {
+    pub packed_weight_kg: f64,
+    pub is_weight_estimated: Option<bool>,
+    pub delivery_charge_paise: i64,
+    pub reason: Option<String>,
+}
+
+pub async fn set_booking_delivery_charge(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(booking_id): Path<Uuid>,
+    Json(req): Json<SetDeliveryChargeReq>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("dispatch:create")
+        .or_else(|_| auth.require_permission("payment:verify"))
+        .or_else(|_| auth.require_permission("settings:manage"))?;
+
+    if req.delivery_charge_paise < 0 {
+        return Err(AppError::bad_request("INVALID_DELIVERY_CHARGE", "Delivery charge cannot be negative."));
+    }
+    if !req.packed_weight_kg.is_finite() || req.packed_weight_kg <= 0.0 {
+        return Err(AppError::bad_request("INVALID_WEIGHT", "Packed shipment weight (kg) must be positive."));
+    }
+    let packed_weight_grams = (req.packed_weight_kg * 1000.0).round() as i64;
+    if packed_weight_grams <= 0 {
+        return Err(AppError::bad_request("INVALID_WEIGHT", "Packed shipment weight must be greater than 0."));
+    }
+
+    let mut tx = state.pool.begin().await?;
+    let b = sqlx::query(
+        r#"
+        SELECT booking_status::text, fulfilment_status::text, delivery_preference::text,
+               subtotal_paise, tax_paise, adjustment_paise, total_paise, required_advance_paise,
+               delivery_charge_paise, delivery_charge_status, packed_weight_grams,
+               delivery_address_snapshot
+        FROM bookings WHERE id = $1 FOR UPDATE
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
+
+    let b_status: String = b.try_get("booking_status")?;
+    let f_status: String = b.try_get("fulfilment_status")?;
+    let deliv_pref: String = b.try_get("delivery_preference")?;
+    let subtotal_paise: i64 = b.try_get("subtotal_paise")?;
+    let tax_paise: i64 = b.try_get("tax_paise")?;
+    let adjustment_paise: i64 = b.try_get("adjustment_paise")?;
+    let old_total_paise: i64 = b.try_get("total_paise")?;
+    let req_adv: i64 = b.try_get("required_advance_paise")?;
+    let old_charge: Option<i64> = b.try_get("delivery_charge_paise").ok().flatten();
+    let old_weight_grams: Option<i64> = b.try_get("packed_weight_grams").ok().flatten();
+    let addr_snapshot: Value = b.try_get("delivery_address_snapshot")?;
+
+    if deliv_pref != "TRANSPORTER_DELIVERY" {
+        return Err(AppError::conflict("PICKUP_NO_DELIVERY_CHARGE", "Self-pickup bookings do not require a delivery charge."));
+    }
+    if matches!(b_status.as_str(), "CANCELLED" | "EXPIRED" | "COMPLETED")
+        || matches!(f_status.as_str(), "DISPATCHED" | "COLLECTED" | "DELIVERED" | "COMPLETED")
+    {
+        return Err(AppError::conflict("BOOKING_CLOSED", "Cannot modify delivery charge on a cancelled, expired, or completed booking."));
+    }
+
+    let ledger = sqlx::query("SELECT entry_type::text, amount_paise FROM financial_ledger_entries WHERE booking_id = $1")
+        .bind(booking_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let (mut r_sum, mut ref_sum, mut rev_sum) = (0_i64, 0_i64, 0_i64);
+    for l in ledger {
+        let et: String = l.try_get("entry_type")?;
+        let amt: i64 = l.try_get("amount_paise")?;
+        match et.as_str() {
+            "VERIFIED_RECEIPT" => r_sum += amt,
+            "REFUND_COMPLETED" => ref_sum += amt,
+            "PAYMENT_REVERSAL" => rev_sum += amt,
+            _ => {}
+        }
+    }
+    let net_verified = calculate_net_verified_paise(r_sum, ref_sum, rev_sum);
+    if req_adv > 0 && net_verified < req_adv {
+        return Err(AppError::conflict(
+            "ADVANCE_NOT_VERIFIED",
+            "Delivery charges can only be saved after at least 10% of the plant subtotal is verified.",
+        ));
+    }
+
+    let reason = req.reason.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if old_charge.is_some() && reason.is_none() {
+        return Err(AppError::bad_request(
+            "REASON_REQUIRED",
+            "A reason is required when editing an existing delivery charge.",
+        ));
+    }
+
+    let has_settled_invoice: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE booking_id = $1 AND document_type = 'PERMANENT_INVOICE' AND status = 'ACTIVE')",
+    )
+    .bind(booking_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_settled_invoice || (net_verified >= old_total_paise && old_charge.is_some()) {
+        return Err(AppError::conflict(
+            "SETTLED_INVOICE_ADJUSTMENT_REQUIRED",
+            "Final payment was already verified. Use an audited adjustment workflow rather than silently altering a settled order or invoice.",
+        ));
+    }
+
+    let new_total_paise = subtotal_paise + tax_paise + req.delivery_charge_paise + adjustment_paise;
+    let new_pay_status = derive_payment_status(new_total_paise, req_adv, net_verified).as_str();
+    let is_est = req.is_weight_estimated.unwrap_or(false);
+
+    sqlx::query(
+        r#"
+        UPDATE bookings
+        SET delivery_charge_paise = $1,
+            additional_charges_paise = $1,
+            total_paise = $2,
+            payment_status = $3::"PaymentStatus",
+            delivery_charge_status = 'QUOTED',
+            packed_weight_grams = $4,
+            is_weight_estimated = $5,
+            delivery_quote_notes = $6,
+            delivery_quoted_by = $7,
+            delivery_quoted_at = NOW(),
+            version = version + 1,
+            updated_at = NOW()
+        WHERE id = $8
+        "#,
+    )
+    .bind(req.delivery_charge_paise)
+    .bind(new_total_paise)
+    .bind(new_pay_status)
+    .bind(packed_weight_grams)
+    .bind(is_est)
+    .bind(reason)
+    .bind(auth.user_id.to_string())
+    .bind(booking_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let action = if old_charge.is_some() { "DELIVERY_CHARGE_UPDATED" } else { "DELIVERY_CHARGE_SAVED" };
+    sqlx::query(
+        "INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, previous_values, new_values, reason, created_at) VALUES ($1, $2, $3, $4, 'BOOKING', $5, $6, $7, $8, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(auth.user_id.to_string())
+    .bind(auth.roles.join(","))
+    .bind(action)
+    .bind(booking_id.to_string())
+    .bind(json!({
+        "deliveryChargePaise": old_charge,
+        "packedWeightGrams": old_weight_grams,
+        "totalPaise": old_total_paise,
+    }))
+    .bind(json!({
+        "deliveryChargePaise": req.delivery_charge_paise,
+        "packedWeightGrams": packed_weight_grams,
+        "isWeightEstimated": is_est,
+        "totalPaise": new_total_paise,
+        "destination": addr_snapshot,
+    }))
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "deliveryChargePaise": req.delivery_charge_paise.to_string(),
+            "deliveryChargeStatus": "QUOTED",
+            "totalPaise": new_total_paise.to_string(),
+            "paymentStatus": new_pay_status
         }
     })))
 }
@@ -3771,6 +3970,7 @@ pub async fn todays_work(
         SELECT b.id, b.public_reference, b.booking_status::text, b.payment_status::text,
                b.fulfilment_status::text, b.total_paise, b.required_advance_paise,
                b.operational_hold_reason, b.delivery_preference::text,
+               b.delivery_charge_paise, b.delivery_charge_status,
                b.reservation_expires_at, b.assigned_staff_id, b.created_at,
                c.full_name, c.mobile,
                COALESCE((SELECT u.preferred_lang FROM customer_account_links cal JOIN users u ON u.id = cal.user_id WHERE cal.customer_id = c.id LIMIT 1), 'en') AS preferred_lang,
@@ -3862,6 +4062,9 @@ pub async fn todays_work(
         let outstanding = total_paise.saturating_sub(net_verified).max(0);
         let hold_reason: Option<String> = r.try_get("operational_hold_reason")?;
         let delivery_pref: String = r.try_get("delivery_preference")?;
+        let deliv_charge_status: String = r.try_get::<Option<String>, _>("delivery_charge_status").ok().flatten().unwrap_or_else(|| "NOT_REQUIRED".to_string());
+        let delivery_quote_pending = delivery_pref == "TRANSPORTER_DELIVERY"
+            && matches!(deliv_charge_status.as_str(), "PENDING_QUOTE" | "NEEDS_REVIEW");
         let res_expires: chrono::DateTime<Utc> = r.try_get("reservation_expires_at")?;
         let assigned_staff: Option<String> = r.try_get("assigned_staff_id")?;
         let customer_name: String = r.try_get("full_name")?;
@@ -3991,20 +4194,23 @@ pub async fn todays_work(
             ));
         }
 
-        // 3. Plant prep (parallel workstream for confirmed bookings not yet ready)
-        if b_status == "CONFIRMED" && matches!(f_status.as_str(), "NOT_STARTED" | "PREPARING") {
+        // 3. Plant prep (parallel workstream for confirmed bookings not yet ready or needing delivery quote)
+        if b_status == "CONFIRMED" && (matches!(f_status.as_str(), "NOT_STARTED" | "PREPARING") || delivery_quote_pending) {
             prep_count += 1;
-            let (code, lbl) = if assigned_lot_qty <= 0 {
-                ("ASSIGN_LOT", "Assign lot")
+            let (code, lbl, blocker) = if delivery_quote_pending {
+                ("SET_DELIVERY_CHARGE", "Set delivery charge", Some("Delivery charge pending weight & destination quote".to_string()))
+            } else if assigned_lot_qty <= 0 {
+                ("ASSIGN_LOT", "Assign lot", None)
             } else {
-                ("MARK_READY", "Mark plants ready")
+                ("MARK_READY", "Mark plants ready", None)
             };
-            tasks.push(make_base("PLANT_PREP", "Nursery Lead", false, code, lbl, None));
+            tasks.push(make_base("PLANT_PREP", "Nursery Lead", false, code, lbl, blocker));
         }
 
-        // 4. Balances to request (advance verified, money due, plants ready, no unresolved proof)
+        // 4. Balances to request (advance verified, delivery quoted if applicable, money due, plants ready, no unresolved proof)
         if b_status == "CONFIRMED"
             && net_verified >= req_adv
+            && !delivery_quote_pending
             && outstanding > 0
             && f_status == "READY"
             && pending_pay_id.is_none()
@@ -4024,6 +4230,7 @@ pub async fn todays_work(
 
         // 5. Ready for handover
         if b_status == "CONFIRMED"
+            && !delivery_quote_pending
             && outstanding == 0
             && f_status == "READY"
             && hold_reason.is_none()
@@ -4090,7 +4297,8 @@ pub async fn request_single_booking_balance(
 
     let b = sqlx::query(
         r#"
-        SELECT b.public_reference, b.total_paise, c.id AS customer_id, c.full_name,
+        SELECT b.public_reference, b.total_paise, b.delivery_preference::text, b.delivery_charge_status,
+               c.id AS customer_id, c.full_name,
                COALESCE((SELECT u.preferred_lang FROM customer_account_links cal JOIN users u ON u.id = cal.user_id WHERE cal.customer_id = c.id LIMIT 1), 'en') AS preferred_lang,
                COALESCE((
                    SELECT SUM(CASE

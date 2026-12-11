@@ -44,6 +44,14 @@ interface AdminBookingDetail extends Omit<AdminBookingRow, 'customer' | 'items' 
   }>;
   netVerifiedPaise: string;
   outstandingPaise: string;
+  subtotalPaise?: string;
+  deliveryChargePaise?: string | null;
+  deliveryChargeStatus?: string;
+  packedWeightKg?: string | null;
+  isWeightEstimated?: boolean;
+  deliveryQuoteNotes?: string | null;
+  deliveryQuotedAt?: string | null;
+  deliveryAddressSnapshot?: Record<string, unknown> | null;
   remarks?: string | null;
   confirmedAt?: string | null;
   payments: Array<{
@@ -123,6 +131,52 @@ export function AdminBookingsPage() {
   const [actionMsg, setActionMsg] = useState('');
   const [actionErr, setActionErr] = useState('');
   const [activeDoc, setActiveDoc] = useState<BookingDocumentRecord | null>(null);
+  const [deliveryForm, setDeliveryForm] = useState({
+    packedWeightKg: '',
+    isWeightEstimated: false,
+    deliveryChargeInr: '',
+    reason: '',
+  });
+  const [savingDelivery, setSavingDelivery] = useState(false);
+
+  useEffect(() => {
+    if (!detail) return;
+    setDeliveryForm({
+      packedWeightKg: detail.packedWeightKg ?? '',
+      isWeightEstimated: Boolean(detail.isWeightEstimated),
+      deliveryChargeInr:
+        detail.deliveryChargePaise != null ? String(Number(detail.deliveryChargePaise) / 100) : '',
+      reason: detail.deliveryQuoteNotes ?? '',
+    });
+  }, [detail?.id, detail?.deliveryChargePaise, detail?.packedWeightKg]);
+
+  const handleSaveDeliveryCharge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detail) return;
+    setActionErr('');
+    setActionMsg('');
+    setSavingDelivery(true);
+    try {
+      const paise = Math.round(Number(deliveryForm.deliveryChargeInr) * 100);
+      await apiFetch(`/admin/bookings/${detail.id}/delivery-charge`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          packedWeightKg: Number(deliveryForm.packedWeightKg),
+          isWeightEstimated: deliveryForm.isWeightEstimated,
+          deliveryChargePaise: paise,
+          reason: deliveryForm.reason.trim() || undefined,
+        }),
+      });
+      setActionMsg('Delivery charge saved & audited. Order total and remaining balance recalculated.');
+      const updated = await apiFetch<AdminBookingDetail>(`/admin/bookings/${detail.id}`);
+      setDetail(updated);
+      load();
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : 'Failed to save delivery charge.');
+    } finally {
+      setSavingDelivery(false);
+    }
+  };
 
   // Record received payment modal (for call/farm visit)
   const [showRecordPay, setShowRecordPay] = useState(false);
@@ -440,14 +494,26 @@ export function AdminBookingsPage() {
             </div>
 
             {/* Financial Summary */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-stone-50 p-3.5 rounded-xl border border-stone-200">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-stone-50 p-3.5 rounded-xl border border-stone-200">
               <div>
-                <p className="text-[#17231C]/60">Booking Total</p>
-                <p className="font-bold text-sm tabular-nums">{formatInrFromPaise(detail.totalPaise)}</p>
+                <p className="text-[#17231C]/60">Plant Subtotal</p>
+                <p className="font-bold text-sm tabular-nums">
+                  {formatInrFromPaise(detail.subtotalPaise ?? detail.totalPaise)}
+                </p>
               </div>
               <div>
-                <p className="text-[#17231C]/60">10% Required Advance</p>
-                <p className="font-bold text-sm tabular-nums">{formatInrFromPaise(detail.requiredAdvancePaise ?? '0')}</p>
+                <p className="text-[#17231C]/60">Delivery Charge</p>
+                <p className="font-bold text-sm tabular-nums">
+                  {detail.deliveryPreference === 'SELF_PICKUP'
+                    ? 'Pickup (₹0)'
+                    : detail.deliveryChargePaise == null
+                      ? 'Pending quote'
+                      : formatInrFromPaise(detail.deliveryChargePaise)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#17231C]/60">Final Order Total</p>
+                <p className="font-bold text-sm tabular-nums">{formatInrFromPaise(detail.totalPaise)}</p>
               </div>
               <div>
                 <p className="text-[#17231C]/60">Net Verified Credit</p>
@@ -462,10 +528,108 @@ export function AdminBookingsPage() {
                 </p>
               </div>
               {detail.reservationExpiresAt && (
-                <div className="col-span-2 sm:col-span-4 pt-1 border-t border-stone-200">
+                <div className="col-span-2 sm:col-span-5 pt-1 border-t border-stone-200">
                   <span className="text-[#17231C]/60">Hold Expiry (IST): </span>
                   <strong className="text-[#14452B]">{formatIstDateTime(detail.reservationExpiresAt)}</strong>
                 </div>
+              )}
+            </div>
+
+            {/* Delivery Charges Section */}
+            <div className="bg-[#F6F4EC] border border-stone-200 rounded-xl p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-bold text-sm text-[#14452B]">Delivery Charges</h3>
+                <span className="px-2.5 py-0.5 rounded-full bg-white border border-stone-300 font-bold text-[11px]">
+                  {detail.deliveryPreference === 'SELF_PICKUP'
+                    ? 'Self-Pickup (No delivery charge)'
+                    : detail.deliveryChargeStatus === 'QUOTED'
+                      ? 'Quoted'
+                      : 'Delivery charge pending'}
+                </span>
+              </div>
+
+              {detail.deliveryPreference === 'TRANSPORTER_DELIVERY' && (
+                <>
+                  {detail.deliveryAddressSnapshot && (
+                    <div className="bg-white rounded-lg p-2.5 border border-stone-200 text-[11px] text-[#17231C]/80">
+                      <span className="font-bold text-[#14452B]">Destination: </span>
+                      {[
+                        detail.deliveryAddressSnapshot.addressLine,
+                        detail.deliveryAddressSnapshot.villageCity,
+                        detail.deliveryAddressSnapshot.tehsil,
+                        detail.deliveryAddressSnapshot.district,
+                        detail.deliveryAddressSnapshot.state,
+                      ]
+                        .filter(Boolean)
+                        .join(', ')}
+                      {detail.deliveryAddressSnapshot.pincode ? ` — PIN ${String(detail.deliveryAddressSnapshot.pincode)}` : ''}
+                    </div>
+                  )}
+
+                  {BigInt(detail.netVerifiedPaise ?? '0') < BigInt(detail.requiredAdvancePaise ?? '0') ? (
+                    <p className="text-amber-900 font-semibold">
+                      At least 10% of plant subtotal ({formatInrFromPaise(detail.requiredAdvancePaise ?? '0')}) must be verified before saving a delivery charge.
+                    </p>
+                  ) : (
+                    <form onSubmit={handleSaveDeliveryCharge} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
+                      <div>
+                        <label className="block font-bold mb-1">Total packed weight (kg)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.1"
+                          required
+                          value={deliveryForm.packedWeightKg}
+                          onChange={(e) => setDeliveryForm({ ...deliveryForm, packedWeightKg: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-white border border-stone-300"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold mb-1">Delivery charge (₹)</label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="0"
+                          required
+                          placeholder="0 for free delivery"
+                          value={deliveryForm.deliveryChargeInr}
+                          onChange={(e) => setDeliveryForm({ ...deliveryForm, deliveryChargeInr: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-white border border-stone-300"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold mb-1">
+                          {detail.deliveryChargePaise != null ? 'Edit reason (required)' : 'Quote notes'}
+                        </label>
+                        <input
+                          type="text"
+                          required={detail.deliveryChargePaise != null}
+                          placeholder="Transporter / weight note"
+                          value={deliveryForm.reason}
+                          onChange={(e) => setDeliveryForm({ ...deliveryForm, reason: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg bg-white border border-stone-300"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="flex items-center gap-1.5 text-[11px] font-semibold">
+                          <input
+                            type="checkbox"
+                            checked={deliveryForm.isWeightEstimated}
+                            onChange={(e) => setDeliveryForm({ ...deliveryForm, isWeightEstimated: e.target.checked })}
+                          />
+                          Estimated weight
+                        </label>
+                        <button
+                          type="submit"
+                          disabled={savingDelivery}
+                          className="w-full px-3 py-2 rounded-lg bg-[#14452B] text-white font-bold hover:bg-[#0F3822] disabled:opacity-50"
+                        >
+                          {savingDelivery ? 'Saving...' : 'Save delivery charge'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </>
               )}
             </div>
 
@@ -874,6 +1038,9 @@ export function AdminBookingsPage() {
           seasonName={detail.season.name}
           deliveryPreference={detail.deliveryPreference}
           requiredAdvancePaise={detail.requiredAdvancePaise}
+          subtotalPaise={detail.subtotalPaise}
+          deliveryChargePaise={detail.deliveryChargePaise}
+          packedWeightKg={detail.packedWeightKg}
           items={detail.items.map((it) => ({
             varietyName: it.varietyNameSnapshot,
             quantity: it.quantity,

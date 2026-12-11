@@ -224,20 +224,26 @@ pub async fn create_booking(
         "TRANSPORTER_DELIVERY"
     };
 
+    let delivery_charge_status = if deliv_pref == "TRANSPORTER_DELIVERY" {
+        "PENDING_QUOTE"
+    } else {
+        "NOT_REQUIRED"
+    };
+
     sqlx::query(
         r#"
         INSERT INTO bookings (
             id, public_reference, customer_id, season_id, booking_source, booking_status,
             payment_status, fulfilment_status, currency, subtotal_paise, tax_paise,
             additional_charges_paise, adjustment_paise, total_paise, required_advance_paise,
-            policy_version_id, delivery_preference, delivery_address_snapshot, remarks,
+            policy_version_id, delivery_preference, delivery_charge_status, delivery_address_snapshot, remarks,
             reservation_expires_at, created_by, created_at, updated_at, version
         )
         VALUES (
             $1, $2, $3, $4, 'ONLINE_WEB', 'AWAITING_ADVANCE',
             'UNPAID', 'NOT_STARTED', 'INR', $5, 0,
             0, 0, $6, $7,
-            $8, $9::"DeliveryPreference", $10, $11,
+            $8, $9::"DeliveryPreference", $14, $10, $11,
             $12, $13, NOW(), NOW(), 1
         )
         "#,
@@ -255,6 +261,7 @@ pub async fn create_booking(
     .bind(&req.remarks)
     .bind(expires_at)
     .bind(auth.user_id.to_string())
+    .bind(delivery_charge_status)
     .execute(&mut *tx)
     .await?;
 
@@ -610,15 +617,27 @@ pub async fn get_payment_summary(
 
 async fn compute_payment_summary_tx(state: &AppState, booking_id: Uuid) -> Result<Value, AppError> {
     let b = sqlx::query(
-        "SELECT public_reference, booking_status::text, total_paise, required_advance_paise FROM bookings WHERE id = $1",
+        r#"
+        SELECT public_reference, booking_status::text, subtotal_paise, total_paise, required_advance_paise,
+               delivery_preference::text, delivery_charge_paise, delivery_charge_status,
+               packed_weight_grams, is_weight_estimated, delivery_quoted_at
+        FROM bookings WHERE id = $1
+        "#,
     )
     .bind(booking_id)
     .fetch_one(&state.pool)
     .await?;
 
+    let subtotal_paise: i64 = b.try_get("subtotal_paise")?;
     let total_paise: i64 = b.try_get("total_paise")?;
     let req_adv: i64 = b.try_get("required_advance_paise")?;
     let booking_status: String = b.try_get("booking_status")?;
+    let delivery_pref: String = b.try_get("delivery_preference")?;
+    let delivery_charge_paise: Option<i64> = b.try_get("delivery_charge_paise").ok().flatten();
+    let delivery_charge_status: String = b.try_get::<Option<String>, _>("delivery_charge_status").ok().flatten().unwrap_or_else(|| "NOT_REQUIRED".to_string());
+    let packed_weight_grams: Option<i64> = b.try_get("packed_weight_grams").ok().flatten();
+    let is_weight_estimated: bool = b.try_get::<Option<bool>, _>("is_weight_estimated").ok().flatten().unwrap_or(false);
+    let delivery_quoted_at: Option<chrono::DateTime<Utc>> = b.try_get("delivery_quoted_at").ok().flatten();
 
     let ledger_rows = sqlx::query(
         "SELECT entry_type::text, amount_paise FROM financial_ledger_entries WHERE booking_id = $1",
@@ -649,10 +668,22 @@ async fn compute_payment_summary_tx(state: &AppState, booking_id: Uuid) -> Resul
     } else {
         0
     };
+    let advance_met = req_adv == 0 || net_verified >= req_adv;
+    let delivery_quote_pending = delivery_pref == "TRANSPORTER_DELIVERY"
+        && matches!(delivery_charge_status.as_str(), "PENDING_QUOTE" | "NEEDS_REVIEW");
+    let balance_payment_eligible = !advance_met || !delivery_quote_pending;
 
     Ok(json!({
         "bookingId": booking_id,
         "publicReference": b.try_get::<String, _>("public_reference")?,
+        "subtotalPaise": subtotal_paise.to_string(),
+        "deliveryChargePaise": delivery_charge_paise.map(|v| v.to_string()),
+        "deliveryChargeStatus": delivery_charge_status,
+        "deliveryPreference": delivery_pref,
+        "packedWeightKg": packed_weight_grams.map(|g| format!("{:.2}", (g as f64) / 1000.0)),
+        "isWeightEstimated": is_weight_estimated,
+        "deliveryQuotedAt": delivery_quoted_at,
+        "balancePaymentEligible": balance_payment_eligible,
         "totalPaise": total_paise.to_string(),
         "requiredAdvancePaise": req_adv.to_string(),
         "netVerifiedPaise": net_verified.to_string(),
@@ -660,7 +691,7 @@ async fn compute_payment_summary_tx(state: &AppState, booking_id: Uuid) -> Resul
         "outstandingPaise": outstanding.to_string(),
         "overpaymentPaise": overpayment.to_string(),
         "paidPercent": paid_pct,
-        "dispatchFinanciallyEligible": booking_status == "CONFIRMED" && outstanding == 0 && net_verified >= total_paise
+        "dispatchFinanciallyEligible": booking_status == "CONFIRMED" && !delivery_quote_pending && outstanding == 0 && net_verified >= total_paise
     }))
 }
 
