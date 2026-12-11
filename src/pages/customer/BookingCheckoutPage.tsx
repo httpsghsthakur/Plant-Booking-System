@@ -648,6 +648,19 @@ export function BookingCheckoutPage() {
               <CheckCircle2 className="w-4 h-4" />
               <span>{submitting ? t('checkout.submitting') : t('checkout.submit')}</span>
             </button>
+
+            <div className="p-3.5 rounded-xl bg-[#F6F3EA] border border-[#E2DDD0] text-[11px] text-[#17231C]/80 space-y-1">
+              <p className="font-bold text-[#14452B]">Payment Help</p>
+              <p>
+                Official UPI QR, bank account details, and payment app links appear only after a valid reservation is created with your booking reference and exact 10% advance amount.
+              </p>
+              <p>
+                24-hour unpaid hold · Booking confirms only after admin verifies 10%+ advance · 100% payment verified before dispatch/pickup.{' '}
+                <Link to="/contact" className="font-semibold text-[#14452B] underline">
+                  Contact support
+                </Link>
+              </p>
+            </div>
           </div>
         </div>
       </form>

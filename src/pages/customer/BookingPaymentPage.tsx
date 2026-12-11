@@ -230,6 +230,24 @@ export function BookingPaymentPage() {
                 : 'This booking has ₹0 remaining balance due. No further payment is required.'}
           </div>
         )}
+
+        <div className="p-3.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-xs text-[#17231C]/80 space-y-1">
+          <p className="font-bold text-[#14452B]">Payment Help</p>
+          <p>
+            Transfers are matched manually by our nursery team against bank/UPI statements using your booking reference and UTR. Payment instructions are shown only for active bookings with an unpaid balance.
+          </p>
+          <p>
+            Need help with a transfer, reversal, or expired hold?{' '}
+            <Link to={`/account/bookings/${bookingId}`} className="font-semibold text-[#14452B] underline">
+              View booking details
+            </Link>{' '}
+            or{' '}
+            <Link to="/contact" className="font-semibold text-[#14452B] underline">
+              contact support
+            </Link>
+            .
+          </p>
+        </div>
       </div>
 
       {!isEligibleForPayment ? null : success ? (
