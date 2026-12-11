@@ -801,7 +801,7 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
 
     let deactivate_seed_prices_sql = r#"
         UPDATE season_prices sp
-        SET is_active = false, updated_at = NOW()
+        SET is_active = false
         FROM plant_varieties pv
         WHERE sp.plant_variety_id = pv.id
           AND pv.variety_code IN ('WAL-CHANDLER', 'WAL-LOCAL')
