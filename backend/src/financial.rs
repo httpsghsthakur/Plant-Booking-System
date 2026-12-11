@@ -135,6 +135,52 @@ pub fn derive_payment_status(
     }
 }
 
+pub fn is_delivery_quote_pending(
+    delivery_preference: &str,
+    delivery_charge_status: &str,
+    delivery_charge_paise: Option<i64>,
+) -> bool {
+    delivery_preference == "TRANSPORTER_DELIVERY"
+        && (delivery_charge_status != "QUOTED" || delivery_charge_paise.is_none())
+}
+
+pub fn can_issue_permanent_invoice(
+    total_paise: i64,
+    net_verified_paise: i64,
+    delivery_preference: &str,
+    delivery_charge_status: &str,
+    delivery_charge_paise: Option<i64>,
+) -> bool {
+    total_paise > 0
+        && net_verified_paise >= total_paise
+        && !is_delivery_quote_pending(delivery_preference, delivery_charge_status, delivery_charge_paise)
+}
+
+pub fn validate_verification_mismatch(
+    claimed_paise: i64,
+    verified_paise: i64,
+    confirm_mismatch: bool,
+    mismatch_reason: Option<&str>,
+) -> Result<(), AppError> {
+    if verified_paise == claimed_paise {
+        return Ok(());
+    }
+    if !confirm_mismatch {
+        return Err(AppError::bad_request(
+            "MISMATCH_CONFIRMATION_REQUIRED",
+            "Bank-confirmed amount differs from customer-claimed amount. Explicit mismatch confirmation is required.",
+        ));
+    }
+    let trimmed = mismatch_reason.map(str::trim).unwrap_or("");
+    if trimmed.len() < 5 {
+        return Err(AppError::bad_request(
+            "MISMATCH_REASON_REQUIRED",
+            "A detailed reason (at least 5 characters) is required when bank-confirmed amount differs from claimed amount.",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +223,63 @@ mod tests {
             0,
         );
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_1400_claimed_vs_14000_mismatch_and_pending_delivery_quote() {
+        let plant_subtotal = 1_400_000_i64; // ₹14,000
+        let req_adv = calculate_required_advance_paise(plant_subtotal).unwrap();
+        assert_eq!(req_adv, 140_000); // ₹1,400
+
+        // 1. Mismatch guard: ₹14,000 entered against ₹1,400 claimed proof must fail without confirmation + reason
+        assert!(validate_verification_mismatch(140_000, 1_400_000, false, None).is_err());
+        assert!(validate_verification_mismatch(140_000, 1_400_000, true, Some("ok")).is_err());
+        assert!(validate_verification_mismatch(140_000, 1_400_000, true, Some("Bank credited ₹14,000 in full")).is_ok());
+
+        // 2. Exact ₹1,400 match passes without mismatch confirmation; ₹12,600 plant balance remains
+        assert!(validate_verification_mismatch(140_000, 140_000, false, None).is_ok());
+        let net_after_reversal_and_1400 = calculate_net_verified_paise(1_400_000 + 140_000, 0, 1_400_000);
+        assert_eq!(net_after_reversal_and_1400, 140_000);
+        assert_eq!(calculate_outstanding_paise(plant_subtotal, net_after_reversal_and_1400), 1_260_000); // ₹12,600
+
+        // 3. Even if ₹14,000 is verified while delivery quote is pending, permanent invoice MUST NOT be issued
+        assert!(!can_issue_permanent_invoice(
+            plant_subtotal,
+            1_400_000,
+            "TRANSPORTER_DELIVERY",
+            "PENDING_QUOTE",
+            None
+        ));
+
+        // 4. After delivery quote of ₹800 (80,000 paise) is set, revised total is ₹14,800 and due is ₹13,400
+        let revised_total = plant_subtotal + 80_000;
+        assert_eq!(revised_total, 1_480_000);
+        assert_eq!(calculate_outstanding_paise(revised_total, 140_000), 1_340_000); // ₹13,400 due
+        // After verifying only ₹12,600 more (total ₹14,000), ₹800 remains due and no permanent invoice
+        assert_eq!(calculate_outstanding_paise(revised_total, 1_400_000), 80_000);
+        assert!(!can_issue_permanent_invoice(
+            revised_total,
+            1_400_000,
+            "TRANSPORTER_DELIVERY",
+            "QUOTED",
+            Some(80_000)
+        ));
+        // Only after verifying that ₹800 (total ₹14,800) can the permanent invoice be issued
+        assert!(can_issue_permanent_invoice(
+            revised_total,
+            1_480_000,
+            "TRANSPORTER_DELIVERY",
+            "QUOTED",
+            Some(80_000)
+        ));
+
+        // 5. Self-pickup needs no quote; ₹0 delivery charge is valid
+        assert!(can_issue_permanent_invoice(
+            plant_subtotal,
+            1_400_000,
+            "SELF_PICKUP",
+            "NOT_REQUIRED",
+            Some(0)
+        ));
     }
 }

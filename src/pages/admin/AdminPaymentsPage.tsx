@@ -56,6 +56,10 @@ interface PaymentQueueItem {
       fulfilmentStatus?: string;
       operationalHoldReason?: string | null;
       reservationExpiresAt?: string;
+      subtotalPaise?: string;
+      deliveryPreference?: string;
+      deliveryChargePaise?: string | null;
+      deliveryChargeStatus?: string;
       ledgerEntries?: LedgerEntry[];
     };
   }>;
@@ -79,6 +83,8 @@ export function AdminPaymentsPage() {
   const [selected, setSelected] = useState<PaymentQueueItem | null>(null);
   const [proofUrl, setProofUrl] = useState<string | null>(null);
   const [verifiedInr, setVerifiedInr] = useState('');
+  const [mismatchReason, setMismatchReason] = useState('');
+  const [confirmMismatch, setConfirmMismatch] = useState(false);
   const [editMethod, setEditMethod] = useState('UPI');
   const [editUtr, setEditUtr] = useState('');
   const [editPayDate, setEditPayDate] = useState('');
@@ -154,7 +160,9 @@ export function AdminPaymentsPage() {
     }
     setSelected(p);
     setProofUrl(null);
-    setVerifiedInr((Number(p.claimedAmountPaise) / 100).toString());
+    setVerifiedInr('');
+    setMismatchReason('');
+    setConfirmMismatch(false);
     setEditMethod(p.paymentMethod);
     setEditUtr(p.transactionReference);
     setEditPayDate(p.paymentDate.slice(0, 10));
@@ -185,12 +193,33 @@ export function AdminPaymentsPage() {
     if (!selected) return;
     setError('');
     setMessage('');
+    const paiseBig = BigInt(Math.max(0, Math.round((Number(verifiedInr) || 0) * 100)));
+    if (paiseBig <= 0n) {
+      setConfirmVerifyOpen(false);
+      setError('Enter the positive bank-confirmed amount in ₹ from your bank/UPI statement.');
+      return;
+    }
+    const isAmtMismatch = paiseBig !== BigInt(selected.claimedAmountPaise);
+    if (isAmtMismatch) {
+      if (mismatchReason.trim().length < 5) {
+        setConfirmVerifyOpen(false);
+        setError('Provide a mismatch reason (at least 5 characters) when bank-confirmed amount differs from claimed amount.');
+        return;
+      }
+      if (!confirmMismatch) {
+        setConfirmVerifyOpen(false);
+        setError('Explicitly confirm the amount mismatch before posting to the ledger.');
+        return;
+      }
+    }
     try {
-      const paise = Math.round(Number(verifiedInr) * 100).toString();
+      const paise = paiseBig.toString();
       await apiFetch(`/admin/payments/${selected.id}/verify`, {
         method: 'POST',
         body: JSON.stringify({
           verifiedAmountPaise: paise,
+          mismatchReason: isAmtMismatch ? mismatchReason.trim() : undefined,
+          confirmMismatch: isAmtMismatch ? confirmMismatch : undefined,
           paymentMethod: editMethod,
           transactionReference: editUtr,
           paymentDate: editPayDate,
@@ -234,13 +263,19 @@ export function AdminPaymentsPage() {
   };
 
   const primaryBooking = selected?.allocations[0]?.booking;
+  const claimedPaise = BigInt(selected?.claimedAmountPaise ?? '0');
   const verifyAmountPaise = BigInt(Math.max(0, Math.round((Number(verifiedInr) || 0) * 100)));
+  const isAmountMismatch = Boolean(selected && verifyAmountPaise > 0n && verifyAmountPaise !== claimedPaise);
+  const mismatchReady = !isAmountMismatch || (mismatchReason.trim().length >= 5 && confirmMismatch);
   const currentNetPaise = BigInt(primaryBooking?.netVerifiedPaise ?? '0');
   const projectedNetPaise = currentNetPaise + verifyAmountPaise;
   const bookingTotalPaise = BigInt(primaryBooking?.totalPaise ?? '0');
   const reqAdvPaise = BigInt(primaryBooking?.requiredAdvancePaise ?? '0');
   const projectedOutstanding = bookingTotalPaise > projectedNetPaise ? bookingTotalPaise - projectedNetPaise : 0n;
   const willConfirm = projectedNetPaise >= reqAdvPaise && reqAdvPaise > 0n;
+  const deliveryQuotePending =
+    primaryBooking?.deliveryPreference === 'TRANSPORTER_DELIVERY' &&
+    (primaryBooking?.deliveryChargeStatus !== 'QUOTED' || primaryBooking?.deliveryChargePaise == null);
 
   return (
     <div className="space-y-5">
@@ -438,27 +473,38 @@ export function AdminPaymentsPage() {
               <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-3 bg-[#F6F4EC] p-3.5 rounded-xl">
                   <div>
-                    <p className="text-[#17231C]/60">Claimed by Customer</p>
-                    <p className="font-bold text-sm">{formatInrFromPaise(selected.claimedAmountPaise)}</p>
+                    <p className="text-[#17231C]/60">Claimed Amount (Customer Proof)</p>
+                    <p className="font-bold text-sm tabular-nums">{formatInrFromPaise(selected.claimedAmountPaise)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[#17231C]/60">Bank-Confirmed Amount (To Credit)</p>
+                    <p className={`font-bold text-sm tabular-nums ${verifyAmountPaise > 0n ? 'text-[#14452B]' : 'text-amber-800'}`}>
+                      {verifyAmountPaise > 0n ? formatInrFromPaise(verifyAmountPaise) : 'Enter from bank statement'}
+                    </p>
                   </div>
                   <div>
                     <p className="text-[#17231C]/60">Currently Credited (This Payment)</p>
-                    <p className="font-bold text-sm text-emerald-800">
+                    <p className="font-bold text-sm text-emerald-800 tabular-nums">
                       {formatInrFromPaise(selected.currentlyCreditedPaise ?? '0')}
                     </p>
                   </div>
                   {primaryBooking && (
                     <>
                       <div>
-                        <p className="text-[#17231C]/60">Booking Total / 10% Advance</p>
-                        <p className="font-semibold">
+                        <p className="text-[#17231C]/60">Order Total / 10% Advance</p>
+                        <p className="font-semibold tabular-nums">
                           {formatInrFromPaise(primaryBooking.totalPaise)} /{' '}
                           {formatInrFromPaise(primaryBooking.requiredAdvancePaise ?? '0')}
                         </p>
+                        {deliveryQuotePending && (
+                          <p className="text-[10px] font-semibold text-amber-800 mt-0.5">
+                            Plant subtotal only · delivery quote pending
+                          </p>
+                        )}
                       </div>
-                      <div>
+                      <div className="col-span-2">
                         <p className="text-[#17231C]/60">Previous Net Credits / Remaining</p>
-                        <p className="font-semibold">
+                        <p className="font-semibold tabular-nums">
                           {formatInrFromPaise(primaryBooking.netVerifiedPaise ?? '0')} /{' '}
                           {formatInrFromPaise(primaryBooking.outstandingPaise ?? primaryBooking.totalPaise)}
                         </p>
@@ -490,14 +536,22 @@ export function AdminPaymentsPage() {
               <div className="border-t border-stone-200 pt-4 space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block font-semibold mb-1">Amount Actually Received (₹)</label>
+                    <label className="block font-semibold mb-1">Bank-Confirmed Amount (₹) *</label>
                     <input
                       type="number"
                       step="0.01"
+                      min="0.01"
+                      placeholder="Enter exact bank credit"
                       value={verifiedInr}
-                      onChange={(e) => setVerifiedInr(e.target.value)}
+                      onChange={(e) => {
+                        setVerifiedInr(e.target.value);
+                        setConfirmMismatch(false);
+                      }}
                       className="w-full px-3 py-2 rounded-lg border border-stone-300 font-bold"
                     />
+                    <p className="text-[10px] text-[#17231C]/60 mt-0.5">
+                      Never defaulted to order total. Enter exact amount seen on bank/UPI statement.
+                    </p>
                   </div>
                   <div>
                     <label className="block font-semibold mb-1">Payment Method</label>
@@ -550,6 +604,38 @@ export function AdminPaymentsPage() {
                   </div>
                 </div>
 
+                {isAmountMismatch && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 space-y-2.5">
+                    <p className="font-bold text-xs">
+                      Amount Mismatch Detected: Customer claimed {formatInrFromPaise(claimedPaise)}, bank-confirmed amount is{' '}
+                      {formatInrFromPaise(verifyAmountPaise)}.
+                    </p>
+                    <div>
+                      <label className="block font-semibold mb-1">Mismatch Reason * (min 5 characters)</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Explain why bank credit differs from claimed proof..."
+                        value={mismatchReason}
+                        onChange={(e) => setMismatchReason(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white"
+                      />
+                    </div>
+                    <label className="flex items-start gap-2 cursor-pointer font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={confirmMismatch}
+                        onChange={(e) => setConfirmMismatch(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        I explicitly confirm the bank/UPI statement shows {formatInrFromPaise(verifyAmountPaise)} instead of{' '}
+                        {formatInrFromPaise(claimedPaise)}.
+                      </span>
+                    </label>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap justify-end gap-2 pt-2">
                   <button
                     type="button"
@@ -573,8 +659,9 @@ export function AdminPaymentsPage() {
                   </button>
                   <button
                     type="button"
+                    disabled={verifyAmountPaise <= 0n || !mismatchReady}
                     onClick={() => setConfirmVerifyOpen(true)}
-                    className="px-5 py-2 rounded-lg bg-[#14452B] text-white font-bold hover:bg-[#0F3822]"
+                    className="px-5 py-2 rounded-lg bg-[#14452B] text-white font-bold hover:bg-[#0F3822] disabled:opacity-50"
                   >
                     Verify received payment
                   </button>
@@ -594,8 +681,16 @@ export function AdminPaymentsPage() {
         <div className="space-y-4 text-xs">
           <div className="bg-[#F6F4EC] p-4 rounded-xl space-y-2">
             <div className="flex justify-between">
-              <span>Amount being applied</span>
+              <span>Claimed amount (customer proof)</span>
+              <strong>{formatInrFromPaise(claimedPaise)}</strong>
+            </div>
+            <div className="flex justify-between">
+              <span>Bank-confirmed amount being applied</span>
               <strong className="text-emerald-800">{formatInrFromPaise(verifyAmountPaise)}</strong>
+            </div>
+            <div className="flex justify-between">
+              <span>Order total{deliveryQuotePending ? ' (plant subtotal · quote pending)' : ''}</span>
+              <strong>{formatInrFromPaise(bookingTotalPaise)}</strong>
             </div>
             <div className="flex justify-between">
               <span>New net verified credit</span>
@@ -605,6 +700,12 @@ export function AdminPaymentsPage() {
               <span>New remaining balance</span>
               <strong>{formatInrFromPaise(projectedOutstanding)}</strong>
             </div>
+            {isAmountMismatch && (
+              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950">
+                <p className="font-bold">Confirmed Mismatch</p>
+                <p>Reason: {mismatchReason.trim()}</p>
+              </div>
+            )}
             <div className="flex justify-between border-t border-stone-200 pt-2">
               <span>Booking confirmation impact</span>
               <strong className={willConfirm ? 'text-emerald-800' : 'text-amber-800'}>

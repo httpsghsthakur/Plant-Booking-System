@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod crypto;
 mod db_init;
+mod dispatch_eligibility;
 mod error;
 mod financial;
 mod routes;
@@ -342,6 +343,8 @@ async fn main() {
         .route("/admin/reports/export", get(routes::admin::export_reports_csv))
         .route("/admin/imports/stage", post(routes::admin_extended::stage_import))
         .route("/admin/imports/:id/confirm", post(routes::admin_extended::confirm_import))
+        .route("/admin/dispatch/orders", get(routes::admin::list_dispatch_orders))
+        .route("/admin/dispatch/:bookingId/order", get(routes::admin::get_dispatch_order_detail))
         .route("/admin/dispatch/:bookingId/assign-lot", post(routes::admin::assign_booking_lot))
         .route("/admin/dispatch/:bookingId/pick-list", get(routes::admin::get_dispatch_pick_list))
         .route("/admin/dispatch/:bookingId/ready", post(routes::admin::mark_plants_ready))

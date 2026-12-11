@@ -53,6 +53,11 @@ interface DashboardData {
     readyToLoad: WorkQueueTile;
     holdExpiring: WorkQueueTile;
   };
+  dispatchSummary?: {
+    needsAction: number;
+    readyForHandover: number;
+    handedOverToday: number;
+  };
 }
 
 interface SeasonItem {
@@ -142,6 +147,11 @@ export function AdminDashboardPage() {
   }
 
   const wq = data.workQueue;
+  const ds = data.dispatchSummary ?? {
+    needsAction: wq?.blockedDispatch.count ?? 0,
+    readyForHandover: wq?.readyToLoad.count ?? 0,
+    handedOverToday: 0,
+  };
   const queueTiles = [
     {
       title: 'Proofs to verify',
@@ -156,27 +166,6 @@ export function AdminDashboardPage() {
       blocker: wq?.balancesDue.topBlocker ?? 'Full payment required before dispatch',
       to: '/admin/bookings?status=CONFIRMED',
       tone: 'bg-stone-50 border-stone-200 text-[#17231C]',
-    },
-    {
-      title: 'QC pending',
-      count: wq?.qcPending.count ?? 0,
-      blocker: wq?.qcPending.topBlocker ?? 'Assign lot & mark QC ready',
-      to: '/admin/dispatch?filter=QC_PENDING',
-      tone: 'bg-stone-50 border-stone-200 text-[#17231C]',
-    },
-    {
-      title: 'Blocked dispatch',
-      count: wq?.blockedDispatch.count ?? 0,
-      blocker: wq?.blockedDispatch.topBlocker ?? 'Unpaid, hold, or plants not ready',
-      to: '/admin/dispatch?filter=BLOCKED',
-      tone: 'bg-red-50/80 border-red-200 text-red-950',
-    },
-    {
-      title: 'Ready to load',
-      count: wq?.readyToLoad.count ?? 0,
-      blocker: wq?.readyToLoad.topBlocker ?? 'Cleared for pick list & handover',
-      to: '/admin/dispatch?filter=READY',
-      tone: 'bg-[#E7F2EA]/80 border-[#14452B]/25 text-[#0F3822]',
     },
     {
       title: 'Hold expiring',
@@ -239,6 +228,42 @@ export function AdminDashboardPage() {
             <p className="text-lg font-bold text-[#17231C] mt-1 truncate">{k.value}</p>
           </div>
         ))}
+      </div>
+
+      {/* Single Dispatch Card */}
+      <div className="bg-white rounded-xl border border-[#214B35]/15 p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Truck className="w-4 h-4 text-[#14452B]" />
+            <h2 className="font-bold text-sm text-[#14452B]">Dispatch</h2>
+          </div>
+          <Link to="/admin/dispatch" className="text-xs font-semibold text-[#14452B] hover:underline">
+            Open Dispatch →
+          </Link>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <Link
+            to="/admin/dispatch?tab=NEEDS_ACTION"
+            className="p-3.5 rounded-xl border bg-amber-50/70 border-amber-200 text-amber-950 hover:brightness-95 flex items-center justify-between"
+          >
+            <span className="font-bold">Needs action</span>
+            <span className="text-xl font-extrabold tabular-nums">{ds.needsAction}</span>
+          </Link>
+          <Link
+            to="/admin/dispatch?tab=READY_FOR_HANDOVER"
+            className="p-3.5 rounded-xl border bg-[#E7F2EA]/80 border-[#14452B]/25 text-[#0F3822] hover:brightness-95 flex items-center justify-between"
+          >
+            <span className="font-bold">Ready for handover</span>
+            <span className="text-xl font-extrabold tabular-nums">{ds.readyForHandover}</span>
+          </Link>
+          <Link
+            to="/admin/dispatch?tab=DONE&today=1"
+            className="p-3.5 rounded-xl border bg-stone-50 border-stone-200 text-[#17231C] hover:brightness-95 flex items-center justify-between"
+          >
+            <span className="font-bold">Handed over today</span>
+            <span className="text-xl font-extrabold tabular-nums">{ds.handedOverToday}</span>
+          </Link>
+        </div>
       </div>
 
       {/* Work Queue */}

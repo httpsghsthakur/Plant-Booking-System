@@ -535,7 +535,13 @@ export function AccountBookingDetailPage() {
           </div>
           <div className="p-3 rounded-xl bg-[#F5F7F5] border border-[#214B35]/10">
             <p className="text-[#17231C]/60 uppercase font-bold text-[10px]">Payment Status</p>
-            <p className="font-bold text-sm mt-0.5">{getPaymentStatusDisplay(booking.paymentStatus)}</p>
+            <p className="font-bold text-sm mt-0.5">
+              {getPaymentStatusDisplay(booking.paymentStatus, {
+                deliveryPreference: booking.deliveryPreference,
+                deliveryChargeStatus: paymentSummary?.deliveryChargeStatus,
+                deliveryChargePaise: paymentSummary?.deliveryChargePaise,
+              })}
+            </p>
           </div>
           <div className="p-3 rounded-xl bg-[#F5F7F5] border border-[#214B35]/10">
             <p className="text-[#17231C]/60 uppercase font-bold text-[10px]">Plant Readiness / Handover</p>

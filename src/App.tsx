@@ -44,6 +44,9 @@ const AdminDashboardPage = lazy(() =>
 const AdminTodaysWorkPage = lazy(() =>
   import('./pages/admin/AdminTodaysWorkPage').then((m) => ({ default: m.AdminTodaysWorkPage })),
 );
+const AdminDispatchOrderPage = lazy(() =>
+  import('./pages/admin/AdminDispatchOrderPage').then((m) => ({ default: m.AdminDispatchOrderPage })),
+);
 const AdminBookingsPage = lazy(() =>
   import('./pages/admin/AdminBookingsPage').then((m) => ({ default: m.AdminBookingsPage })),
 );
@@ -231,6 +234,7 @@ export function App() {
               <Route path="payments/verification" element={<AdminPaymentsPage />} />
               <Route path="inventory" element={<AdminInventoryPage />} />
               <Route path="dispatch" element={<AdminDispatchPage />} />
+              <Route path="dispatch/:bookingId" element={<AdminDispatchOrderPage />} />
               <Route path="refunds" element={<AdminRefundsPage />} />
               <Route path="customers" element={<AdminCustomersPage />} />
               <Route path="inquiries" element={<AdminInquiriesPage />} />

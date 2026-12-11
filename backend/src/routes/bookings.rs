@@ -680,8 +680,8 @@ async fn compute_payment_summary_tx(state: &AppState, booking_id: Uuid) -> Resul
         0
     };
     let advance_met = req_adv == 0 || net_verified >= req_adv;
-    let delivery_quote_pending = delivery_pref == "TRANSPORTER_DELIVERY"
-        && matches!(delivery_charge_status.as_str(), "PENDING_QUOTE" | "NEEDS_REVIEW");
+    let delivery_quote_pending =
+        crate::financial::is_delivery_quote_pending(&delivery_pref, &delivery_charge_status, delivery_charge_paise);
     let balance_payment_eligible = !advance_met || !delivery_quote_pending;
 
     Ok(json!({

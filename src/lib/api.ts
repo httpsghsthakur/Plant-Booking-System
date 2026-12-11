@@ -215,7 +215,20 @@ export function getBookingStatusDisplay(
   }
 }
 
-export function getPaymentStatusDisplay(paymentStatus: string): string {
+export function getPaymentStatusDisplay(
+  paymentStatus: string,
+  opts?: {
+    deliveryPreference?: string | null;
+    deliveryChargeStatus?: string | null;
+    deliveryChargePaise?: string | number | null;
+  },
+): string {
+  const deliveryQuotePending =
+    opts?.deliveryPreference === 'TRANSPORTER_DELIVERY' &&
+    (opts?.deliveryChargeStatus !== 'QUOTED' || opts?.deliveryChargePaise == null);
+  if ((paymentStatus === 'FULLY_PAID' || paymentStatus === 'OVERPAID') && deliveryQuotePending) {
+    return 'Plant amount paid · delivery quote pending';
+  }
   switch (paymentStatus) {
     case 'UNPAID':
       return 'Unpaid';

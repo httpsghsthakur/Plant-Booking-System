@@ -12,7 +12,10 @@ use uuid::Uuid;
 use crate::auth::require_auth;
 use crate::crypto::generate_public_ref;
 use crate::error::AppError;
-use crate::financial::{calculate_net_verified_paise, calculate_outstanding_paise, derive_payment_status};
+use crate::financial::{
+    calculate_net_verified_paise, calculate_outstanding_paise, can_issue_permanent_invoice,
+    derive_payment_status, validate_verification_mismatch,
+};
 use crate::routes::AppState;
 use crate::state_machines::{
     assert_booking_transition, assert_fulfilment_transition, assert_individual_payment_transition,
@@ -141,9 +144,22 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
     let ready_to_load: i64 = sqlx::query_scalar(
         r#"
         SELECT COUNT(*) FROM bookings b
+        JOIN seasons s ON s.id = b.season_id
         WHERE b.is_archived = false AND b.booking_status = 'CONFIRMED'
+          AND b.is_historical = false
           AND b.fulfilment_status = 'READY'
           AND b.operational_hold_reason IS NULL
+          AND s.dispatch_status = 'OPEN'
+          AND NOT (
+              b.delivery_preference = 'TRANSPORTER_DELIVERY'
+              AND (b.delivery_charge_status IS DISTINCT FROM 'QUOTED' OR b.delivery_charge_paise IS NULL)
+          )
+          AND COALESCE((
+              SELECT SUM(bla.quantity)
+              FROM booking_lot_allocations bla
+              JOIN inventory_lots il ON il.id = bla.lot_id
+              WHERE bla.booking_id = b.id AND il.qc_status = 'QC_PASSED'
+          ), 0) >= COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)
           AND b.total_paise <= COALESCE((
               SELECT SUM(CASE
                   WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
@@ -160,13 +176,26 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
     let blocked_dispatch: i64 = sqlx::query_scalar(
         r#"
         SELECT COUNT(*) FROM bookings b
+        JOIN seasons s ON s.id = b.season_id
         WHERE b.is_archived = false
           AND b.booking_status NOT IN ('CANCELLED', 'EXPIRED', 'COMPLETED')
           AND b.fulfilment_status NOT IN ('DISPATCHED', 'DELIVERED', 'COLLECTED', 'COMPLETED')
           AND (
-              b.operational_hold_reason IS NOT NULL
+              b.is_historical = true
+              OR b.operational_hold_reason IS NOT NULL
               OR b.booking_status != 'CONFIRMED'
               OR b.fulfilment_status != 'READY'
+              OR s.dispatch_status != 'OPEN'
+              OR (
+                  b.delivery_preference = 'TRANSPORTER_DELIVERY'
+                  AND (b.delivery_charge_status IS DISTINCT FROM 'QUOTED' OR b.delivery_charge_paise IS NULL)
+              )
+              OR COALESCE((
+                  SELECT SUM(bla.quantity)
+                  FROM booking_lot_allocations bla
+                  JOIN inventory_lots il ON il.id = bla.lot_id
+                  WHERE bla.booking_id = b.id AND il.qc_status = 'QC_PASSED'
+              ), 0) < COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)
               OR b.total_paise > COALESCE((
                   SELECT SUM(CASE
                       WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
@@ -176,6 +205,18 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
                   FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
               ), 0)
           )
+        "#,
+    )
+    .fetch_one(&state.pool)
+    .await?;
+
+    let handed_over_today: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(DISTINCT d.booking_id)
+        FROM dispatches d
+        JOIN bookings b ON b.id = d.booking_id
+        WHERE b.is_archived = false
+          AND (d.dispatch_date AT TIME ZONE 'Asia/Kolkata')::date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date
         "#,
     )
     .fetch_one(&state.pool)
@@ -208,6 +249,11 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
                 "paymentsAwaitingVerification": pending_payments,
                 "pendingCancellations": pending_cancellations,
                 "duplicateTransactionReferences": duplicate_payments
+            },
+            "dispatchSummary": {
+                "needsAction": blocked_dispatch,
+                "readyForHandover": ready_to_load,
+                "handedOverToday": handed_over_today
             },
             "workQueue": {
                 "proofsToVerify": {
@@ -252,6 +298,8 @@ pub struct SplitAllocationInput {
 pub struct VerifyPaymentReq {
     pub verified_amount_paise: Value,
     pub notes: Option<String>,
+    pub mismatch_reason: Option<String>,
+    pub confirm_mismatch: Option<bool>,
     pub payment_method: Option<String>,
     pub transaction_reference: Option<String>,
     pub payment_date: Option<String>,
@@ -280,7 +328,7 @@ pub async fn verify_payment(
 
     let mut tx = state.pool.begin().await?;
     let p_row = sqlx::query(
-        "SELECT status::text, payment_method::text, transaction_reference, normalized_transaction_reference, payment_date FROM payments WHERE id = $1 FOR UPDATE",
+        "SELECT status::text, claimed_amount_paise, payment_method::text, transaction_reference, normalized_transaction_reference, payment_date FROM payments WHERE id = $1 FOR UPDATE",
     )
     .bind(payment_id)
     .fetch_optional(&mut *tx)
@@ -293,6 +341,28 @@ pub async fn verify_payment(
         return Ok(Json(json!({ "ok": true, "data": { "idempotentReplay": true } })));
     }
     assert_individual_payment_transition(&p_status, "VERIFIED")?;
+
+    let claimed_paise: i64 = p_row.try_get("claimed_amount_paise")?;
+    let is_mismatch = verified_paise != claimed_paise;
+    let mismatch_reason = req
+        .mismatch_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    validate_verification_mismatch(
+        claimed_paise,
+        verified_paise,
+        req.confirm_mismatch.unwrap_or(false),
+        mismatch_reason,
+    )?;
+
+    let effective_notes: Option<String> = match (req.notes.as_deref().map(str::trim).filter(|s| !s.is_empty()), mismatch_reason) {
+        (Some(n), Some(mr)) => Some(format!("{n} [Mismatch reason: {mr}]")),
+        (None, Some(mr)) => Some(format!("[Mismatch reason: {mr}]")),
+        (Some(n), None) => Some(n.to_string()),
+        (None, None) => None,
+    };
 
     let orig_method: String = p_row.try_get("payment_method")?;
     let orig_tx_ref: String = p_row.try_get("transaction_reference")?;
@@ -320,6 +390,11 @@ pub async fn verify_payment(
         .and_then(|d| d.and_hms_opt(0, 0, 0))
         .map(|dt| dt.and_utc())
         .unwrap_or(orig_pay_date);
+
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(&norm_ref)
+        .execute(&mut *tx)
+        .await?;
 
     let dup_verified: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM payments WHERE id != $1 AND normalized_transaction_reference = $2 AND status = 'VERIFIED' LIMIT 1",
@@ -361,7 +436,7 @@ pub async fn verify_payment(
     .bind(final_pay_date)
     .bind(verified_paise)
     .bind(auth.user_id.to_string())
-    .bind(&req.notes)
+    .bind(&effective_notes)
     .bind(req.receiving_account_id)
     .bind(&req.receiving_account_label)
     .bind(payment_id)
@@ -555,7 +630,16 @@ pub async fn verify_payment(
         .bind(auth.user_id.to_string())
         .bind(auth.roles.join(","))
         .bind(booking_id.to_string())
-        .bind(json!({ "oldBookingStatus": b_status, "newBookingStatus": next_b_status, "newPaymentStatus": new_pay_status, "verifiedPaise": applied_paise, "netVerifiedPaise": net }))
+        .bind(json!({
+            "oldBookingStatus": b_status,
+            "newBookingStatus": next_b_status,
+            "newPaymentStatus": new_pay_status,
+            "claimedPaise": claimed_paise,
+            "verifiedPaise": applied_paise,
+            "netVerifiedPaise": net,
+            "mismatchConfirmed": is_mismatch,
+            "mismatchReason": mismatch_reason
+        }))
         .execute(&mut *tx)
         .await?;
 
@@ -584,9 +668,29 @@ async fn sync_booking_documents_tx(
     actor_id: &str,
     void_reason: Option<&str>,
 ) -> Result<(), AppError> {
+    let deliv_row = sqlx::query(
+        "SELECT delivery_preference::text, delivery_charge_status, delivery_charge_paise FROM bookings WHERE id = $1",
+    )
+    .bind(booking_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let deliv_pref: String = deliv_row.try_get("delivery_preference")?;
+    let deliv_status: String = deliv_row
+        .try_get::<Option<String>, _>("delivery_charge_status")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "NOT_REQUIRED".to_string());
+    let deliv_charge: Option<i64> = deliv_row.try_get("delivery_charge_paise").ok().flatten();
+
     let adv_met = (req_adv_paise > 0 && net_verified_paise >= req_adv_paise)
         || (req_adv_paise == 0 && net_verified_paise > 0);
-    let full_met = total_paise > 0 && net_verified_paise >= total_paise;
+    let full_met = can_issue_permanent_invoice(
+        total_paise,
+        net_verified_paise,
+        &deliv_pref,
+        &deliv_status,
+        deliv_charge,
+    );
 
     if adv_met {
         let has_receipt: bool = sqlx::query_scalar(
@@ -739,8 +843,30 @@ pub async fn create_dispatch(
     if deliv_pref == "TRANSPORTER_DELIVERY" && (deliv_charge_status != "QUOTED" || deliv_charge_paise.is_none()) {
         return Err(AppError::conflict("DELIVERY_QUOTE_REQUIRED", "Delivery charge must be quoted before dispatch."));
     }
+    if matches!(f_status.as_str(), "DISPATCHED" | "COLLECTED" | "DELIVERED" | "COMPLETED") {
+        return Err(AppError::conflict("ALREADY_HANDED_OVER", "This order has already been handed over."));
+    }
     if f_status != "READY" && f_status != "PARTIALLY_DISPATCHED" {
         return Err(AppError::conflict("DISPATCH_PLANTS_NOT_READY", "Plants must be marked READY before dispatch."));
+    }
+
+    let items_total_qty: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(quantity), 0)::bigint FROM booking_items WHERE booking_id = $1",
+    )
+    .bind(req.booking_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let assigned_qc_qty: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(bla.quantity), 0)::bigint FROM booking_lot_allocations bla JOIN inventory_lots il ON il.id = bla.lot_id WHERE bla.booking_id = $1 AND il.qc_status = 'QC_PASSED'",
+    )
+    .bind(req.booking_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if items_total_qty > 0 && assigned_qc_qty < items_total_qty {
+        return Err(AppError::conflict(
+            "QC_LOTS_NOT_ASSIGNED",
+            "QC-passed plant batches must be assigned before handover.",
+        ));
     }
 
     let ledger = sqlx::query("SELECT entry_type::text, amount_paise FROM financial_ledger_entries WHERE booking_id = $1")
@@ -848,6 +974,7 @@ pub async fn create_dispatch(
     }
 
     let dispatch_id = Uuid::new_v4();
+    let dispatch_ref = generate_public_ref("KGN-DSP");
     let idem_val = req.idempotency_key.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     sqlx::query(
@@ -857,7 +984,7 @@ pub async fn create_dispatch(
         "#,
     )
     .bind(dispatch_id)
-    .bind(generate_public_ref("KGN-DSP"))
+    .bind(&dispatch_ref)
     .bind(req.booking_id)
     .bind(req.nursery_location_id)
     .bind(method)
@@ -913,7 +1040,18 @@ pub async fn create_dispatch(
     .await?;
 
     tx.commit().await?;
-    Ok(Json(json!({ "ok": true, "data": { "id": dispatch_id } })))
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "id": dispatch_id,
+            "publicReference": dispatch_ref,
+            "deliveryMethod": method,
+            "totalQty": total_item_qty,
+            "trackingReference": req.tracking_reference,
+            "vehicleNumber": req.vehicle_number,
+            "recordedAt": Utc::now()
+        }
+    })))
 }
 
 #[derive(Deserialize)]
@@ -943,6 +1081,7 @@ pub async fn list_bookings(
         SELECT b.id, b.public_reference, b.booking_source::text, b.booking_status::text,
                b.payment_status::text, b.fulfilment_status::text, b.total_paise,
                b.required_advance_paise, b.operational_hold_reason, b.delivery_preference::text,
+               b.delivery_charge_paise, b.delivery_charge_status,
                b.reservation_expires_at, b.confirmed_at, b.created_at,
                c.id AS customer_id, c.full_name, c.mobile, c.public_reference AS cust_ref, s.name AS season_name,
                COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS qty,
@@ -978,6 +1117,10 @@ pub async fn list_bookings(
                   b.operational_hold_reason IS NOT NULL
                   OR b.booking_status != 'CONFIRMED'
                   OR b.fulfilment_status != 'READY'
+                  OR (
+                      b.delivery_preference = 'TRANSPORTER_DELIVERY'
+                      AND (b.delivery_charge_status IS DISTINCT FROM 'QUOTED' OR b.delivery_charge_paise IS NULL)
+                  )
                   OR b.total_paise > COALESCE((
                       SELECT SUM(CASE
                           WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
@@ -1013,6 +1156,8 @@ pub async fn list_bookings(
                 "paymentStatus": r.try_get::<String, _>("payment_status").ok(),
                 "fulfilmentStatus": r.try_get::<String, _>("fulfilment_status").ok(),
                 "deliveryPreference": r.try_get::<String, _>("delivery_preference").ok(),
+                "deliveryChargePaise": r.try_get::<Option<i64>, _>("delivery_charge_paise").ok().flatten().map(|v| v.to_string()),
+                "deliveryChargeStatus": r.try_get::<Option<String>, _>("delivery_charge_status").ok().flatten().unwrap_or_else(|| "NOT_REQUIRED".to_string()),
                 "operationalHoldReason": r.try_get::<Option<String>, _>("operational_hold_reason").ok().flatten(),
                 "reservationExpiresAt": r.try_get::<chrono::DateTime<chrono::Utc>, _>("reservation_expires_at").ok(),
                 "confirmedAt": r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("confirmed_at").ok().flatten(),
@@ -1443,6 +1588,17 @@ pub async fn set_booking_delivery_charge(
     .execute(&mut *tx)
     .await?;
 
+    sync_booking_documents_tx(
+        &mut tx,
+        booking_id,
+        net_verified,
+        new_total_paise,
+        req_adv,
+        &auth.user_id.to_string(),
+        None,
+    )
+    .await?;
+
     tx.commit().await?;
     Ok(Json(json!({
         "ok": true,
@@ -1527,9 +1683,10 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
 
         let alloc_rows = sqlx::query(
             r#"
-            SELECT pa.allocated_paise, b.id AS booking_id, b.public_reference, b.total_paise,
+            SELECT pa.allocated_paise, b.id AS booking_id, b.public_reference, b.subtotal_paise, b.total_paise,
                    b.required_advance_paise, b.booking_status::text, b.payment_status::text,
                    b.fulfilment_status::text, b.operational_hold_reason, b.reservation_expires_at,
+                   b.delivery_preference::text, b.delivery_charge_paise, b.delivery_charge_status,
                    COALESCE((
                        SELECT SUM(CASE
                            WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
@@ -1579,6 +1736,7 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
                 "booking": {
                     "id": bid,
                     "publicReference": al.try_get::<String, _>("public_reference").ok(),
+                    "subtotalPaise": al.try_get::<i64, _>("subtotal_paise").unwrap_or(total_paise).to_string(),
                     "totalPaise": total_paise.to_string(),
                     "requiredAdvancePaise": al.try_get::<i64, _>("required_advance_paise").unwrap_or(0).to_string(),
                     "netVerifiedPaise": net_verified.to_string(),
@@ -1586,6 +1744,9 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
                     "bookingStatus": al.try_get::<String, _>("booking_status").ok(),
                     "paymentStatus": al.try_get::<String, _>("payment_status").ok(),
                     "fulfilmentStatus": al.try_get::<String, _>("fulfilment_status").ok(),
+                    "deliveryPreference": al.try_get::<String, _>("delivery_preference").ok(),
+                    "deliveryChargePaise": al.try_get::<Option<i64>, _>("delivery_charge_paise").ok().flatten().map(|v| v.to_string()),
+                    "deliveryChargeStatus": al.try_get::<Option<String>, _>("delivery_charge_status").ok().flatten().unwrap_or_else(|| "NOT_REQUIRED".to_string()),
                     "operationalHoldReason": al.try_get::<Option<String>, _>("operational_hold_reason").ok().flatten(),
                     "reservationExpiresAt": al.try_get::<chrono::DateTime<Utc>, _>("reservation_expires_at").ok(),
                     "ledgerEntries": ledger_entries
@@ -2090,16 +2251,29 @@ pub async fn record_booking_payment(
     };
 
     let mut tx = state.pool.begin().await?;
-    let dup_verified: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM payments WHERE normalized_transaction_reference = $1 AND status = 'VERIFIED' LIMIT 1",
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(&norm_ref)
+        .execute(&mut *tx)
+        .await?;
+
+    let existing_ref = sqlx::query(
+        "SELECT id, public_reference, status::text FROM payments WHERE normalized_transaction_reference = $1 AND status IN ('VERIFIED', 'SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION') LIMIT 1",
     )
     .bind(&norm_ref)
     .fetch_optional(&mut *tx)
     .await?;
-    if dup_verified.is_some() {
+    if let Some(ex) = existing_ref {
+        let ex_status: String = ex.try_get("status")?;
+        let ex_ref: String = ex.try_get("public_reference")?;
+        if ex_status == "VERIFIED" {
+            return Err(AppError::conflict(
+                "DUPLICATE_VERIFIED_UTR",
+                format!("This transaction reference has already been verified on payment {ex_ref}."),
+            ));
+        }
         return Err(AppError::conflict(
-            "DUPLICATE_VERIFIED_UTR",
-            "This transaction reference has already been verified on another payment.",
+            "PENDING_PROOF_EXISTS_FOR_UTR",
+            format!("A customer payment proof ({ex_ref}) with this transaction reference is already pending review. Approve or reject that proof in the Payment Verification Queue instead of recording a separate manual receipt."),
         ));
     }
 
@@ -2872,6 +3046,24 @@ pub async fn mark_plants_ready(
     let f_status: String = row.try_get("fulfilment_status")?;
     if b_status != "CONFIRMED" {
         return Err(AppError::conflict("BOOKING_NOT_CONFIRMED", "Only confirmed bookings can be marked ready."));
+    }
+    let items_total_qty: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(quantity), 0)::bigint FROM booking_items WHERE booking_id = $1",
+    )
+    .bind(booking_id)
+    .fetch_one(&state.pool)
+    .await?;
+    let assigned_qc_qty: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(bla.quantity), 0)::bigint FROM booking_lot_allocations bla JOIN inventory_lots il ON il.id = bla.lot_id WHERE bla.booking_id = $1 AND il.qc_status = 'QC_PASSED'",
+    )
+    .bind(booking_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if items_total_qty > 0 && assigned_qc_qty < items_total_qty {
+        return Err(AppError::conflict(
+            "QC_LOTS_NOT_ASSIGNED",
+            "Choose QC-passed plant batches for all plants before marking them ready.",
+        ));
     }
     assert_fulfilment_transition(&f_status, "READY")?;
 
@@ -4507,6 +4699,7 @@ pub async fn request_single_booking_balance(
     let b = sqlx::query(
         r#"
         SELECT b.public_reference, b.total_paise, b.delivery_preference::text, b.delivery_charge_status,
+               b.delivery_charge_paise,
                c.id AS customer_id, c.full_name,
                COALESCE((SELECT u.preferred_lang FROM customer_account_links cal JOIN users u ON u.id = cal.user_id WHERE cal.customer_id = c.id LIMIT 1), 'en') AS preferred_lang,
                COALESCE((
@@ -4525,6 +4718,20 @@ pub async fn request_single_booking_balance(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
+
+    let deliv_pref: String = b.try_get("delivery_preference")?;
+    let deliv_status: String = b
+        .try_get::<Option<String>, _>("delivery_charge_status")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "NOT_REQUIRED".to_string());
+    let deliv_charge: Option<i64> = b.try_get("delivery_charge_paise").ok().flatten();
+    if crate::financial::is_delivery_quote_pending(&deliv_pref, &deliv_status, deliv_charge) {
+        return Err(AppError::conflict(
+            "DELIVERY_QUOTE_REQUIRED",
+            "Delivery charge must be quoted before requesting final balance payment.",
+        ));
+    }
 
     let total_paise: i64 = b.try_get("total_paise")?;
     let net_verified: i64 = b.try_get::<i64, _>("net_verified_paise").unwrap_or(0).max(0);
@@ -5171,6 +5378,526 @@ pub async fn analytics_summary(
                 "handedOverTransporter": handed_over_transporter,
                 "withoutPromiseDate": without_promise_date,
                 "blockedOrders": blocked_orders.into_iter().take(15).collect::<Vec<_>>()
+            }
+        }
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchOrdersQuery {
+    pub q: Option<String>,
+    pub method: Option<String>,
+    pub today: Option<String>,
+    pub season_id: Option<Uuid>,
+}
+
+pub async fn list_dispatch_orders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(params): axum::extract::Query<DispatchOrdersQuery>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("booking:view")?;
+
+    let perms = crate::dispatch_eligibility::DispatchPermissions {
+        can_verify_payment: auth.has_permission("payment:verify"),
+        can_manage_inventory: auth.has_permission("inventory:manage"),
+        can_dispatch: auth.has_permission("dispatch:create"),
+        can_manage_settings: auth.has_permission("settings:manage"),
+        can_view_bookings: auth.has_permission("booking:view"),
+    };
+
+    let q = params.q.unwrap_or_default().trim().to_string();
+    let like = format!("%{q}%");
+    let method_filter = params.method.unwrap_or_default().trim().to_uppercase();
+    let today_only = matches!(params.today.as_deref(), Some("1") | Some("true"));
+
+    let rows = sqlx::query(
+        r#"
+        SELECT b.id, b.public_reference, b.booking_status::text, b.fulfilment_status::text,
+               b.is_historical, b.operational_hold_reason, b.delivery_preference::text,
+               b.delivery_charge_paise, b.delivery_charge_status,
+               b.total_paise, b.required_advance_paise, b.created_at,
+               c.full_name, c.mobile,
+               s.name AS season_name, s.dispatch_status::text AS season_dispatch_status,
+               s.expected_dispatch_start,
+               COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS total_qty,
+               (SELECT string_agg(bi.variety_name_snapshot || ' × ' || bi.quantity::text, ', ') FROM booking_items bi WHERE bi.booking_id = b.id) AS items_summary,
+               COALESCE((
+                   SELECT SUM(CASE
+                       WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                       WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                       ELSE 0
+                   END) FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+               ), 0)::bigint AS net_verified_paise,
+               EXISTS(
+                   SELECT 1 FROM payment_allocations pa
+                   JOIN payments p ON p.id = pa.payment_id
+                   WHERE pa.booking_id = b.id AND p.status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')
+               ) AS has_pending_proof,
+               COALESCE((
+                   SELECT SUM(bla.quantity)
+                   FROM booking_lot_allocations bla
+                   JOIN inventory_lots il ON il.id = bla.lot_id
+                   WHERE bla.booking_id = b.id AND il.qc_status = 'QC_PASSED'
+               ), 0)::bigint AS assigned_qc_lot_qty,
+               (
+                   SELECT d.dispatch_date FROM dispatches d
+                   WHERE d.booking_id = b.id ORDER BY d.dispatch_date DESC LIMIT 1
+               ) AS last_dispatch_date,
+               (
+                   SELECT COALESCE(u.full_name, d.dispatched_by)
+                   FROM dispatches d
+                   LEFT JOIN users u ON u.id::text = d.dispatched_by
+                   WHERE d.booking_id = b.id ORDER BY d.dispatch_date DESC LIMIT 1
+               ) AS last_dispatched_by,
+               (
+                   SELECT d.tracking_reference FROM dispatches d
+                   WHERE d.booking_id = b.id ORDER BY d.dispatch_date DESC LIMIT 1
+               ) AS last_tracking_ref,
+               (
+                   SELECT (d.dispatch_date AT TIME ZONE 'Asia/Kolkata')::date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date
+                   FROM dispatches d WHERE d.booking_id = b.id ORDER BY d.dispatch_date DESC LIMIT 1
+               ) AS handed_over_today
+        FROM bookings b
+        JOIN customers c ON c.id = b.customer_id
+        JOIN seasons s ON s.id = b.season_id
+        WHERE b.is_archived = false
+          AND b.booking_status NOT IN ('CANCELLED', 'EXPIRED')
+          AND ($1::uuid IS NULL OR b.season_id = $1)
+          AND ($2 = '' OR b.public_reference ILIKE $3 OR c.full_name ILIKE $3 OR c.mobile ILIKE $3)
+          AND ($4 = '' OR $4 = 'ALL' OR b.delivery_preference::text = $4)
+        ORDER BY b.created_at DESC
+        LIMIT 200
+        "#,
+    )
+    .bind(params.season_id)
+    .bind(&q)
+    .bind(&like)
+    .bind(&method_filter)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut needs_action_count = 0_i64;
+    let mut ready_count = 0_i64;
+    let mut done_count = 0_i64;
+    let mut handed_over_today_count = 0_i64;
+    let mut season_dispatch_status = "PAUSED".to_string();
+    let mut orders: Vec<Value> = Vec::new();
+
+    for r in rows {
+        let bid: Uuid = r.try_get("id")?;
+        let public_ref: String = r.try_get("public_reference")?;
+        let b_status: String = r.try_get("booking_status")?;
+        let f_status: String = r.try_get("fulfilment_status")?;
+        let is_hist: bool = r.try_get("is_historical")?;
+        let hold_reason: Option<String> = r.try_get("operational_hold_reason")?;
+        let deliv_pref: String = r.try_get("delivery_preference")?;
+        let deliv_charge: Option<i64> = r.try_get("delivery_charge_paise").ok().flatten();
+        let deliv_status: String = r
+            .try_get::<Option<String>, _>("delivery_charge_status")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "NOT_REQUIRED".to_string());
+        let total_paise: i64 = r.try_get("total_paise")?;
+        let req_adv: i64 = r.try_get("required_advance_paise")?;
+        let net_verified: i64 = r.try_get::<i64, _>("net_verified_paise").unwrap_or(0).max(0);
+        let has_pending_proof: bool = r.try_get("has_pending_proof")?;
+        let total_qty: i64 = r.try_get("total_qty")?;
+        let assigned_qc_qty: i64 = r.try_get("assigned_qc_lot_qty")?;
+        let season_disp: String = r.try_get("season_dispatch_status")?;
+        season_dispatch_status = season_disp.clone();
+
+        let bid_str = bid.to_string();
+        let elig = crate::dispatch_eligibility::evaluate_dispatch_eligibility(
+            &crate::dispatch_eligibility::DispatchEligibilityInput {
+                booking_id: &bid_str,
+                public_reference: &public_ref,
+                booking_status: &b_status,
+                fulfilment_status: &f_status,
+                is_historical: is_hist,
+                operational_hold_reason: hold_reason.as_deref(),
+                delivery_preference: &deliv_pref,
+                delivery_charge_status: &deliv_status,
+                delivery_charge_paise: deliv_charge,
+                total_paise,
+                required_advance_paise: req_adv,
+                net_verified_paise: net_verified,
+                has_pending_proof,
+                total_plant_qty: total_qty,
+                assigned_qc_lot_qty: assigned_qc_qty,
+                season_dispatch_status: &season_disp,
+            },
+            &perms,
+        );
+
+        let handed_today = r.try_get::<Option<bool>, _>("handed_over_today")?.unwrap_or(false);
+        match elig.bucket.as_str() {
+            "NEEDS_ACTION" => needs_action_count += 1,
+            "READY_FOR_HANDOVER" => ready_count += 1,
+            "DONE" => {
+                done_count += 1;
+                if handed_today {
+                    handed_over_today_count += 1;
+                }
+            }
+            _ => continue,
+        }
+
+        if today_only && elig.bucket == "DONE" && !handed_today {
+            continue;
+        }
+
+        orders.push(json!({
+            "id": bid,
+            "publicReference": public_ref,
+            "customerName": r.try_get::<String, _>("full_name")?,
+            "customerMobile": r.try_get::<String, _>("mobile")?,
+            "itemsSummary": r.try_get::<Option<String>, _>("items_summary")?.unwrap_or_else(|| format!("{total_qty} plants")),
+            "totalQuantity": total_qty,
+            "deliveryPreference": deliv_pref,
+            "scheduledDate": r.try_get::<chrono::DateTime<Utc>, _>("expected_dispatch_start").ok(),
+            "seasonName": r.try_get::<String, _>("season_name")?,
+            "eligibility": elig,
+            "lastHandover": {
+                "recordedAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("last_dispatch_date")?,
+                "recordedBy": r.try_get::<Option<String>, _>("last_dispatched_by")?,
+                "trackingReference": r.try_get::<Option<String>, _>("last_tracking_ref")?,
+                "handedOverToday": handed_today,
+            }
+        }));
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "seasonDispatchStatus": season_dispatch_status,
+            "counts": {
+                "needsAction": needs_action_count,
+                "readyForHandover": ready_count,
+                "done": done_count,
+                "handedOverToday": handed_over_today_count,
+            },
+            "permissions": {
+                "canDispatch": perms.can_dispatch,
+                "canVerifyPayment": perms.can_verify_payment,
+                "canManageInventory": perms.can_manage_inventory,
+                "canManageSettings": perms.can_manage_settings,
+            },
+            "orders": orders
+        }
+    })))
+}
+
+pub async fn get_dispatch_order_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(booking_id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("booking:view")?;
+
+    let perms = crate::dispatch_eligibility::DispatchPermissions {
+        can_verify_payment: auth.has_permission("payment:verify"),
+        can_manage_inventory: auth.has_permission("inventory:manage"),
+        can_dispatch: auth.has_permission("dispatch:create"),
+        can_manage_settings: auth.has_permission("settings:manage"),
+        can_view_bookings: auth.has_permission("booking:view"),
+    };
+
+    let b = sqlx::query(
+        r#"
+        SELECT b.id, b.public_reference, b.season_id, b.booking_status::text, b.fulfilment_status::text,
+               b.is_historical, b.operational_hold_reason, b.delivery_preference::text,
+               b.delivery_charge_paise, b.delivery_charge_status, b.delivery_address_snapshot,
+               b.subtotal_paise, b.total_paise, b.required_advance_paise,
+               c.full_name, c.mobile,
+               s.name AS season_name, s.dispatch_status::text AS season_dispatch_status,
+               s.expected_dispatch_start,
+               COALESCE((
+                   SELECT SUM(CASE
+                       WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
+                       WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
+                       ELSE 0
+                   END) FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
+               ), 0)::bigint AS net_verified_paise,
+               EXISTS(
+                   SELECT 1 FROM payment_allocations pa
+                   JOIN payments p ON p.id = pa.payment_id
+                   WHERE pa.booking_id = b.id AND p.status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')
+               ) AS has_pending_proof
+        FROM bookings b
+        JOIN customers c ON c.id = b.customer_id
+        JOIN seasons s ON s.id = b.season_id
+        WHERE b.id = $1
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
+
+    let season_id: Uuid = b.try_get("season_id")?;
+    let public_ref: String = b.try_get("public_reference")?;
+    let b_status: String = b.try_get("booking_status")?;
+    let f_status: String = b.try_get("fulfilment_status")?;
+    let is_hist: bool = b.try_get("is_historical")?;
+    let hold_reason: Option<String> = b.try_get("operational_hold_reason")?;
+    let deliv_pref: String = b.try_get("delivery_preference")?;
+    let deliv_charge: Option<i64> = b.try_get("delivery_charge_paise").ok().flatten();
+    let deliv_status: String = b
+        .try_get::<Option<String>, _>("delivery_charge_status")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "NOT_REQUIRED".to_string());
+    let subtotal_paise: i64 = b.try_get("subtotal_paise")?;
+    let total_paise: i64 = b.try_get("total_paise")?;
+    let req_adv: i64 = b.try_get("required_advance_paise")?;
+    let net_verified: i64 = b.try_get::<i64, _>("net_verified_paise").unwrap_or(0).max(0);
+    let has_pending_proof: bool = b.try_get("has_pending_proof")?;
+    let season_disp: String = b.try_get("season_dispatch_status")?;
+
+    let items = sqlx::query(
+        "SELECT plant_variety_id, variety_name_snapshot, quantity FROM booking_items WHERE booking_id = $1",
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut total_qty = 0_i64;
+    let mut variety_ids: Vec<Uuid> = Vec::new();
+    let mut item_json: Vec<Value> = Vec::new();
+    for it in &items {
+        let q = i64::from(it.try_get::<i32, _>("quantity").unwrap_or(0));
+        total_qty += q;
+        let vid: Uuid = it.try_get("plant_variety_id")?;
+        variety_ids.push(vid);
+        item_json.push(json!({
+            "plantVarietyId": vid,
+            "varietyName": it.try_get::<String, _>("variety_name_snapshot")?,
+            "quantity": q,
+        }));
+    }
+
+    let assigned_rows = sqlx::query(
+        r#"
+        SELECT bla.lot_id, bla.quantity, il.lot_code, il.qc_status, il.nursery_location_id,
+               nl.name AS location_name, pv.name AS variety_name
+        FROM booking_lot_allocations bla
+        JOIN inventory_lots il ON il.id = bla.lot_id
+        JOIN nursery_locations nl ON nl.id = il.nursery_location_id
+        JOIN plant_varieties pv ON pv.id = il.plant_variety_id
+        WHERE bla.booking_id = $1
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut assigned_qc_qty = 0_i64;
+    let mut assigned_lots: Vec<Value> = Vec::new();
+    let mut primary_location_id: Option<Uuid> = None;
+    for ar in assigned_rows {
+        let q = i64::from(ar.try_get::<i32, _>("quantity").unwrap_or(0));
+        let qc: String = ar.try_get("qc_status")?;
+        if qc == "QC_PASSED" {
+            assigned_qc_qty += q;
+        }
+        if primary_location_id.is_none() {
+            primary_location_id = ar.try_get("nursery_location_id").ok();
+        }
+        assigned_lots.push(json!({
+            "lotId": ar.try_get::<Uuid, _>("lot_id")?,
+            "lotCode": ar.try_get::<String, _>("lot_code")?,
+            "qcStatus": qc,
+            "locationName": ar.try_get::<String, _>("location_name")?,
+            "varietyName": ar.try_get::<String, _>("variety_name")?,
+            "quantity": q,
+        }));
+    }
+
+    let suggested_rows = sqlx::query(
+        r#"
+        SELECT il.id, il.lot_code, il.available_qty, il.qc_status, il.nursery_location_id,
+               nl.name AS location_name, pv.id AS variety_id, pv.name AS variety_name
+        FROM inventory_lots il
+        JOIN nursery_locations nl ON nl.id = il.nursery_location_id
+        JOIN plant_varieties pv ON pv.id = il.plant_variety_id
+        WHERE il.season_id = $1
+          AND il.qc_status = 'QC_PASSED'
+          AND il.available_qty > 0
+          AND il.plant_variety_id = ANY($2)
+        ORDER BY il.created_at ASC
+        LIMIT 20
+        "#,
+    )
+    .bind(season_id)
+    .bind(&variety_ids)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let suggested_lots: Vec<Value> = suggested_rows
+        .into_iter()
+        .map(|sr| {
+            json!({
+                "id": sr.try_get::<Uuid, _>("id").ok(),
+                "lotCode": sr.try_get::<String, _>("lot_code").ok(),
+                "availableQty": sr.try_get::<i32, _>("available_qty").unwrap_or(0),
+                "qcStatus": sr.try_get::<String, _>("qc_status").ok(),
+                "nurseryLocationId": sr.try_get::<Uuid, _>("nursery_location_id").ok(),
+                "locationName": sr.try_get::<String, _>("location_name").ok(),
+                "varietyId": sr.try_get::<Uuid, _>("variety_id").ok(),
+                "varietyName": sr.try_get::<String, _>("variety_name").ok(),
+            })
+        })
+        .collect();
+
+    if primary_location_id.is_none() {
+        primary_location_id = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM nursery_locations ORDER BY created_at ASC LIMIT 1",
+        )
+        .fetch_optional(&state.pool)
+        .await?;
+    }
+
+    let dispatch_rows = sqlx::query(
+        r#"
+        SELECT d.id, d.public_reference, d.delivery_method::text, d.dispatch_date,
+               d.vehicle_number, d.tracking_reference,
+               COALESCE(u.full_name, d.dispatched_by) AS dispatched_by_name
+        FROM dispatches d
+        LEFT JOIN users u ON u.id::text = d.dispatched_by
+        WHERE d.booking_id = $1
+        ORDER BY d.dispatch_date DESC
+        "#,
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let dispatches: Vec<Value> = dispatch_rows
+        .into_iter()
+        .map(|d| {
+            json!({
+                "id": d.try_get::<Uuid, _>("id").ok(),
+                "publicReference": d.try_get::<String, _>("public_reference").ok(),
+                "deliveryMethod": d.try_get::<String, _>("delivery_method").ok(),
+                "dispatchDate": d.try_get::<chrono::DateTime<Utc>, _>("dispatch_date").ok(),
+                "vehicleNumber": d.try_get::<Option<String>, _>("vehicle_number").ok().flatten(),
+                "trackingReference": d.try_get::<Option<String>, _>("tracking_reference").ok().flatten(),
+                "recordedBy": d.try_get::<String, _>("dispatched_by_name").ok(),
+            })
+        })
+        .collect();
+
+    let ledger_rows = sqlx::query(
+        "SELECT id, entry_type::text, amount_paise, source_reference, recorded_at FROM financial_ledger_entries WHERE booking_id = $1 ORDER BY recorded_at DESC LIMIT 20",
+    )
+    .bind(booking_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let ledger_entries: Vec<Value> = ledger_rows
+        .into_iter()
+        .map(|le| {
+            json!({
+                "id": le.try_get::<Uuid, _>("id").ok(),
+                "entryType": le.try_get::<String, _>("entry_type").ok(),
+                "amountPaise": le.try_get::<i64, _>("amount_paise").unwrap_or(0).to_string(),
+                "sourceReference": le.try_get::<Option<String>, _>("source_reference").ok().flatten(),
+                "recordedAt": le.try_get::<chrono::DateTime<Utc>, _>("recorded_at").ok(),
+            })
+        })
+        .collect();
+
+    let audit_rows = sqlx::query(
+        "SELECT id, action, actor_role, reason, created_at FROM audit_logs WHERE entity_id = $1 ORDER BY created_at DESC LIMIT 20",
+    )
+    .bind(booking_id.to_string())
+    .fetch_all(&state.pool)
+    .await?;
+    let audit_logs: Vec<Value> = audit_rows
+        .into_iter()
+        .map(|al| {
+            json!({
+                "id": al.try_get::<Uuid, _>("id").ok(),
+                "action": al.try_get::<String, _>("action").ok(),
+                "actorRole": al.try_get::<String, _>("actor_role").ok(),
+                "reason": al.try_get::<Option<String>, _>("reason").ok().flatten(),
+                "createdAt": al.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
+            })
+        })
+        .collect();
+
+    let bid_str = booking_id.to_string();
+    let elig = crate::dispatch_eligibility::evaluate_dispatch_eligibility(
+        &crate::dispatch_eligibility::DispatchEligibilityInput {
+            booking_id: &bid_str,
+            public_reference: &public_ref,
+            booking_status: &b_status,
+            fulfilment_status: &f_status,
+            is_historical: is_hist,
+            operational_hold_reason: hold_reason.as_deref(),
+            delivery_preference: &deliv_pref,
+            delivery_charge_status: &deliv_status,
+            delivery_charge_paise: deliv_charge,
+            total_paise,
+            required_advance_paise: req_adv,
+            net_verified_paise: net_verified,
+            has_pending_proof,
+            total_plant_qty: total_qty,
+            assigned_qc_lot_qty: assigned_qc_qty,
+            season_dispatch_status: &season_disp,
+        },
+        &perms,
+    );
+
+    let show_delivery_address = deliv_pref == "TRANSPORTER_DELIVERY"
+        && (perms.can_dispatch || perms.can_view_bookings);
+    let delivery_address: Option<Value> = if show_delivery_address {
+        b.try_get::<Value, _>("delivery_address_snapshot").ok()
+    } else {
+        None
+    };
+
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "order": {
+                "id": booking_id,
+                "publicReference": public_ref,
+                "customerName": b.try_get::<String, _>("full_name")?,
+                "customerMobile": b.try_get::<String, _>("mobile")?,
+                "deliveryPreference": deliv_pref,
+                "deliveryAddress": delivery_address,
+                "items": item_json,
+                "totalQuantity": total_qty,
+                "subtotalPaise": subtotal_paise.to_string(),
+                "deliveryChargePaise": deliv_charge.map(|v| v.to_string()),
+                "deliveryChargeStatus": deliv_status,
+                "totalPaise": total_paise.to_string(),
+                "netVerifiedPaise": net_verified.to_string(),
+                "scheduledDate": b.try_get::<chrono::DateTime<Utc>, _>("expected_dispatch_start").ok(),
+                "seasonName": b.try_get::<String, _>("season_name")?,
+                "seasonDispatchStatus": season_disp,
+                "nurseryLocationId": primary_location_id,
+            },
+            "eligibility": elig,
+            "assignedLots": assigned_lots,
+            "suggestedLots": suggested_lots,
+            "dispatches": dispatches,
+            "permissions": {
+                "canDispatch": perms.can_dispatch,
+                "canVerifyPayment": perms.can_verify_payment,
+                "canManageInventory": perms.can_manage_inventory,
+                "canManageSettings": perms.can_manage_settings,
+            },
+            "details": {
+                "bookingStatus": b_status,
+                "fulfilmentStatus": f_status,
+                "operationalHoldReason": hold_reason,
+                "ledgerEntries": ledger_entries,
+                "auditLogs": audit_logs,
             }
         }
     })))

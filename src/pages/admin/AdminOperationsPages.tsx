@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Boxes, CheckCircle2, FileSpreadsheet, PackagePlus, Pencil, Printer, ShieldAlert, Truck, Users } from 'lucide-react';
-import { apiFetch, formatInrFromPaise, formatIstDateTime, getBookingStatusDisplay, getFulfilmentStatusDisplay, getPaymentStatusDisplay } from '../../lib/api';
+import { useTranslation } from 'react-i18next';
+import { AlertTriangle, Boxes, CheckCircle2, Clock, FileSpreadsheet, PackagePlus, Pencil, Printer, Search, ShieldAlert, SlidersHorizontal, Truck, Users } from 'lucide-react';
+import { apiFetch, formatInrFromPaise, formatIstDate, formatIstDateTime } from '../../lib/api';
 import { Modal, StatusBadge } from '../../components/Modal';
 
 interface InventoryBalanceRow {
@@ -1002,327 +1003,379 @@ export function AdminInventoryPage() {
   );
 }
 
+interface DispatchOrderRow {
+  id: string;
+  publicReference: string;
+  customerName: string;
+  customerMobile: string;
+  itemsSummary: string;
+  totalQuantity: number;
+  deliveryPreference: 'SELF_PICKUP' | 'TRANSPORTER_DELIVERY';
+  scheduledDate?: string | null;
+  seasonName: string;
+  eligibility: {
+    bucket: 'NEEDS_ACTION' | 'READY_FOR_HANDOVER' | 'DONE' | 'INACTIVE';
+    eligible: boolean;
+    isDone: boolean;
+    primaryBlockerEn: string | null;
+    primaryBlockerHi: string | null;
+    otherBlockersEn: string[];
+    otherBlockersHi: string[];
+    nextAction: {
+      code: string;
+      labelEn: string;
+      labelHi: string;
+      route: string;
+      permitted: boolean;
+    };
+  };
+  lastHandover?: {
+    recordedAt?: string | null;
+    recordedBy?: string | null;
+    trackingReference?: string | null;
+    handedOverToday?: boolean;
+  };
+}
+
 export function AdminDispatchPage() {
-  const [searchParams] = useSearchParams();
-  const initialFilter = searchParams.get('filter');
-  const initialTab =
-    initialFilter === 'BLOCKED'
-      ? 'BLOCKED'
-      : initialFilter === 'READY'
-        ? 'READY_TO_LOAD'
-        : initialFilter === 'QC_PENDING'
-          ? 'NEEDS_READY'
-          : 'ALL';
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { i18n } = useTranslation();
+  const isHi = i18n.language === 'hi';
 
-  const [bookings, setBookings] = useState<
-    Array<{
-      id: string;
-      publicReference: string;
-      bookingStatus: string;
-      paymentStatus: string;
-      fulfilmentStatus: string;
-      deliveryPreference?: string;
-      operationalHoldReason?: string | null;
-      totalPaise: string;
-      netVerifiedPaise?: string;
-      assignedLotQty?: number;
-      itemsSummary?: string | null;
-      customer: { fullName: string };
-      items?: Array<{ quantity: number }>;
-    }>
-  >([]);
-  const [lots, setLots] = useState<InventoryLotRow[]>([]);
-  const [seasonDispatchStatus, setSeasonDispatchStatus] = useState<string>('PAUSED');
-  const [tab, setTab] = useState<'ALL' | 'READY_TO_LOAD' | 'BLOCKED' | 'NEEDS_READY' | 'COMPLETED'>(initialTab);
-  const [dispatchTarget, setDispatchTarget] = useState<(typeof bookings)[0] | null>(null);
-  const [verifiedQtyCheck, setVerifiedQtyCheck] = useState('');
-  const [vehicleNumber, setVehicleNumber] = useState('');
-  const [trackingRef, setTrackingRef] = useState('');
-  const [dispatchIdemKey, setDispatchIdemKey] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const rawTab = searchParams.get('tab') || searchParams.get('filter');
+  const initialTab: 'NEEDS_ACTION' | 'READY_FOR_HANDOVER' | 'DONE' =
+    rawTab === 'READY' || rawTab === 'READY_TO_LOAD' || rawTab === 'READY_FOR_HANDOVER'
+      ? 'READY_FOR_HANDOVER'
+      : rawTab === 'DONE' || rawTab === 'COMPLETED'
+        ? 'DONE'
+        : 'NEEDS_ACTION';
 
-  const [assignTarget, setAssignTarget] = useState<(typeof bookings)[0] | null>(null);
-  const [assignLotId, setAssignLotId] = useState('');
-  const [assignQty, setAssignQty] = useState('');
+  const [tab, setTab] = useState<'NEEDS_ACTION' | 'READY_FOR_HANDOVER' | 'DONE'>(initialTab);
+  const [search, setSearch] = useState(searchParams.get('q') ?? '');
+  const [methodFilter, setMethodFilter] = useState<'ALL' | 'SELF_PICKUP' | 'TRANSPORTER_DELIVERY'>('ALL');
+  const [todayOnly, setTodayOnly] = useState(searchParams.get('today') === '1');
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(searchParams.get('today') === '1');
 
-  const [pickListData, setPickListData] = useState<{
-    publicReference: string;
-    customerName: string;
-    customerMobile: string;
-    deliveryPreference: string;
-    items: Array<{ varietyName: string; quantity: number }>;
-    assignedLots: Array<{ lotCode: string; varietyName: string; locationName: string; qcStatus: string; quantity: number }>;
-  } | null>(null);
-
+  const [orders, setOrders] = useState<DispatchOrderRow[]>([]);
+  const [counts, setCounts] = useState({ needsAction: 0, readyForHandover: 0, done: 0, handedOverToday: 0 });
+  const [seasonDispatchStatus, setSeasonDispatchStatus] = useState('PAUSED');
   const [loading, setLoading] = useState(true);
-  const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
   const load = () => {
     setLoading(true);
-    Promise.all([
-      apiFetch<{ items: typeof bookings }>('/admin/bookings').then((r) => setBookings(r.items)),
-      apiFetch<InventoryLotRow[]>('/admin/inventory/lots').then(setLots).catch(() => {}),
-      apiFetch<Array<{ dispatchStatus: string }>>('/admin/seasons')
-        .then((s) => setSeasonDispatchStatus(s[0]?.dispatchStatus ?? 'PAUSED'))
-        .catch(() => {}),
-    ]).finally(() => setLoading(false));
+    setErr('');
+    const params = new URLSearchParams();
+    if (search.trim()) params.set('q', search.trim());
+    if (methodFilter !== 'ALL') params.set('method', methodFilter);
+    if (todayOnly && tab === 'DONE') params.set('today', '1');
+
+    apiFetch<{
+      seasonDispatchStatus: string;
+      counts: typeof counts;
+      orders: DispatchOrderRow[];
+    }>(`/admin/dispatch/orders?${params.toString()}`)
+      .then((res) => {
+        setOrders(res.orders);
+        setCounts(res.counts);
+        setSeasonDispatchStatus(res.seasonDispatchStatus);
+      })
+      .catch((e) => setErr(e instanceof Error ? e.message : 'Failed to load dispatch orders'))
+      .finally(() => setLoading(false));
   };
+
   useEffect(() => {
-    load();
-  }, []);
+    const timer = window.setTimeout(load, search ? 180 : 0);
+    return () => window.clearTimeout(timer);
+  }, [search, methodFilter, todayOnly, tab]);
 
-  const markReady = async (id: string) => {
-    setErr('');
-    setMsg('');
-    try {
-      await apiFetch(`/admin/dispatch/${id}/ready`, { method: 'POST' });
-      setMsg('Plants marked QC READY for dispatch.');
-      load();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed');
+  const handleTabChange = (next: 'NEEDS_ACTION' | 'READY_FOR_HANDOVER' | 'DONE') => {
+    setTab(next);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('tab', next);
+    if (next !== 'DONE') {
+      nextParams.delete('today');
+      setTodayOnly(false);
     }
+    setSearchParams(nextParams, { replace: true });
   };
 
-  const getUnmetRequirements = (b: (typeof bookings)[0]): string[] => {
-    const reasons: string[] = [];
-    if (b.bookingStatus !== 'CONFIRMED') reasons.push(`Booking ${getBookingStatusDisplay(b.bookingStatus, b.operationalHoldReason).label}`);
-    if (b.operationalHoldReason) reasons.push(`Hold: ${b.operationalHoldReason}`);
-    if (b.paymentStatus !== 'FULLY_PAID' && b.paymentStatus !== 'OVERPAID') {
-      reasons.push(`Full payment not verified (${getPaymentStatusDisplay(b.paymentStatus)})`);
-    }
-    if (b.fulfilmentStatus !== 'READY' && b.fulfilmentStatus !== 'PARTIALLY_DISPATCHED') {
-      reasons.push(`Plants not QC ready (${getFulfilmentStatusDisplay(b.fulfilmentStatus)})`);
-    }
-    if (seasonDispatchStatus !== 'OPEN') {
-      reasons.push(`Season dispatch is ${seasonDispatchStatus}`);
-    }
-    return reasons;
-  };
-
-  const filtered = bookings.filter((b) => {
-    const isDone =
-      b.fulfilmentStatus === 'DISPATCHED' ||
-      b.fulfilmentStatus === 'COLLECTED' ||
-      b.fulfilmentStatus === 'DELIVERED' ||
-      b.fulfilmentStatus === 'COMPLETED';
-    const unmet = getUnmetRequirements(b);
-    if (tab === 'COMPLETED') return isDone;
-    if (tab === 'READY_TO_LOAD') return !isDone && unmet.length === 0;
-    if (tab === 'BLOCKED') return !isDone && unmet.length > 0;
-    if (tab === 'NEEDS_READY') return !isDone && b.bookingStatus === 'CONFIRMED' && (b.fulfilmentStatus === 'NOT_STARTED' || b.fulfilmentStatus === 'PREPARING');
-    return true;
-  });
-
-  const submitAssignLot = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!assignTarget || !assignLotId) return;
-    setErr('');
-    setMsg('');
-    try {
-      await apiFetch(`/admin/dispatch/${assignTarget.id}/assign-lot`, {
-        method: 'POST',
-        body: JSON.stringify({ lotId: assignLotId, quantity: Number(assignQty) }),
-      });
-      setMsg(`Assigned ${assignQty} plants from lot to ${assignTarget.publicReference}.`);
-      setAssignTarget(null);
-      load();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed to assign lot');
-    }
-  };
-
-  const openPickList = async (bookingId: string) => {
-    setErr('');
-    try {
-      const data = await apiFetch<NonNullable<typeof pickListData>>(`/admin/dispatch/${bookingId}/pick-list`);
-      setPickListData(data);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed to load pick list');
-    }
-  };
-
-  const submitDispatch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!dispatchTarget || submitting) return;
-    setErr('');
-    setMsg('');
-    setSubmitting(true);
-    try {
-      const inv = await apiFetch<Array<{ nurseryLocation?: { id?: string } }>>('/admin/inventory').catch(() => []);
-      const locId = inv[0]?.nurseryLocation?.id ?? '00000000-0000-0000-0000-000000000001';
-      await apiFetch('/admin/dispatch', {
-        method: 'POST',
-        body: JSON.stringify({
-          bookingId: dispatchTarget.id,
-          nurseryLocationId: locId,
-          deliveryMethod: dispatchTarget.deliveryPreference === 'SELF_PICKUP' ? 'SELF_PICKUP' : 'TRANSPORTER_DELIVERY',
-          vehicleNumber: vehicleNumber.trim() || null,
-          trackingReference: trackingRef.trim() || null,
-          idempotencyKey: dispatchIdemKey,
-          verifiedTotalQty: Number(verifiedQtyCheck),
-        }),
-      });
-      setMsg(
-        dispatchTarget.deliveryPreference === 'SELF_PICKUP'
-          ? `Recorded self-pickup (COLLECTED) for ${dispatchTarget.publicReference}.`
-          : `Dispatched ${dispatchTarget.publicReference} and decremented physical stock.`,
-      );
-      setDispatchTarget(null);
-      setVehicleNumber('');
-      setTrackingRef('');
-      load();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Dispatch failed');
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const visible = orders.filter((o) => o.eligibility.bucket === tab);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-[#17231C] flex items-center gap-2">
-            <Truck className="w-6 h-6 text-[#14452B]" /> Dispatch &amp; Delivery Gate
+            <Truck className="w-6 h-6 text-[#14452B]" />
+            {isHi ? 'डिस्पैच और डिलीवरी' : 'Dispatch & Delivery'}
           </h1>
           <p className="text-xs text-[#17231C]/70 mt-0.5">
-            Enforces: Booking Confirmed + 100% Verified Payment + Lot Assigned &amp; QC Ready + Season Dispatch Open ({seasonDispatchStatus}).
+            {seasonDispatchStatus === 'OPEN'
+              ? isHi ? 'सीज़न डिस्पैच खुला है' : 'Season dispatch is open'
+              : isHi ? 'सीज़न डिस्पैच अभी बंद/रुका हुआ है' : 'Season dispatch is currently paused by manager'}
           </p>
         </div>
       </div>
 
+      {/* Three Tabs */}
       <div className="flex flex-wrap gap-2 text-xs">
         {(
           [
-            ['ALL', 'All Active'],
-            ['READY_TO_LOAD', 'Ready to Load'],
-            ['BLOCKED', 'Blocked'],
-            ['NEEDS_READY', 'QC / Readiness Work'],
-            ['COMPLETED', 'Dispatched / Collected'],
+            ['NEEDS_ACTION', isHi ? 'कार्रवाई बाकी' : 'Needs action', counts.needsAction],
+            ['READY_FOR_HANDOVER', isHi ? 'हैंडओवर के लिए तैयार' : 'Ready for handover', counts.readyForHandover],
+            ['DONE', isHi ? 'पूर्ण' : 'Done', counts.done],
           ] as const
-        ).map(([key, label]) => (
+        ).map(([key, label, count]) => (
           <button
             key={key}
             type="button"
-            onClick={() => setTab(key)}
-            className={`px-3 py-1.5 rounded-lg font-semibold border ${
-              tab === key ? 'bg-[#14452B] text-white border-[#14452B]' : 'bg-white text-[#17231C] border-stone-200'
+            onClick={() => handleTabChange(key)}
+            className={`px-3.5 py-2 rounded-xl font-bold border transition-colors ${
+              tab === key
+                ? 'bg-[#14452B] text-white border-[#14452B]'
+                : 'bg-white text-[#17231C] border-stone-200 hover:bg-stone-50'
             }`}
           >
-            {label}
+            {label} ({count})
           </button>
         ))}
       </div>
 
-      {msg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">{msg}</div>}
+      {/* Search + Simple All / Pickup / Delivery + More filters */}
+      <div className="flex flex-wrap items-center gap-2.5 text-xs">
+        <div className="relative flex-1 min-w-[220px] max-w-sm">
+          <Search className="w-4 h-4 absolute left-3 top-2.5 text-[#17231C]/45" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={isHi ? 'बुकिंग नंबर, नाम या फोन खोजें...' : 'Search booking ref, customer, or phone...'}
+            className="w-full pl-9 pr-3 py-2 rounded-xl bg-white border border-stone-200"
+          />
+        </div>
+
+        <div className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5">
+          {(
+            [
+              ['ALL', isHi ? 'सभी' : 'All'],
+              ['SELF_PICKUP', isHi ? 'पिकअप' : 'Pickup'],
+              ['TRANSPORTER_DELIVERY', isHi ? 'डिलीवरी' : 'Delivery'],
+            ] as const
+          ).map(([m, label]) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => setMethodFilter(m)}
+              className={`px-3 py-1.5 rounded-lg font-semibold ${
+                methodFilter === m ? 'bg-[#14452B] text-white' : 'text-[#17231C]/75 hover:bg-stone-50'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setMoreFiltersOpen((v) => !v)}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 bg-white font-semibold hover:bg-stone-50"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          {isHi ? 'अधिक फ़िल्टर' : 'More filters'}
+        </button>
+      </div>
+
+      {moreFiltersOpen && (
+        <div className="p-3 rounded-xl bg-white border border-stone-200 text-xs flex flex-wrap items-center gap-4">
+          <label className="inline-flex items-center gap-2 cursor-pointer font-semibold">
+            <input
+              type="checkbox"
+              checked={todayOnly}
+              onChange={(e) => setTodayOnly(e.target.checked)}
+            />
+            <span>{isHi ? 'आज सौंपे गए ऑर्डर ही दिखाएं' : 'Handed over today only (Done tab)'}</span>
+          </label>
+        </div>
+      )}
+
       {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">{err}</div>}
 
-      <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
+      {/* Mobile Cards */}
+      <div className="space-y-3 md:hidden">
+        {loading ? (
+          <div className="p-6 text-center text-xs text-[#17231C]/60 bg-white rounded-2xl border border-stone-200">
+            {isHi ? 'लोड हो रहा है...' : 'Loading orders...'}
+          </div>
+        ) : visible.length === 0 ? (
+          <div className="p-6 text-center text-xs text-[#17231C]/60 bg-white rounded-2xl border border-stone-200">
+            {isHi ? 'इस श्रेणी में कोई ऑर्डर नहीं है।' : 'No orders in this tab.'}
+          </div>
+        ) : (
+          visible.map((o) => {
+            const isPickup = o.deliveryPreference === 'SELF_PICKUP';
+            const blocker = isHi ? o.eligibility.primaryBlockerHi : o.eligibility.primaryBlockerEn;
+            const actionLabel = isHi ? o.eligibility.nextAction.labelHi : o.eligibility.nextAction.labelEn;
+            const moreCount = o.eligibility.otherBlockersEn.length;
+            return (
+              <div key={o.id} className="bg-white rounded-2xl border border-stone-200 p-4 space-y-3 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-sm text-[#14452B]">{o.publicReference}</p>
+                    <p className="font-semibold text-[#17231C]">{o.customerName} • {o.customerMobile}</p>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full bg-[#F6F4EC] border border-stone-200 font-semibold">
+                    {isPickup ? (isHi ? 'पिकअप' : 'Pickup') : (isHi ? 'डिलीवरी' : 'Delivery')}
+                  </span>
+                </div>
+
+                <p className="text-[#17231C]/80">{o.itemsSummary}</p>
+                {o.scheduledDate && (
+                  <p className="text-[11px] text-[#17231C]/65 flex items-center gap-1">
+                    <Clock className="w-3 h-3" /> {formatIstDate(o.scheduledDate)}
+                  </p>
+                )}
+
+                {o.eligibility.isDone ? (
+                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-0.5">
+                    <p className="font-bold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" /> {actionLabel}
+                    </p>
+                    {o.lastHandover?.recordedAt && (
+                      <p className="text-[11px]">
+                        {o.lastHandover.recordedBy ? `${o.lastHandover.recordedBy} · ` : ''}
+                        {formatIstDateTime(o.lastHandover.recordedAt)}
+                      </p>
+                    )}
+                    {o.lastHandover?.trackingReference && (
+                      <p className="font-mono text-[11px]">Ref: {o.lastHandover.trackingReference}</p>
+                    )}
+                  </div>
+                ) : blocker ? (
+                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                    <div>
+                      <p className="font-bold">{blocker}</p>
+                      {moreCount > 0 && (
+                        <p className="text-[11px] opacity-80">
+                          {isHi ? `+${moreCount} और (विवरण देखें)` : `+${moreCount} more in View details`}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <Link
+                    to={`/admin/dispatch/${o.id}`}
+                    className="px-3 py-2 rounded-xl border border-stone-300 font-semibold hover:bg-stone-50"
+                  >
+                    {isHi ? 'विवरण देखें' : 'View details'}
+                  </Link>
+                  {!o.eligibility.isDone && o.eligibility.nextAction.permitted && (
+                    <Link
+                      to={o.eligibility.nextAction.route}
+                      className="px-4 py-2 rounded-xl bg-[#14452B] text-white font-bold hover:bg-[#0F3822]"
+                    >
+                      {actionLabel}
+                    </Link>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop Table */}
+      <div className="hidden md:block bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
         <table className="w-full text-left text-xs">
           <thead className="bg-[#F6F4EC] text-[#14452B] uppercase border-b border-stone-200">
             <tr>
-              <th className="p-3.5">Booking &amp; Items</th>
-              <th className="p-3.5">Customer</th>
-              <th className="p-3.5">Payment / Readiness</th>
-              <th className="p-3.5">Dispatch Gate / Unmet Requirements</th>
-              <th className="p-3.5 text-right">Actions</th>
+              <th className="p-3.5">{isHi ? 'ऑर्डर और ग्राहक' : 'Order & Customer'}</th>
+              <th className="p-3.5">{isHi ? 'पौधे' : 'Plants'}</th>
+              <th className="p-3.5">{isHi ? 'पिकअप / डिलीवरी' : 'Pickup / Delivery'}</th>
+              <th className="p-3.5">{tab === 'DONE' ? (isHi ? 'हैंडओवर विवरण' : 'Handover') : (isHi ? 'स्थिति / अगला कदम' : 'Next step')}</th>
+              <th className="p-3.5 text-right">{isHi ? 'कार्रवाई' : 'Action'}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-200/70">
             {loading ? (
-              <tr><td colSpan={5} className="p-6 text-center text-[#17231C]/60">Loading dispatch queue...</td></tr>
-            ) : filtered.length === 0 ? (
-              <tr><td colSpan={5} className="p-8 text-center text-[#17231C]/60">No bookings match this dispatch filter.</td></tr>
+              <tr><td colSpan={5} className="p-6 text-center text-[#17231C]/60">{isHi ? 'लोड हो रहा है...' : 'Loading orders...'}</td></tr>
+            ) : visible.length === 0 ? (
+              <tr><td colSpan={5} className="p-8 text-center text-[#17231C]/60">{isHi ? 'इस श्रेणी में कोई ऑर्डर नहीं है।' : 'No orders in this tab.'}</td></tr>
             ) : (
-              filtered.map((b) => {
-                const unmet = getUnmetRequirements(b);
-                const isDone =
-                  b.fulfilmentStatus === 'DISPATCHED' ||
-                  b.fulfilmentStatus === 'COLLECTED' ||
-                  b.fulfilmentStatus === 'DELIVERED' ||
-                  b.fulfilmentStatus === 'COMPLETED';
-                const totalQty = b.items?.reduce((s, i) => s + i.quantity, 0) ?? 0;
+              visible.map((o) => {
+                const isPickup = o.deliveryPreference === 'SELF_PICKUP';
+                const blocker = isHi ? o.eligibility.primaryBlockerHi : o.eligibility.primaryBlockerEn;
+                const actionLabel = isHi ? o.eligibility.nextAction.labelHi : o.eligibility.nextAction.labelEn;
+                const moreCount = o.eligibility.otherBlockersEn.length;
                 return (
-                  <tr key={b.id} className="hover:bg-[#F6F4EC]/50">
+                  <tr key={o.id} className="hover:bg-[#F6F4EC]/50">
                     <td className="p-3.5">
-                      <p className="font-bold text-[#14452B]">{b.publicReference}</p>
-                      <p className="text-[11px] text-[#17231C]/70">{b.itemsSummary ?? `${totalQty} plants`}</p>
-                      <p className="text-[11px] text-[#17231C]/60 tabular-nums">
-                        Total {formatInrFromPaise(b.totalPaise)} • Credited {formatInrFromPaise(b.netVerifiedPaise ?? '0')}
-                      </p>
+                      <Link to={`/admin/dispatch/${o.id}`} className="font-bold text-[#14452B] hover:underline">
+                        {o.publicReference}
+                      </Link>
+                      <p className="font-semibold text-[#17231C]">{o.customerName}</p>
+                      <p className="text-[11px] text-[#17231C]/60 font-mono">{o.customerMobile}</p>
                     </td>
-                    <td className="p-3.5 font-medium">{b.customer.fullName}</td>
-                    <td className="p-3.5 space-y-1">
-                      <div><StatusBadge status={b.paymentStatus} /></div>
-                      <div className="text-[11px] text-[#17231C]/75">
-                        {getFulfilmentStatusDisplay(b.fulfilmentStatus)}
-                        {typeof b.assignedLotQty === 'number' && b.assignedLotQty > 0 && ` • Lot qty: ${b.assignedLotQty}`}
-                      </div>
+                    <td className="p-3.5 font-medium text-[#17231C]">{o.itemsSummary}</td>
+                    <td className="p-3.5">
+                      <p className="font-semibold">{isPickup ? (isHi ? 'पिकअप' : 'Pickup') : (isHi ? 'डिलीवरी' : 'Delivery')}</p>
+                      {o.scheduledDate && (
+                        <p className="text-[11px] text-[#17231C]/60">{formatIstDate(o.scheduledDate)}</p>
+                      )}
                     </td>
                     <td className="p-3.5">
-                      {isDone ? (
-                        <span className="text-emerald-800 font-semibold">Completed ({b.fulfilmentStatus})</span>
-                      ) : unmet.length > 0 ? (
-                        <div className="space-y-1">
-                          <span className="inline-block px-2 py-0.5 rounded bg-red-100 text-red-800 font-bold">
-                            Blocked
-                          </span>
-                          <ul className="list-disc pl-4 text-[11px] text-amber-950 space-y-0.5">
-                            {unmet.map((u) => <li key={u}>{u}</li>)}
-                          </ul>
+                      {o.eligibility.isDone ? (
+                        <div className="space-y-0.5 text-emerald-950">
+                          <p className="font-bold flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" /> {actionLabel}
+                          </p>
+                          {o.lastHandover?.recordedAt && (
+                            <p className="text-[11px] text-[#17231C]/75">
+                              {o.lastHandover.recordedBy ? `${o.lastHandover.recordedBy} · ` : ''}
+                              {formatIstDateTime(o.lastHandover.recordedAt)}
+                            </p>
+                          )}
+                          {o.lastHandover?.trackingReference && (
+                            <p className="font-mono text-[11px]">Ref: {o.lastHandover.trackingReference}</p>
+                          )}
                         </div>
+                      ) : o.eligibility.eligible ? (
+                        <p className="font-bold text-[#14452B] flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4" />
+                          {isPickup ? (isHi ? 'पिकअप के लिए तैयार' : 'Ready for pickup') : (isHi ? 'डिस्पैच के लिए तैयार' : 'Ready for dispatch')}
+                        </p>
                       ) : (
-                        <span className="px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold">
-                          Eligible for {b.deliveryPreference === 'SELF_PICKUP' ? 'Self-Pickup' : 'Dispatch'}
-                        </span>
+                        <div className="space-y-0.5">
+                          <p className="font-bold text-amber-950 flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                            <span>{blocker}</span>
+                          </p>
+                          {moreCount > 0 && (
+                            <Link to={`/admin/dispatch/${o.id}`} className="text-[11px] text-[#14452B] underline">
+                              {isHi ? `+${moreCount} और — विवरण देखें` : `+${moreCount} more — View details`}
+                            </Link>
+                          )}
+                        </div>
                       )}
                     </td>
                     <td className="p-3.5 text-right">
-                      <div className="inline-flex flex-wrap justify-end gap-1.5">
-                        {!isDone && b.bookingStatus === 'CONFIRMED' && (b.fulfilmentStatus === 'NOT_STARTED' || b.fulfilmentStatus === 'PREPARING') && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setAssignTarget(b);
-                                setAssignLotId(lots.find((l) => l.availableQty > 0)?.id ?? '');
-                                setAssignQty(String(totalQty || 50));
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg border border-stone-300 font-semibold hover:bg-stone-50"
-                            >
-                              Assign lot
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => markReady(b.id)}
-                              className="px-2.5 py-1.5 rounded-lg border border-[#14452B] text-[#14452B] font-semibold hover:bg-[#E7F2EA]"
-                            >
-                              Mark QC ready
-                            </button>
-                          </>
-                        )}
-                        {!isDone && unmet.length === 0 && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => openPickList(b.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-300 font-semibold hover:bg-stone-50"
-                            >
-                              <Printer className="w-3.5 h-3.5" /> Print pick list
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDispatchTarget(b);
-                                setVerifiedQtyCheck(String(totalQty));
-                                setDispatchIdemKey(`dsp-${b.id}-${Date.now()}`);
-                              }}
-                              className="px-3 py-1.5 rounded-lg bg-[#14452B] text-white font-semibold hover:bg-[#0F3822]"
-                            >
-                              {b.deliveryPreference === 'SELF_PICKUP' ? 'Record pickup' : 'Record dispatch'}
-                            </button>
-                          </>
+                      <div className="inline-flex items-center gap-2">
+                        <Link
+                          to={`/admin/dispatch/${o.id}`}
+                          className="px-3 py-1.5 rounded-lg border border-stone-300 font-semibold hover:bg-stone-50"
+                        >
+                          {isHi ? 'विवरण देखें' : 'View details'}
+                        </Link>
+                        {!o.eligibility.isDone && o.eligibility.nextAction.permitted && (
+                          <Link
+                            to={o.eligibility.nextAction.route}
+                            className="px-3.5 py-1.5 rounded-lg bg-[#14452B] text-white font-bold hover:bg-[#0F3822]"
+                          >
+                            {actionLabel}
+                          </Link>
                         )}
                       </div>
                     </td>
@@ -1333,150 +1386,6 @@ export function AdminDispatchPage() {
           </tbody>
         </table>
       </div>
-
-      {/* Assign Lot Modal */}
-      <Modal
-        open={Boolean(assignTarget)}
-        onClose={() => setAssignTarget(null)}
-        title={assignTarget ? `Assign Nursery Lot — ${assignTarget.publicReference}` : 'Assign Lot'}
-      >
-        <form onSubmit={submitAssignLot} className="space-y-3 text-xs">
-          <div>
-            <label className="block font-semibold mb-1">Select Nursery Lot</label>
-            <select required value={assignLotId} onChange={(e) => setAssignLotId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-stone-300">
-              <option value="">Select lot...</option>
-              {lots.filter((l) => l.availableQty > 0 && l.qcStatus !== 'REJECTED').map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.lotCode} — {l.varietyName} ({l.locationName}, {l.availableQty} avail, {l.qcStatus})
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block font-semibold mb-1">Quantity to Assign</label>
-            <input type="number" min={1} required value={assignQty} onChange={(e) => setAssignQty(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-stone-300" />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setAssignTarget(null)} className="px-4 py-2 rounded-lg border border-stone-300 font-semibold">Cancel</button>
-            <button type="submit" className="px-4 py-2 rounded-lg bg-[#14452B] text-white font-bold">Assign Lot</button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Printable Pick List Modal */}
-      <Modal
-        open={Boolean(pickListData)}
-        onClose={() => setPickListData(null)}
-        title={pickListData ? `Pick List — ${pickListData.publicReference}` : 'Pick List'}
-      >
-        {pickListData && (
-          <div className="space-y-4 text-xs">
-            <div className="bg-[#F6F4EC] p-3.5 rounded-xl space-y-1">
-              <p><strong>Customer:</strong> {pickListData.customerName} ({pickListData.customerMobile})</p>
-              <p><strong>Method:</strong> {pickListData.deliveryPreference}</p>
-            </div>
-            <div>
-              <p className="font-bold mb-1">Items Ordered</p>
-              <ul className="list-disc pl-5 space-y-0.5">
-                {pickListData.items.map((it, idx) => (
-                  <li key={idx}>{it.varietyName} — <strong>{it.quantity} plants</strong></li>
-                ))}
-              </ul>
-            </div>
-            <div>
-              <p className="font-bold mb-1">Assigned Nursery Lots</p>
-              {pickListData.assignedLots.length === 0 ? (
-                <p className="text-amber-800">No specific lot assigned yet (assign a lot from Readiness Work).</p>
-              ) : (
-                <table className="w-full text-left border border-stone-200 rounded-lg overflow-hidden">
-                  <thead className="bg-stone-100">
-                    <tr>
-                      <th className="p-2">Lot ID</th>
-                      <th className="p-2">Variety</th>
-                      <th className="p-2">Location</th>
-                      <th className="p-2">Qty</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pickListData.assignedLots.map((l, i) => (
-                      <tr key={i} className="border-t border-stone-200">
-                        <td className="p-2 font-mono font-bold">{l.lotCode}</td>
-                        <td className="p-2">{l.varietyName}</td>
-                        <td className="p-2">{l.locationName}</td>
-                        <td className="p-2 font-bold">{l.quantity}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setPickListData(null)} className="px-4 py-2 rounded-lg border border-stone-300 font-semibold">Close</button>
-              <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#14452B] text-white font-bold">
-                <Printer className="w-3.5 h-3.5" /> Print Pick List
-              </button>
-            </div>
-          </div>
-        )}
-      </Modal>
-
-      {/* Confirm Dispatch / Pickup with Final Variety & Quantity Check */}
-      <Modal
-        open={Boolean(dispatchTarget)}
-        onClose={() => !submitting && setDispatchTarget(null)}
-        title={dispatchTarget ? `${dispatchTarget.deliveryPreference === 'SELF_PICKUP' ? 'Record Self-Pickup' : 'Record Dispatch'} — ${dispatchTarget.publicReference}` : 'Dispatch'}
-      >
-        {dispatchTarget && (
-          <form onSubmit={submitDispatch} className="space-y-4 text-xs">
-            <div className="p-3 rounded-xl bg-[#F6F4EC] border border-stone-200 space-y-1">
-              <p className="font-bold text-[#14452B]">Final Variety &amp; Quantity Check</p>
-              <p>{dispatchTarget.itemsSummary ?? 'Confirm exact plant count'}</p>
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">Confirm Exact Plant Quantity *</label>
-              <input
-                type="number"
-                min={1}
-                required
-                value={verifiedQtyCheck}
-                onChange={(e) => setVerifiedQtyCheck(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-white border border-stone-300 font-bold"
-              />
-            </div>
-            {dispatchTarget.deliveryPreference !== 'SELF_PICKUP' && (
-              <>
-                <div>
-                  <label className="block font-semibold mb-1">Vehicle Number (Optional)</label>
-                  <input
-                    type="text"
-                    value={vehicleNumber}
-                    onChange={(e) => setVehicleNumber(e.target.value)}
-                    placeholder="e.g. JK01AB1234"
-                    className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">Tracking / Challan Reference (Optional)</label>
-                  <input
-                    type="text"
-                    value={trackingRef}
-                    onChange={(e) => setTrackingRef(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200"
-                  />
-                </div>
-              </>
-            )}
-            <div className="flex justify-end gap-2 pt-2 border-t border-stone-200">
-              <button type="button" disabled={submitting} onClick={() => setDispatchTarget(null)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
-                Cancel
-              </button>
-              <button type="submit" disabled={submitting} className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold disabled:opacity-60">
-                {submitting ? 'Recording...' : `Confirm ${dispatchTarget.deliveryPreference === 'SELF_PICKUP' ? 'Pickup' : 'Dispatch'}`}
-              </button>
-            </div>
-          </form>
-        )}
-      </Modal>
     </div>
   );
 }

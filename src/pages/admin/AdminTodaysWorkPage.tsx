@@ -281,39 +281,34 @@ export function AdminTodaysWorkPage() {
 
     if (task.primaryAction.code === 'ASSIGN_LOT') {
       return (
-        <Link to="/admin/dispatch?filter=QC_PENDING" className={`${baseCls} bg-[#14452B] text-white hover:bg-[#0F3822] inline-block`}>
-          Assign lot
+        <Link to={`/admin/dispatch/${task.bookingId}`} className={`${baseCls} bg-[#14452B] text-white hover:bg-[#0F3822] inline-block`}>
+          Choose plants
         </Link>
       );
     }
 
     if (task.primaryAction.code === 'MARK_READY') {
       return (
-        <button
-          type="button"
-          disabled={busy || !data?.permissions.canDispatch}
-          onClick={(e) => {
-            e.stopPropagation();
-            handleMarkReady(task);
-          }}
-          className={`${baseCls} bg-[#14452B] text-white hover:bg-[#0F3822] disabled:opacity-50`}
+        <Link
+          to={`/admin/dispatch/${task.bookingId}`}
+          className={`${baseCls} bg-[#14452B] text-white hover:bg-[#0F3822] inline-block`}
         >
-          Mark plants ready
-        </button>
+          Prepare {task.totalQuantity} plants
+        </Link>
       );
     }
 
     if (task.primaryAction.code === 'RECORD_HANDOVER') {
       return (
-        <Link to="/admin/dispatch?filter=READY" className={`${baseCls} bg-[#14452B] text-white hover:bg-[#0F3822] inline-block`}>
-          {task.primaryAction.label}
+        <Link to={`/admin/dispatch/${task.bookingId}`} className={`${baseCls} bg-[#14452B] text-white hover:bg-[#0F3822] inline-block`}>
+          {task.deliveryPreference === 'SELF_PICKUP' ? 'Record pickup' : 'Record dispatch'}
         </Link>
       );
     }
 
     return (
-      <Link to="/admin/bookings?status=BLOCKED" className={`${baseCls} bg-red-700 text-white hover:bg-red-800 inline-block`}>
-        Review exception
+      <Link to={`/admin/dispatch/${task.bookingId}`} className={`${baseCls} bg-red-700 text-white hover:bg-red-800 inline-block`}>
+        View details
       </Link>
     );
   };
