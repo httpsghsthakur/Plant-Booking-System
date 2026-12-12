@@ -11,6 +11,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::auth::{extract_cookie, resolve_session_from_headers};
+use crate::config::AppConfig;
 use crate::crypto::{generate_public_ref, hash_password_argon2id, random_token_hex, sha256_hex, verify_password_argon2id};
 use crate::error::AppError;
 use crate::routes::AppState;
@@ -855,8 +856,8 @@ pub async fn otp_register_verify(
     .await?
     .ok_or_else(|| AppError::bad_request("INVALID_OTP", "Invalid or expired verification code."))?;
 
-    if pending.try_get::<Option<chrono::DateTime<Utc>>>("consumed_at")?.is_some()
-        || pending.try_get::<chrono::DateTime<Utc>>("expires_at")? <= Utc::now()
+    if pending.try_get::<Option<chrono::DateTime<Utc>>, _>("consumed_at")?.is_some()
+        || pending.try_get::<chrono::DateTime<Utc>, _>("expires_at")? <= Utc::now()
     {
         return Err(AppError::bad_request("INVALID_OTP", "Invalid or expired verification code."));
     }
