@@ -86,6 +86,18 @@ interface AdminBookingDetail extends Omit<AdminBookingRow, 'customer' | 'items' 
     locationName: string;
   }>;
   documents?: BookingDocumentRecord[];
+  emailNotifications?: Array<{
+    id: string;
+    paymentId: string;
+    recipientEmail?: string | null;
+    emailKind: string;
+    subject: string;
+    status: string;
+    attempts: number;
+    lastError?: string | null;
+    sentAt?: string | null;
+    createdAt: string;
+  }>;
 }
 
 interface VarietyOption {
@@ -787,6 +799,50 @@ export function AdminBookingsPage() {
                 </div>
               )}
             </div>
+
+            {/* Payment Verification Emails */}
+            {detail.emailNotifications && detail.emailNotifications.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="font-bold text-sm text-[#14452B]">Customer Payment Emails</h3>
+                <div className="space-y-2">
+                  {detail.emailNotifications.map((em) => {
+                    const label =
+                      em.status === 'ACCEPTED_BY_GMAIL'
+                        ? 'Accepted by Gmail'
+                        : em.status === 'FAILED'
+                          ? 'Failed'
+                          : em.status === 'NEEDS_REVIEW'
+                            ? 'Needs review'
+                            : em.status === 'NO_VERIFIED_EMAIL'
+                              ? 'No verified email'
+                              : 'Queued';
+                    const badgeCls =
+                      em.status === 'ACCEPTED_BY_GMAIL'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : em.status === 'FAILED' || em.status === 'NEEDS_REVIEW' || em.status === 'NO_VERIFIED_EMAIL'
+                          ? 'bg-red-100 text-red-800'
+                          : 'bg-amber-100 text-amber-900';
+                    return (
+                      <div key={em.id} className="p-3 rounded-xl border border-stone-200 bg-stone-50/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div>
+                          <p className="font-bold text-[#17231C]">{em.subject}</p>
+                          <p className="text-[11px] text-[#17231C]/65">
+                            {em.recipientEmail ? `To: ${em.recipientEmail}` : 'No verified customer email on account'} •{' '}
+                            {em.sentAt ? `Sent ${formatIstDateTime(em.sentAt)}` : `Queued ${formatIstDateTime(em.createdAt)}`}
+                          </p>
+                          {em.lastError && em.status !== 'ACCEPTED_BY_GMAIL' && (
+                            <p className="text-[11px] text-red-700 mt-0.5">{em.lastError}</p>
+                          )}
+                        </div>
+                        <span className={`px-2.5 py-1 rounded-full font-bold text-[11px] ${badgeCls}`}>
+                          {label}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {detailLoading && <p className="text-[#17231C]/60">Refreshing...</p>}
           </div>

@@ -505,18 +505,27 @@ pub async fn verify_payment(
         }
     }
 
+    let mut enqueue_email = false;
     for (booking_id, applied_paise) in alloc_targets {
         let b_row = sqlx::query(
-            "SELECT booking_status::text, season_id, total_paise, required_advance_paise, reservation_expires_at FROM bookings WHERE id = $1 FOR UPDATE",
+            "SELECT public_reference, booking_status::text, season_id, total_paise, required_advance_paise, reservation_expires_at, delivery_preference::text, delivery_charge_status, delivery_charge_paise FROM bookings WHERE id = $1 FOR UPDATE",
         )
         .bind(booking_id)
         .fetch_one(&mut *tx)
         .await?;
 
+        let public_ref: String = b_row.try_get("public_reference")?;
         let mut b_status: String = b_row.try_get("booking_status")?;
         let season_id: Uuid = b_row.try_get("season_id")?;
         let total_paise: i64 = b_row.try_get("total_paise")?;
         let req_adv: i64 = b_row.try_get("required_advance_paise")?;
+        let deliv_pref: String = b_row.try_get("delivery_preference")?;
+        let deliv_status: String = b_row
+            .try_get::<Option<String>, _>("delivery_charge_status")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "NOT_REQUIRED".to_string());
+        let deliv_charge: Option<i64> = b_row.try_get("delivery_charge_paise").ok().flatten();
 
         if b_status == "CANCELLED" {
             return Err(AppError::conflict("BOOKING_CANCELLED", "Cannot apply payment to a cancelled booking. Route to refund review."));
@@ -653,9 +662,45 @@ pub async fn verify_payment(
             None,
         )
         .await?;
+
+        let has_active_invoice: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE booking_id = $1 AND document_type = 'PERMANENT_INVOICE' AND status = 'ACTIVE')",
+        )
+        .bind(booking_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        if crate::payment_emails::enqueue_payment_verification_email_tx(
+            &mut tx,
+            &state.config,
+            &crate::payment_emails::EnqueuePaymentEmailInput {
+                payment_id,
+                booking_id,
+                public_reference: public_ref,
+                just_credited_paise: applied_paise,
+                net_verified_paise: net,
+                total_paise,
+                required_advance_paise: req_adv,
+                delivery_preference: deliv_pref,
+                delivery_charge_status: deliv_status,
+                delivery_charge_paise: deliv_charge,
+                has_active_invoice,
+            },
+        )
+        .await?
+        {
+            enqueue_email = true;
+        }
     }
 
     tx.commit().await?;
+    if enqueue_email {
+        let pool_bg = state.pool.clone();
+        let cfg_bg = state.config.clone();
+        tokio::spawn(async move {
+            crate::payment_emails::process_pending_payment_emails(&pool_bg, &cfg_bg).await;
+        });
+    }
     Ok(Json(json!({ "ok": true, "data": { "idempotentReplay": false } })))
 }
 
@@ -1379,6 +1424,37 @@ pub async fn get_admin_booking_detail(
             })
             .collect();
 
+        let email_rows = sqlx::query(
+            r#"
+            SELECT id, payment_id, recipient_email, email_kind, subject, status, attempts, last_error, sent_at, created_at
+            FROM payment_verification_emails
+            WHERE booking_id = $1
+            ORDER BY created_at DESC
+            "#,
+        )
+        .bind(booking_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_default();
+
+        let email_notifications: Vec<Value> = email_rows
+            .into_iter()
+            .map(|er| {
+                json!({
+                    "id": er.try_get::<Uuid, _>("id").ok(),
+                    "paymentId": er.try_get::<Uuid, _>("payment_id").ok(),
+                    "recipientEmail": er.try_get::<Option<String>, _>("recipient_email").ok().flatten(),
+                    "emailKind": er.try_get::<String, _>("email_kind").ok(),
+                    "subject": er.try_get::<String, _>("subject").ok(),
+                    "status": er.try_get::<String, _>("status").ok(),
+                    "attempts": er.try_get::<i32, _>("attempts").unwrap_or(0),
+                    "lastError": er.try_get::<Option<String>, _>("last_error").ok().flatten(),
+                    "sentAt": er.try_get::<Option<chrono::DateTime<Utc>>, _>("sent_at").ok().flatten(),
+                    "createdAt": er.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
+                })
+            })
+            .collect();
+
         Ok(Json(json!({
         "ok": true,
         "data": {
@@ -1422,7 +1498,8 @@ pub async fn get_admin_booking_detail(
             "payments": payments,
             "ledgerEntries": ledger,
             "assignedLots": assigned_lots,
-            "documents": documents
+            "documents": documents,
+            "emailNotifications": email_notifications
         }
     })))
 }
@@ -2322,18 +2399,26 @@ pub async fn record_booking_payment(
     }
 
     let b_row = sqlx::query(
-        "SELECT customer_id, season_id, booking_status::text, total_paise, required_advance_paise FROM bookings WHERE id = $1 FOR UPDATE",
+        "SELECT public_reference, customer_id, season_id, booking_status::text, total_paise, required_advance_paise, delivery_preference::text, delivery_charge_status, delivery_charge_paise FROM bookings WHERE id = $1 FOR UPDATE",
     )
     .bind(booking_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::not_found("BOOKING_NOT_FOUND", "Booking not found."))?;
 
+    let public_ref: String = b_row.try_get("public_reference")?;
     let customer_id: Uuid = b_row.try_get("customer_id")?;
     let season_id: Uuid = b_row.try_get("season_id")?;
     let mut b_status: String = b_row.try_get("booking_status")?;
     let total_paise: i64 = b_row.try_get("total_paise")?;
     let req_adv: i64 = b_row.try_get("required_advance_paise")?;
+    let deliv_pref: String = b_row.try_get("delivery_preference")?;
+    let deliv_status: String = b_row
+        .try_get::<Option<String>, _>("delivery_charge_status")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "NOT_REQUIRED".to_string());
+    let deliv_charge: Option<i64> = b_row.try_get("delivery_charge_paise").ok().flatten();
 
     if b_status == "CANCELLED" {
         return Err(AppError::conflict("BOOKING_CANCELLED", "Cannot record payment on a cancelled booking."));
@@ -2492,7 +2577,40 @@ pub async fn record_booking_payment(
     )
     .await?;
 
+    let has_active_invoice: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE booking_id = $1 AND document_type = 'PERMANENT_INVOICE' AND status = 'ACTIVE')",
+    )
+    .bind(booking_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let enqueue_email = crate::payment_emails::enqueue_payment_verification_email_tx(
+        &mut tx,
+        &state.config,
+        &crate::payment_emails::EnqueuePaymentEmailInput {
+            payment_id: pay_id,
+            booking_id,
+            public_reference: public_ref,
+            just_credited_paise: amount_paise,
+            net_verified_paise: net,
+            total_paise,
+            required_advance_paise: req_adv,
+            delivery_preference: deliv_pref,
+            delivery_charge_status: deliv_status,
+            delivery_charge_paise: deliv_charge,
+            has_active_invoice,
+        },
+    )
+    .await?;
+
     tx.commit().await?;
+    if enqueue_email {
+        let pool_bg = state.pool.clone();
+        let cfg_bg = state.config.clone();
+        tokio::spawn(async move {
+            crate::payment_emails::process_pending_payment_emails(&pool_bg, &cfg_bg).await;
+        });
+    }
     Ok(Json(json!({ "ok": true, "data": { "id": pay_id, "netVerifiedPaise": net.to_string(), "bookingStatus": next_b_status, "paymentStatus": new_pay_status } })))
 }
 

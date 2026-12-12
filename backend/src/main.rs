@@ -6,6 +6,7 @@ mod dispatch_eligibility;
 mod error;
 mod financial;
 mod otp;
+mod payment_emails;
 mod routes;
 mod state_machines;
 mod stock;
@@ -142,6 +143,17 @@ async fn main() {
         throttle: Arc::new(LoginThrottle::default()),
         translation_limiter: Arc::new(TranslationRateLimiter::default()),
     };
+
+    // Background payment verification email worker (non-blocking retries + stale SENDING recovery)
+    let email_pool = pool.clone();
+    let email_cfg = config.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(20));
+        loop {
+            interval.tick().await;
+            crate::payment_emails::process_pending_payment_emails(&email_pool, &email_cfg).await;
+        }
+    });
 
     // Background reservation expiry & scheduled season transition task
     let bg_pool = pool.clone();

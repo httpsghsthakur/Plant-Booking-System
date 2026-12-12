@@ -13,6 +13,7 @@ pub struct AppConfig {
     pub supabase_url: String,
     pub supabase_anon_key: String,
     pub customer_email_otp_enabled: bool,
+    pub payment_verification_email_enabled: bool,
     pub otp_hmac_secret: String,
     pub smtp_host: String,
     pub smtp_port: u16,
@@ -59,6 +60,10 @@ impl AppConfig {
             env::var("CUSTOMER_EMAIL_OTP_ENABLED").ok().as_deref(),
             Some("true" | "1" | "TRUE")
         );
+        let payment_verification_email_enabled = matches!(
+            env::var("PAYMENT_VERIFICATION_EMAIL_ENABLED").ok().as_deref(),
+            Some("true" | "1" | "TRUE")
+        );
         let otp_hmac_secret = env::var("OTP_HMAC_SECRET")
             .unwrap_or_else(|_| "dev-only-otp-hmac-secret-change-in-prod-32c".to_string());
         let smtp_host = env::var("SMTP_HOST").unwrap_or_default();
@@ -95,6 +100,7 @@ impl AppConfig {
             supabase_url,
             supabase_anon_key,
             customer_email_otp_enabled,
+            payment_verification_email_enabled,
             otp_hmac_secret,
             smtp_host,
             smtp_port,

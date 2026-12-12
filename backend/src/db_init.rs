@@ -639,6 +639,25 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             window_started_at TIMESTAMPTZ NOT NULL,
             hit_count INT NOT NULL DEFAULT 0
         );"#,
+        r#"CREATE TABLE IF NOT EXISTS payment_verification_emails (
+            id UUID PRIMARY KEY,
+            dedupe_key TEXT UNIQUE NOT NULL,
+            payment_id UUID NOT NULL REFERENCES payments(id) ON DELETE CASCADE,
+            booking_id UUID NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+            recipient_email TEXT,
+            email_kind TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            body_text TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'QUEUED',
+            attempts INT NOT NULL DEFAULT 0,
+            last_error TEXT,
+            sent_at TIMESTAMPTZ,
+            next_retry_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pay_emails_booking ON payment_verification_emails (booking_id, created_at DESC);"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pay_emails_status ON payment_verification_emails (status, next_retry_at);"#,
     ];
 
     for sql in statements {
