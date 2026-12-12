@@ -1,6 +1,7 @@
 use hmac::{Hmac, Mac};
 use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use rand::rngs::OsRng;
 use rand::Rng;
@@ -132,18 +133,32 @@ pub async fn send_otp_smtp(
         .map_err(|_| AppError::internal("Failed to build verification email."))?;
 
     let creds = Credentials::new(cfg.smtp_username.clone(), cfg.smtp_password.clone());
-    let mailer_builder = if cfg.smtp_tls_mode.eq_ignore_ascii_case("implicit") || cfg.smtp_port == 465 {
-        AsyncSmtpTransport::<Tokio1Executor>::relay(cfg.smtp_host.trim())
-    } else {
-        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(cfg.smtp_host.trim())
-    }
-    .map_err(|e| {
-        tracing::error!(target: "otp_smtp", error = %e, "Failed to configure TLS SMTP relay");
+    let host = cfg.smtp_host.trim();
+    let tls_params = TlsParameters::new(host.to_string()).map_err(|e| {
+        tracing::error!(target: "otp_smtp", error = %e, "Failed to configure TLS parameters");
         AppError::internal("Unable to send verification code right now. Please try again shortly.")
     })?;
 
-    let mailer = mailer_builder
+    // Prefer IPv4 address if available so containers without IPv6 routing don't fail with ENETUNREACH (os error 101),
+    // while still validating the TLS certificate against the original SMTP hostname.
+    let connect_host = match tokio::net::lookup_host((host, cfg.smtp_port)).await {
+        Ok(addrs) => addrs
+            .filter(|a| a.is_ipv4())
+            .map(|a| a.ip().to_string())
+            .next()
+            .unwrap_or_else(|| host.to_string()),
+        Err(_) => host.to_string(),
+    };
+
+    let tls_cfg = if cfg.smtp_tls_mode.eq_ignore_ascii_case("implicit") || cfg.smtp_port == 465 {
+        Tls::Wrapper(tls_params)
+    } else {
+        Tls::Required(tls_params)
+    };
+
+    let mailer = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&connect_host)
         .port(cfg.smtp_port)
+        .tls(tls_cfg)
         .credentials(creds)
         .timeout(Some(std::time::Duration::from_secs(8)))
         .build();

@@ -1,5 +1,6 @@
 use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -310,20 +311,30 @@ async fn send_via_smtp(cfg: &AppConfig, to_email: &str, subject: &str, body: &st
     };
 
     let creds = Credentials::new(cfg.smtp_username.clone(), cfg.smtp_password.clone());
-    let relay = if cfg.smtp_tls_mode.eq_ignore_ascii_case("implicit") || cfg.smtp_port == 465 {
-        AsyncSmtpTransport::<Tokio1Executor>::relay(cfg.smtp_host.trim())
-    } else {
-        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(cfg.smtp_host.trim())
+    let host = cfg.smtp_host.trim();
+    let tls_params = match TlsParameters::new(host.to_string()) {
+        Ok(p) => p,
+        Err(e) => return SendOutcome::TransientFailure(format!("SMTP TLS config error: {e}")),
     };
-    let builder = match relay {
-        Ok(b) => b,
-        Err(e) => return SendOutcome::TransientFailure(format!("SMTP relay config error: {e}")),
+    let connect_host = match tokio::net::lookup_host((host, cfg.smtp_port)).await {
+        Ok(addrs) => addrs
+            .filter(|a| a.is_ipv4())
+            .map(|a| a.ip().to_string())
+            .next()
+            .unwrap_or_else(|| host.to_string()),
+        Err(_) => host.to_string(),
+    };
+    let tls_cfg = if cfg.smtp_tls_mode.eq_ignore_ascii_case("implicit") || cfg.smtp_port == 465 {
+        Tls::Wrapper(tls_params)
+    } else {
+        Tls::Required(tls_params)
     };
 
-    let mailer = builder
+    let mailer = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&connect_host)
         .port(cfg.smtp_port)
+        .tls(tls_cfg)
         .credentials(creds)
-        .timeout(Some(std::time::Duration::from_secs(12)))
+        .timeout(Some(std::time::Duration::from_secs(8)))
         .build();
 
     match mailer.send(msg).await {
