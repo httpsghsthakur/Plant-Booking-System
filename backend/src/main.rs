@@ -5,6 +5,7 @@ mod db_init;
 mod dispatch_eligibility;
 mod error;
 mod financial;
+mod otp;
 mod routes;
 mod state_machines;
 mod stock;
@@ -272,6 +273,13 @@ async fn main() {
         .route("/auth/logout", post(routes::auth::logout))
         .route("/auth/verify-email", post(routes::auth::verify_email))
         .route("/auth/session", get(routes::auth::session))
+        .route("/auth/otp/config", get(routes::auth::otp_config))
+        .route("/auth/otp/register/start", post(routes::auth::otp_register_start))
+        .route("/auth/otp/register/verify", post(routes::auth::otp_register_verify))
+        .route("/auth/otp/register/resend", post(routes::auth::otp_register_resend))
+        .route("/auth/otp/login/start", post(routes::auth::otp_login_start))
+        .route("/auth/otp/login/verify", post(routes::auth::otp_login_verify))
+        .route("/auth/otp/login/resend", post(routes::auth::otp_login_resend))
         .route("/account/profile", get(routes::auth::get_profile).put(routes::auth::update_profile))
         .route("/plants", get(routes::catalogue::list_plants))
         .route("/plants/:slug", get(routes::catalogue::get_plant_by_slug))

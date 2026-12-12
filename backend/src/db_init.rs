@@ -602,6 +602,43 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         r#"ALTER TABLE booking_lot_allocations ADD COLUMN IF NOT EXISTS idempotency_key TEXT;"#,
         r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_bla_booking_idem_key ON booking_lot_allocations (booking_id, idempotency_key) WHERE idempotency_key IS NOT NULL;"#,
         r#"ALTER TABLE bookings ADD COLUMN IF NOT EXISTS scheduled_handover_date TIMESTAMPTZ;"#,
+        r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_users_normalized_email ON users ((LOWER(TRIM(email))));"#,
+        r#"CREATE TABLE IF NOT EXISTS pending_customer_signups (
+            id UUID PRIMARY KEY,
+            email TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            full_name TEXT NOT NULL,
+            mobile TEXT NOT NULL,
+            preferred_lang TEXT NOT NULL DEFAULT 'en',
+            expires_at TIMESTAMPTZ NOT NULL,
+            consumed_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );"#,
+        r#"CREATE TABLE IF NOT EXISTS email_otp_challenges (
+            id UUID PRIMARY KEY,
+            purpose TEXT NOT NULL,
+            user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+            pending_signup_id UUID REFERENCES pending_customer_signups(id) ON DELETE CASCADE,
+            email TEXT NOT NULL,
+            flow_token_hash TEXT NOT NULL,
+            otp_hmac_hex TEXT NOT NULL,
+            attempt_count INT NOT NULL DEFAULT 0,
+            max_attempts INT NOT NULL DEFAULT 5,
+            expires_at TIMESTAMPTZ NOT NULL,
+            resend_available_at TIMESTAMPTZ NOT NULL,
+            consumed_at TIMESTAMPTZ,
+            invalidated_at TIMESTAMPTZ,
+            invalidation_reason TEXT,
+            account_state_fingerprint TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_otp_challenges_lookup ON email_otp_challenges (id, purpose, expires_at);"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_otp_challenges_email ON email_otp_challenges (email, purpose, created_at DESC);"#,
+        r#"CREATE TABLE IF NOT EXISTS otp_rate_limits (
+            bucket_key TEXT PRIMARY KEY,
+            window_started_at TIMESTAMPTZ NOT NULL,
+            hit_count INT NOT NULL DEFAULT 0
+        );"#,
     ];
 
     for sql in statements {

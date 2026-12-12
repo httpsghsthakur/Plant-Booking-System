@@ -12,6 +12,15 @@ pub struct AppConfig {
     pub max_proof_upload_bytes: usize,
     pub supabase_url: String,
     pub supabase_anon_key: String,
+    pub customer_email_otp_enabled: bool,
+    pub otp_hmac_secret: String,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_username: String,
+    pub smtp_password: String,
+    pub smtp_from_email: String,
+    pub smtp_from_name: String,
+    pub smtp_tls_mode: String,
 }
 
 impl AppConfig {
@@ -46,6 +55,34 @@ impl AppConfig {
             "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpwZXVvZ2NueHl6cGJjdHNuYmZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzMTk3NTAsImV4cCI6MjExMTg5NTc1MH0.SiAMVCsiUSDBFMYw_rRBoS34OuP7KR9Qm8yd7oigK54".to_string()
         });
 
+        let customer_email_otp_enabled = matches!(
+            env::var("CUSTOMER_EMAIL_OTP_ENABLED").ok().as_deref(),
+            Some("true" | "1" | "TRUE")
+        );
+        let otp_hmac_secret = env::var("OTP_HMAC_SECRET")
+            .unwrap_or_else(|_| "dev-only-otp-hmac-secret-change-in-prod-32c".to_string());
+        let smtp_host = env::var("SMTP_HOST").unwrap_or_default();
+        let smtp_port = env::var("SMTP_PORT")
+            .ok()
+            .and_then(|v| v.parse::<u16>().ok())
+            .unwrap_or(587);
+        let smtp_username = env::var("SMTP_USERNAME").unwrap_or_default();
+        let smtp_password = env::var("SMTP_PASSWORD").unwrap_or_default();
+        let smtp_from_email = env::var("SMTP_FROM_EMAIL").unwrap_or_default();
+        let smtp_from_name = env::var("SMTP_FROM_NAME")
+            .unwrap_or_else(|_| "Kishtwar Gold Nuts LLP".to_string());
+        let smtp_tls_mode = env::var("SMTP_TLS_MODE")
+            .unwrap_or_else(|_| if smtp_port == 465 { "implicit".to_string() } else { "starttls".to_string() });
+
+        if node_env == "production" && customer_email_otp_enabled {
+            if otp_hmac_secret.len() < 32 || otp_hmac_secret.contains("dev-only") {
+                return Err("FATAL: OTP_HMAC_SECRET must be >= 32 chars and non-default when CUSTOMER_EMAIL_OTP_ENABLED=true in production".to_string());
+            }
+            if !smtp_password.is_empty() && otp_hmac_secret == smtp_password {
+                return Err("FATAL: OTP_HMAC_SECRET must be separate from SMTP_PASSWORD".to_string());
+            }
+        }
+
         Ok(Self {
             node_env,
             port,
@@ -57,6 +94,15 @@ impl AppConfig {
             max_proof_upload_bytes,
             supabase_url,
             supabase_anon_key,
+            customer_email_otp_enabled,
+            otp_hmac_secret,
+            smtp_host,
+            smtp_port,
+            smtp_username,
+            smtp_password,
+            smtp_from_email,
+            smtp_from_name,
+            smtp_tls_mode,
         })
     }
 }

@@ -1,10 +1,130 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Lock, ShieldCheck, Sprout } from 'lucide-react';
+import { Lock, Mail, ShieldCheck, Sprout } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { supabaseRecoverPassword, supabaseSignIn, supabaseSignUp } from '../../lib/supabase';
+import { supabaseSignIn, supabaseSignUp } from '../../lib/supabase';
 import { useAuth } from '../../context/AuthContext';
+
+interface OtpChallengeState {
+  challengeId: string;
+  challengeToken: string;
+  maskedEmail: string;
+  expiresInSeconds: number;
+  resendCooldownSeconds: number;
+}
+
+function OtpVerifyCard({
+  title,
+  challenge,
+  code,
+  onCodeChange,
+  onSubmit,
+  onResend,
+  onBack,
+  submitting,
+  resending,
+  error,
+  info,
+  expiresLeft,
+  resendLeft,
+}: {
+  title: string;
+  challenge: OtpChallengeState;
+  code: string;
+  onCodeChange: (next: string) => void;
+  onSubmit: (e: React.FormEvent) => void;
+  onResend: () => void;
+  onBack: () => void;
+  submitting: boolean;
+  resending: boolean;
+  error: string;
+  info: string;
+  expiresLeft: number;
+  resendLeft: number;
+}) {
+  const mins = Math.floor(expiresLeft / 60);
+  const secs = expiresLeft % 60;
+  return (
+    <form onSubmit={onSubmit} className="space-y-4">
+      <div className="p-3.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-xs space-y-1">
+        <p className="font-bold text-[#14452B] flex items-center gap-1.5">
+          <Mail className="w-4 h-4" />
+          <span>{title}</span>
+        </p>
+        <p className="text-[#17231C]/80">
+          Code sent to <strong>{challenge.maskedEmail}</strong>.{' '}
+          {expiresLeft > 0 ? (
+            <span>
+              Expires in <strong>{mins}:{String(secs).padStart(2, '0')}</strong>.
+            </span>
+          ) : (
+            <span className="text-red-700 font-bold">Code expired — request a new code below.</span>
+          )}
+        </p>
+      </div>
+
+      {info && (
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-medium">
+          {info}
+        </div>
+      )}
+      {error && (
+        <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+          {error}
+        </div>
+      )}
+
+      <div>
+        <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
+          6-Digit Verification Code
+        </label>
+        <input
+          type="text"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          pattern="[0-9]{6}"
+          maxLength={6}
+          required
+          placeholder="000000"
+          value={code}
+          onChange={(e) => onCodeChange(e.target.value.replace(/\D/g, '').slice(0, 6))}
+          className="w-full px-4 py-3 rounded-xl bg-[#F6F4EC] border border-stone-200 text-center text-2xl font-mono font-extrabold tracking-[0.4em] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+        />
+      </div>
+
+      <button
+        type="submit"
+        disabled={submitting || code.length !== 6 || expiresLeft <= 0}
+        className="w-full py-3 rounded-xl bg-[#14452B] text-white font-bold text-sm hover:bg-[#0F3822] disabled:opacity-50 transition-colors"
+      >
+        {submitting ? 'Verifying...' : 'Verify & Continue'}
+      </button>
+
+      <div className="flex items-center justify-between text-xs pt-1">
+        <button
+          type="button"
+          onClick={onBack}
+          className="text-[#17231C]/70 hover:underline font-semibold"
+        >
+          ← Back
+        </button>
+        <button
+          type="button"
+          disabled={resending || resendLeft > 0}
+          onClick={onResend}
+          className="text-[#14452B] font-bold hover:underline disabled:opacity-50 disabled:no-underline"
+        >
+          {resending
+            ? 'Sending...'
+            : resendLeft > 0
+              ? `Resend code in ${resendLeft}s`
+              : 'Resend new code'}
+        </button>
+      </div>
+    </form>
+  );
+}
 
 export function LoginPage() {
   const navigate = useNavigate();
@@ -13,23 +133,137 @@ export function LoginPage() {
   const { refreshSession } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [otpEnabled, setOtpEnabled] = useState(false);
+  const [challenge, setChallenge] = useState<OtpChallengeState | null>(null);
+  const [otpCode, setOtpCode] = useState('');
+  const [expiresLeft, setExpiresLeft] = useState(0);
+  const [resendLeft, setResendLeft] = useState(0);
   const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+
+  useEffect(() => {
+    apiFetch<{ enabled: boolean }>('/auth/otp/config')
+      .then((res) => setOtpEnabled(Boolean(res.enabled)))
+      .catch(() => setOtpEnabled(false));
+  }, []);
+
+  useEffect(() => {
+    if (!challenge) return;
+    const timer = window.setInterval(() => {
+      setExpiresLeft((s) => Math.max(0, s - 1));
+      setResendLeft((s) => Math.max(0, s - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [challenge]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setInfo('');
     setSubmitting(true);
     try {
-      await supabaseSignIn(email, password);
-      await refreshSession();
-      const sessionData = await apiFetch<{ user: { isStaff: boolean } | null }>('/auth/session');
-      const redirect = searchParams.get('redirect');
-      navigate(sessionData.user?.isStaff ? '/admin' : redirect || '/account');
+      if (!otpEnabled) {
+        await supabaseSignIn(email, password);
+        await refreshSession();
+        const sessionData = await apiFetch<{ user: { isStaff: boolean } | null }>('/auth/session');
+        const redirect = searchParams.get('redirect');
+        navigate(sessionData.user?.isStaff ? '/admin' : redirect || '/account');
+        return;
+      }
+
+      const res = await apiFetch<{
+        flow: 'STAFF_DIRECT' | 'CUSTOMER_OTP';
+        user?: { isStaff: boolean };
+        challengeId?: string;
+        challengeToken?: string;
+        maskedEmail?: string;
+        expiresInSeconds?: number;
+        resendCooldownSeconds?: number;
+      }>('/auth/otp/login/start', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      });
+
+      if (res.flow === 'STAFF_DIRECT') {
+        await refreshSession();
+        navigate('/admin');
+        return;
+      }
+
+      if (res.challengeId && res.challengeToken) {
+        setChallenge({
+          challengeId: res.challengeId,
+          challengeToken: res.challengeToken,
+          maskedEmail: res.maskedEmail ?? '***',
+          expiresInSeconds: res.expiresInSeconds ?? 300,
+          resendCooldownSeconds: res.resendCooldownSeconds ?? 60,
+        });
+        setExpiresLeft(res.expiresInSeconds ?? 300);
+        setResendLeft(res.resendCooldownSeconds ?? 60);
+        setOtpCode('');
+        setInfo('Enter the 6-digit verification code sent to your email.');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!challenge) return;
+    setError('');
+    setSubmitting(true);
+    try {
+      await apiFetch('/auth/otp/login/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          challengeId: challenge.challengeId,
+          challengeToken: challenge.challengeToken,
+          code: otpCode,
+        }),
+      });
+      await refreshSession();
+      const redirect = searchParams.get('redirect');
+      navigate(redirect || '/account');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Verification failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (!challenge) return;
+    setError('');
+    setInfo('');
+    setResending(true);
+    try {
+      const res = await apiFetch<OtpChallengeState & { message?: string }>('/auth/otp/login/resend', {
+        method: 'POST',
+        body: JSON.stringify({
+          challengeId: challenge.challengeId,
+          challengeToken: challenge.challengeToken,
+        }),
+      });
+      setChallenge({
+        challengeId: res.challengeId,
+        challengeToken: res.challengeToken,
+        maskedEmail: res.maskedEmail,
+        expiresInSeconds: res.expiresInSeconds,
+        resendCooldownSeconds: res.resendCooldownSeconds,
+      });
+      setExpiresLeft(res.expiresInSeconds ?? 300);
+      setResendLeft(res.resendCooldownSeconds ?? 60);
+      setOtpCode('');
+      setInfo(res.message ?? 'A new 6-digit code has been sent. Please use the newest code.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not resend code');
+    } finally {
+      setResending(false);
     }
   };
 
@@ -44,6 +278,27 @@ export function LoginPage() {
           <p className="text-xs text-[#17231C]/65">{t('auth.signInSub')}</p>
         </div>
 
+        {challenge ? (
+          <OtpVerifyCard
+            title="Verify Sign-In Code"
+            challenge={challenge}
+            code={otpCode}
+            onCodeChange={setOtpCode}
+            onSubmit={handleVerifyOtp}
+            onResend={handleResendOtp}
+            onBack={() => {
+              setChallenge(null);
+              setError('');
+              setInfo('');
+            }}
+            submitting={submitting}
+            resending={resending}
+            error={error}
+            info={info}
+            expiresLeft={expiresLeft}
+            resendLeft={resendLeft}
+          />
+        ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
           {error && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
@@ -82,6 +337,7 @@ export function LoginPage() {
             {submitting ? t('auth.signingIn') : t('auth.signIn')}
           </button>
         </form>
+        )}
 
         <div className="flex justify-between text-xs font-semibold text-[#14452B] pt-2 border-t border-stone-200">
           <Link to="/forgot-password" className="hover:underline">{t('auth.forgot')}</Link>
@@ -94,29 +350,128 @@ export function LoginPage() {
 
 export function RegisterPage() {
   const navigate = useNavigate();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { refreshSession } = useAuth();
   const [form, setForm] = useState({ fullName: '', email: '', mobile: '', password: '' });
+  const [otpEnabled, setOtpEnabled] = useState(false);
+  const [challenge, setChallenge] = useState<OtpChallengeState | null>(null);
+  const [otpCode, setOtpCode] = useState('');
+  const [expiresLeft, setExpiresLeft] = useState(0);
+  const [resendLeft, setResendLeft] = useState(0);
   const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
   const [confirmMessage, setConfirmMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    apiFetch<{ enabled: boolean }>('/auth/otp/config')
+      .then((res) => setOtpEnabled(Boolean(res.enabled)))
+      .catch(() => setOtpEnabled(false));
+  }, []);
+
+  useEffect(() => {
+    if (!challenge) return;
+    const timer = window.setInterval(() => {
+      setExpiresLeft((s) => Math.max(0, s - 1));
+      setResendLeft((s) => Math.max(0, s - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [challenge]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setInfo('');
     setSubmitting(true);
     try {
-      const res = await supabaseSignUp(form);
-      if (res.hasSession) {
-        await refreshSession();
-        navigate('/account');
-      } else {
-        setConfirmMessage(`Account created for ${res.email}! Check your email to confirm, then sign in.`);
+      if (!otpEnabled) {
+        const res = await supabaseSignUp(form);
+        if (res.hasSession) {
+          await refreshSession();
+          navigate('/account');
+        } else {
+          setConfirmMessage(`Account created for ${res.email}! Check your email to confirm, then sign in.`);
+        }
+        return;
       }
+
+      const res = await apiFetch<OtpChallengeState & { message?: string }>('/auth/otp/register/start', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...form,
+          preferredLang: i18n.language === 'hi' ? 'hi' : 'en',
+        }),
+      });
+      setChallenge({
+        challengeId: res.challengeId,
+        challengeToken: res.challengeToken,
+        maskedEmail: res.maskedEmail,
+        expiresInSeconds: res.expiresInSeconds,
+        resendCooldownSeconds: res.resendCooldownSeconds,
+      });
+      setExpiresLeft(res.expiresInSeconds ?? 300);
+      setResendLeft(res.resendCooldownSeconds ?? 60);
+      setOtpCode('');
+      setInfo(res.message ?? 'Enter the 6-digit verification code sent to your email.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!challenge) return;
+    setError('');
+    setSubmitting(true);
+    try {
+      await apiFetch('/auth/otp/register/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          challengeId: challenge.challengeId,
+          challengeToken: challenge.challengeToken,
+          code: otpCode,
+        }),
+      });
+      await refreshSession();
+      navigate('/account');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Verification failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (!challenge) return;
+    setError('');
+    setInfo('');
+    setResending(true);
+    try {
+      const res = await apiFetch<OtpChallengeState & { message?: string }>('/auth/otp/register/resend', {
+        method: 'POST',
+        body: JSON.stringify({
+          challengeId: challenge.challengeId,
+          challengeToken: challenge.challengeToken,
+        }),
+      });
+      setChallenge({
+        challengeId: res.challengeId,
+        challengeToken: res.challengeToken,
+        maskedEmail: res.maskedEmail,
+        expiresInSeconds: res.expiresInSeconds,
+        resendCooldownSeconds: res.resendCooldownSeconds,
+      });
+      setExpiresLeft(res.expiresInSeconds ?? 300);
+      setResendLeft(res.resendCooldownSeconds ?? 60);
+      setOtpCode('');
+      setInfo(res.message ?? 'A new 6-digit code has been sent. Please use the newest code.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not resend code');
+    } finally {
+      setResending(false);
     }
   };
 
@@ -145,6 +500,26 @@ export function RegisterPage() {
               {t('auth.signInArrow')}
             </Link>
           </div>
+        ) : challenge ? (
+          <OtpVerifyCard
+            title="Verify Email to Complete Registration"
+            challenge={challenge}
+            code={otpCode}
+            onCodeChange={setOtpCode}
+            onSubmit={handleVerifyOtp}
+            onResend={handleResendOtp}
+            onBack={() => {
+              setChallenge(null);
+              setError('');
+              setInfo('');
+            }}
+            submitting={submitting}
+            resending={resending}
+            error={error}
+            info={info}
+            expiresLeft={expiresLeft}
+            resendLeft={resendLeft}
+          />
         ) : (
           <form onSubmit={handleSubmit} className="space-y-3.5">
             <div>
