@@ -52,7 +52,8 @@ export function invalidateApiCache(prefix?: string) {
 async function rawFetch<T>(path: string, init?: RequestInit, genAtStart?: number): Promise<T> {
   const token = getSupabaseAccessToken();
   const timeoutCtrl = new AbortController();
-  const timeoutId = window.setTimeout(() => timeoutCtrl.abort('TIMEOUT'), 15_000);
+  const timeoutMs = path.startsWith('/auth/otp/') ? 25_000 : 15_000;
+  const timeoutId = window.setTimeout(() => timeoutCtrl.abort('TIMEOUT'), timeoutMs);
   const onSessionAbort = () => timeoutCtrl.abort('SESSION_CHANGED');
   sessionAbortController.signal.addEventListener('abort', onSessionAbort, { once: true });
 

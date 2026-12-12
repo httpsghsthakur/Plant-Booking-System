@@ -145,13 +145,16 @@ pub async fn send_otp_smtp(
     let mailer = mailer_builder
         .port(cfg.smtp_port)
         .credentials(creds)
-        .timeout(Some(std::time::Duration::from_secs(12)))
+        .timeout(Some(std::time::Duration::from_secs(8)))
         .build();
 
     mailer.send(email_msg).await.map_err(|e| {
         tracing::error!(
             target: "otp_smtp",
             purpose = %purpose,
+            smtp_host = %cfg.smtp_host,
+            smtp_port = cfg.smtp_port,
+            smtp_tls_mode = %cfg.smtp_tls_mode,
             error = %e,
             "Authenticated SMTP delivery failed"
         );
