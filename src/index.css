@@ -733,9 +733,7 @@ footer small.wrap {
   background: white;
   border-radius: 6px;
 }
-.console > nav {
-  padding-bottom: calc(10px + env(safe-area-inset-bottom));
-}
+
 @media (max-width: 1240px) {
   .identity span {
     display: none;
@@ -1023,5 +1021,66 @@ a:hover .study img {
     position: sticky;
     bottom: 0;
     border-top: 1px solid var(--line);
+  }
+}
+
+.mobile-tabs { display: none; }
+@media screen and (max-width: 767px) {
+  :root { --tab-space: calc(70px + env(safe-area-inset-bottom, 0px)); }
+  html { scroll-padding-block: 76px calc(var(--tab-space) + 18px); }
+  .store, .console { padding-bottom: var(--tab-space); min-height: 100dvh; }
+  .store footer small.wrap { padding-bottom: 18px; }
+  .mast .identity, .mast .action { display: none; }
+  .mast .wrap { min-height: 58px; }
+  .mobile-tabs {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 35;
+    padding: 5px max(4px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
+    height: var(--tab-space);
+    display: grid;
+    grid-template-columns: repeat(5,minmax(0,1fr));
+    background: #fffef9;
+    border-top: 1px solid #e0e6dd;
+    box-shadow: 0 -4px 22px #082a1810;
+  }
+  .mobile-tabs a {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    flex-direction: column;
+    color: #47574d;
+    font: 650 clamp(10px, 2.9vw, 12px)/1.4 'Manrope Variable','Noto Sans Devanagari Variable',sans-serif;
+    border-radius: 14px;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .mobile-tabs a span {
+    display: grid;
+    place-items: center;
+    width: min(54px, 90%);
+    height: 32px;
+    border-radius: 24px;
+    transition: background .14s ease, transform .14s ease;
+  }
+  .mobile-tabs a:is(:active, [aria-current]) { color: #103f29; font-weight: 800; }
+  .mobile-tabs a:is(:active, [aria-current]) span { background: #dceede; }
+  .mobile-tabs a:active span { transform: scale(.91); }
+  .mobile-tabs a.book-tab span { color: white; background: #154931; }
+  .mobile-tabs a.book-tab[aria-current] span { background: #154931; box-shadow: 0 0 0 3px #dbb976; }
+  .mobile-tabs a.book-tab svg { stroke-width: 2.6; }
+  .console .mobile-tabs { background: #103522; border-color: #2e523d; }
+  .console .mobile-tabs a { color: #ebf2e9; }
+  .console .mobile-tabs a:is(:active, [aria-current]) span { background: #e8cb8f; color: #143923; }
+  .store .order-summary .checkout-action { bottom: var(--tab-space); padding-bottom: 10px; }
+  .store main :is(button, a, input, select, textarea) { scroll-margin-bottom: 12px; }
+  .store .plant-list article { content-visibility: auto; contain-intrinsic-size: auto 420px; }
+  .store .landscape .wrap { min-height: clamp(440px, 63svh, 545px); padding-block: 130px 34px; }
+  .store .landscape h1 { font-size: clamp(32px, 9vw, 54px); }
+  .store .fact-strip dl { row-gap: 15px; padding-block: 18px; }
+  @media (max-height: 460px) {
+    body:has(:is(input,textarea):focus) .mobile-tabs { display: none; }
+    body:has(:is(input,textarea):focus) { --tab-space: 0px; }
   }
 }

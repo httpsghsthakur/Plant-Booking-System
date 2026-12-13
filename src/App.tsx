@@ -1,3 +1,4 @@
+import { PageFallback } from './components/MobileNav';
 import { RouteInfo } from './components/RouteInfo';
 import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
@@ -103,14 +104,6 @@ const AdminSettingsPage = lazy(() =>
   import('./pages/admin/AdminOperationsPages').then((m) => ({ default: m.AdminSettingsPage })),
 );
 
-function PageFallback() {
-  return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-4 animate-pulse">
-      <div className="h-7 w-56 rounded-lg bg-[#E6E0D0]" />
-      <div className="h-44 rounded-2xl bg-[#FDFCF8] border border-[#DAD3C5]" />
-    </div>
-  );
-}
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },

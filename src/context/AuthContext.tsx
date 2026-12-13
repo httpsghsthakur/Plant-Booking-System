@@ -16,14 +16,14 @@ export interface SessionUser {
 interface AuthContextValue {
   user: SessionUser | null;
   loading: boolean;
-  refreshSession: () => Promise<void>;
+  refreshSession: () => Promise<SessionUser | null>;
   logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue>({
   user: null,
   loading: true,
-  refreshSession: async () => {},
+  refreshSession: async () => null,
   logout: async () => {},
 });
 
@@ -49,8 +49,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // Ignore storage errors
       }
+      return nextUser;
     } catch {
       setUser(null);
+      return null;
     } finally {
       setLoading(false);
     }
@@ -79,7 +81,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('session-expired', expire);
   }, [refreshSession]);
 
-  return <AuthContext.Provider value={{ user, loading, refreshSession, logout }}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={{ user, loading, refreshSession, logout }}>{children}</AuthContext.Provider>
+  );
 }
 
 export function useAuth() {

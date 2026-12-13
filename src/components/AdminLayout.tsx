@@ -1,3 +1,5 @@
+import { Suspense } from 'react';
+import { MobileNav, PageFallback } from './MobileNav';
 import { Modal } from './Modal';
 import React, { useState } from 'react';
 import { Link, Navigate, Outlet, useLocation } from 'react-router-dom';
@@ -35,7 +37,7 @@ export function AdminLayout() {
   const [menu, setMenu] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
-  if (loading) return <div className="p-8 text-sm">Loading...</div>;
+  if (loading) return <PageFallback />;
   if (!user || !user.isStaff) {
     return <Navigate to="/login" replace />;
   }
@@ -213,33 +215,11 @@ export function AdminLayout() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-x-auto max-w-[1440px] mx-auto w-full">
-          <Outlet />
+          <Suspense fallback={<PageFallback />}><Outlet /></Suspense>
         </main>
       </div>
 
-      {/* Fixed Mobile Bottom Navigation */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0F3822] text-white border-t border-white/10 grid grid-cols-5 text-[10px] py-2 z-40">
-        <Link to="/admin" className="flex flex-col items-center gap-0.5 text-[#C5A46B] font-semibold">
-          <LayoutDashboard className="w-4 h-4" />
-          <span>Dashboard</span>
-        </Link>
-        <Link to="/admin/bookings" className="flex flex-col items-center gap-0.5 text-white/80">
-          <ClipboardList className="w-4 h-4" />
-          <span>Bookings</span>
-        </Link>
-        <Link to="/admin/inventory" className="flex flex-col items-center gap-0.5 text-white/80">
-          <Boxes className="w-4 h-4" />
-          <span>Inventory</span>
-        </Link>
-        <Link to="/admin/dispatch" className="flex flex-col items-center gap-0.5 text-white/80">
-          <Truck className="w-4 h-4" />
-          <span>Dispatch</span>
-        </Link>
-        <Link to="/admin/seasons" className="flex flex-col items-center gap-0.5 text-white/80">
-          <CalendarRange className="w-4 h-4" />
-          <span>Seasons</span>
-        </Link>
-      </nav>
+      <MobileNav admin />
     </div>
   );
 }

@@ -19,7 +19,7 @@ interface CacheEntry {
   ts: number;
 }
 
-const PUBLIC_CACHE_PREFIXES = ['/plants', '/seasons', '/company', '/policies/', '/i18n/'];
+const PUBLIC_PATH = /^\/(?:plants|seasons|company|policies|i18n)(?:[/?]|$)/;
 
 const getCache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<unknown>>();
@@ -29,7 +29,15 @@ let sessionGeneration = 0;
 let sessionAbortController = new AbortController();
 
 function isPublicCacheable(path: string): boolean {
-  return PUBLIC_CACHE_PREFIXES.some((p) => path.startsWith(p));
+  return PUBLIC_PATH.test(path);
+}
+
+// Keep public data in this tab only. Private reads may share a pending request,
+// but their results are never cached.
+export function publicSnapshot<T>(path: string): T | undefined {
+  if (!isPublicCacheable(path)) return;
+  const entry = getCache.get('pub:' + path);
+  if (entry && Date.now() - entry.ts < CACHE_TTL_MS) return entry.data as T;
 }
 
 export function bumpSessionGeneration() {
@@ -43,7 +51,11 @@ export function bumpSessionGeneration() {
 export function invalidateApiCache(prefix?: string) {
   if (!prefix) {
     getCache.clear();
+    inFlight.clear();
     return;
+  }
+  for (const key of inFlight.keys()) {
+    if (key.includes(prefix)) inFlight.delete(key);
   }
   for (const key of getCache.keys()) {
     if (key.includes(prefix)) getCache.delete(key);
@@ -94,13 +106,55 @@ async function rawFetch<T>(path: string, init?: RequestInit, genAtStart?: number
     throw new Error(hi ? 'सेवा उपलब्ध नहीं है। पुनः प्रयास करें।' : 'Service unavailable. Please try again.');
   })) as ApiResponse<T>;
   if (!res.ok || !json.ok) {
+    if (path.startsWith('/auth/otp/')) {
+      const messages: Record<string, string> = {
+        INVALID_OTP: copy(
+          'Invalid or expired code. Check your latest email.',
+          'कोड गलत है या समाप्त हो गया है। नवीनतम ईमेल देखें।',
+        ),
+        INVALID_CHALLENGE: copy(
+          'Go back and start again for a new code.',
+          'नए कोड के लिए पीछे जाकर फिर से शुरू करें।',
+        ),
+        OTP_COOLDOWN: copy(
+          'Wait 60 seconds before requesting another code.',
+          'नया कोड माँगने से पहले 60 सेकंड रुकें।',
+        ),
+        ACCOUNT_TEMP_LOCKED: copy('Try again in 15 minutes.', '15 मिनट बाद पुनः प्रयास करें।'),
+        RATE_LIMITED: copy(
+          'Too many requests. Wait 15 minutes before trying again.',
+          'बहुत अधिक अनुरोध। 15 मिनट बाद पुनः प्रयास करें।',
+        ),
+        OTP_DELIVERY_FAILED: copy(
+          'Email delivery failed. Try again later.',
+          'ईमेल नहीं भेजा जा सका। बाद में पुनः प्रयास करें।',
+        ),
+        AWAITING_CONFIGURATION: copy(
+          'Email verification is not configured. Contact support.',
+          'ईमेल सत्यापन उपलब्ध नहीं है। सहायता से संपर्क करें।',
+        ),
+        UNAUTHORIZED: copy('Invalid email or password.', 'ईमेल या पासवर्ड गलत है।'),
+        WEAK_PASSWORD: copy(
+          'Use 8–128 characters with uppercase, lowercase and a digit.',
+          '8–128 अक्षर, बड़े और छोटे अंग्रेज़ी अक्षर और एक अंक रखें।',
+        ),
+        INVALID_EMAIL: copy('Enter a valid email address.', 'मान्य ईमेल पता दर्ज करें।'),
+        INVALID_PROFILE: copy('Check your name and mobile number.', 'अपना नाम और मोबाइल नंबर जाँचें।'),
+      };
+      throw new Error(
+        messages[json.error?.code ?? ''] ??
+          copy('Verification unavailable. Please retry.', 'सत्यापन उपलब्ध नहीं है। पुनः प्रयास करें।'),
+      );
+    }
     throw new Error(json.error?.message ?? `Request failed (${res.status})`);
   }
   // The Express catalogue exposes a season ID. Rust also returns its status inline.
   if (path === '/plants' || path.startsWith('/plants/')) {
     const records = Array.isArray(json.data) ? json.data : [json.data];
     if (records.some((p) => p?.currentSeasonId && !('currentSeasonStatus' in p))) {
-      const seasons = await apiFetch<Array<{ id: string; status: string }>>('/seasons', { cache: init?.cache });
+      const seasons = await apiFetch<Array<{ id: string; status: string }>>('/seasons', {
+        cache: init?.cache,
+      });
       for (const p of records)
         if (p && !('currentSeasonStatus' in p))
           p.currentSeasonStatus = seasons.find((s) => s.id === p.currentSeasonId)?.status ?? null;
@@ -114,58 +168,42 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   if (method !== 'GET') {
     const result = await rawFetch<T>(path, init);
     getCache.clear();
+    inFlight.clear();
     return result;
   }
 
   const gen = sessionGeneration;
-  const publicOnly = isPublicCacheable(path);
-  if (!publicOnly || init?.cache === 'no-store') {
-    // Never serve stale cached responses for authenticated/private routes (admin, bookings, payments, account).
-    return rawFetch<T>(path, init, gen);
+  const cacheable = isPublicCacheable(path) && init?.cache !== 'no-store';
+  // A caller-provided signal or headers must never affect another consumer.
+  if (init?.signal || init?.headers || init?.cache === 'no-store') return rawFetch<T>(path, init, gen);
+  const cacheKey = (cacheable ? 'pub:' : 'private:') + path;
+  const cached = cacheable ? getCache.get(cacheKey) : undefined;
+  const age = cached ? Date.now() - cached.ts : Infinity;
+  if (cached && age < STALE_MS) return cached.data as T;
+
+  let req = inFlight.get(cacheKey) as Promise<T> | undefined;
+  if (!req) {
+    req = rawFetch<T>(path, init, gen)
+      .then((data) => {
+        // A mutation or session change may have invalidated this request.
+        if (cacheable && sessionGeneration === gen && inFlight.get(cacheKey) === req) {
+          getCache.set(cacheKey, { data, ts: Date.now() });
+        }
+        return data;
+      })
+      .finally(() => {
+        if (inFlight.get(cacheKey) === req) inFlight.delete(cacheKey);
+      });
+    inFlight.set(cacheKey, req);
   }
-
-  const cacheKey = `pub:${path}`;
-
-  const now = Date.now();
-  const cached = getCache.get(cacheKey);
-  if (cached && now - cached.ts < CACHE_TTL_MS) {
-    if (now - cached.ts > STALE_MS && !inFlight.has(cacheKey)) {
-      const bg = rawFetch<T>(path, init, gen)
-        .then((fresh) => {
-          if (sessionGeneration === gen) {
-            getCache.set(cacheKey, { data: fresh, ts: Date.now() });
-          }
-          return fresh;
-        })
-        .catch(() => cached.data as T)
-        .finally(() => inFlight.delete(cacheKey));
-      inFlight.set(cacheKey, bg);
-    }
-    return cached.data as T;
-  }
-
-  const existing = inFlight.get(cacheKey);
-  if (existing) {
-    return existing as Promise<T>;
-  }
-
-  const req = rawFetch<T>(path, init, gen)
-    .then((fresh) => {
-      if (sessionGeneration === gen) {
-        getCache.set(cacheKey, { data: fresh, ts: Date.now() });
-      }
-      return fresh;
-    })
-    .finally(() => inFlight.delete(cacheKey));
-
-  inFlight.set(cacheKey, req);
+  if (cached && age < CACHE_TTL_MS) return req.catch(() => cached.data as T);
   return req;
 }
 
 export function prefetchApi(path: string) {
   if (!isPublicCacheable(path)) return;
   const cacheKey = `pub:${path}`;
-  if (!getCache.has(cacheKey) && !inFlight.has(cacheKey)) {
+  if (Date.now() - (getCache.get(cacheKey)?.ts ?? 0) >= STALE_MS && !inFlight.has(cacheKey)) {
     void apiFetch(path).catch(() => {});
   }
 }
@@ -214,10 +252,16 @@ export function getBookingStatusDisplay(
   operationalHoldReason?: string | null,
 ): { label: string; tone: 'emerald' | 'amber' | 'red' | 'stone' } {
   if (operationalHoldReason === 'PAYMENT_REVERSED_REVIEW_REQUIRED') {
-    return { label: copy('Payment reversed / needs review', 'भुगतान वापस लिया गया / समीक्षा आवश्यक'), tone: 'red' };
+    return {
+      label: copy('Payment reversed / needs review', 'भुगतान वापस लिया गया / समीक्षा आवश्यक'),
+      tone: 'red',
+    };
   }
   if (operationalHoldReason === 'PAYMENT_REVERSED_AFTER_HANDOVER') {
-    return { label: copy('Payment reversed after handover', 'सुपुर्दगी के बाद भुगतान वापस लिया गया'), tone: 'red' };
+    return {
+      label: copy('Payment reversed after handover', 'सुपुर्दगी के बाद भुगतान वापस लिया गया'),
+      tone: 'red',
+    };
   }
   switch (bookingStatus) {
     case 'CONFIRMED':

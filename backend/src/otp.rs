@@ -47,7 +47,7 @@ pub fn verify_otp_hmac_ct(expected_hex: &str, candidate_hex: &str) -> bool {
     let Ok(b) = hex::decode(candidate_hex) else {
         return false;
     };
-    a.len() == b.len() && bool::from(a.ct_eq(&b))
+    a.len() == 32 && b.len() == 32 && bool::from(a.ct_eq(&b))
 }
 
 /// Mask an email address for display without exposing the full local part.
@@ -74,6 +74,27 @@ pub async fn send_otp_smtp(
     purpose: &str,
     lang: &str,
 ) -> Result<(), AppError> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        deliver(cfg, recipient_email, code, purpose, lang),
+    ).await.map_err(|_| {
+        tracing::warn!(target: "otp_smtp", "SMTP delivery timeout");
+        delivery_error()
+    })?
+}
+
+fn delivery_error() -> AppError {
+    AppError::new(axum::http::StatusCode::SERVICE_UNAVAILABLE, "OTP_DELIVERY_FAILED",
+        "Unable to send verification code right now. Please try again shortly.")
+}
+
+async fn deliver(
+    cfg: &AppConfig,
+    recipient_email: &str,
+    code: &str,
+    purpose: &str,
+    lang: &str,
+) -> Result<(), AppError> {
     if cfg.smtp_host.trim().is_empty()
         || cfg.smtp_username.trim().is_empty()
         || cfg.smtp_password.is_empty()
@@ -83,8 +104,9 @@ pub async fn send_otp_smtp(
             target: "otp_smtp",
             "Customer email OTP SMTP transport is not configured (missing host/username/password/from_email)."
         );
-        return Err(AppError::internal(
-            "Unable to send verification code right now. Please try again shortly.",
+        return Err(AppError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE, "AWAITING_CONFIGURATION",
+            "Verification email is not configured. Please contact support.",
         ));
     }
 
@@ -136,7 +158,7 @@ pub async fn send_otp_smtp(
     let host = cfg.smtp_host.trim();
     let tls_params = TlsParameters::new(host.to_string()).map_err(|e| {
         tracing::error!(target: "otp_smtp", error = %e, "Failed to configure TLS parameters");
-        AppError::internal("Unable to send verification code right now. Please try again shortly.")
+        delivery_error()
     })?;
 
     // Prefer IPv4 address if available so containers without IPv6 routing don't fail with ENETUNREACH (os error 101),
@@ -163,18 +185,60 @@ pub async fn send_otp_smtp(
         .timeout(Some(std::time::Duration::from_secs(8)))
         .build();
 
-    mailer.send(email_msg).await.map_err(|e| {
+    mailer.send(email_msg).await.map_err(|_err| {
         tracing::error!(
             target: "otp_smtp",
             purpose = %purpose,
             smtp_host = %cfg.smtp_host,
             smtp_port = cfg.smtp_port,
             smtp_tls_mode = %cfg.smtp_tls_mode,
-            error = %e,
             "Authenticated SMTP delivery failed"
         );
-        AppError::internal("Unable to send verification code right now. Please try again shortly.")
+        delivery_error()
     })?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_use_exactly_six_ascii_digits() {
+        for _ in 0..128 {
+            let code = generate_6_digit_otp();
+            assert_eq!(code.len(), 6);
+            assert!(code.bytes().all(|c| c.is_ascii_digit()));
+        }
+    }
+
+    #[test]
+    fn leading_zero_codes_are_bound_to_the_whole_challenge() {
+        let id = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let digest = |secret: &str, purpose: &str, challenge, flow: &str, email: &str, user, code: &str| {
+            compute_otp_hmac_hex(secret, purpose, challenge, flow, email, user, code).unwrap()
+        };
+        let expected = digest("test", "CUSTOMER_LOGIN", id, "flow", "a@example.test", uid, "000123");
+        assert!(verify_otp_hmac_ct(&expected, &expected));
+        for candidate in [
+            digest("other", "CUSTOMER_LOGIN", id, "flow", "a@example.test", uid, "000123"),
+            digest("test", "CUSTOMER_REGISTER", id, "flow", "a@example.test", uid, "000123"),
+            digest("test", "CUSTOMER_LOGIN", Uuid::new_v4(), "flow", "a@example.test", uid, "000123"),
+            digest("test", "CUSTOMER_LOGIN", id, "other", "a@example.test", uid, "000123"),
+            digest("test", "CUSTOMER_LOGIN", id, "flow", "b@example.test", uid, "000123"),
+            digest("test", "CUSTOMER_LOGIN", id, "flow", "a@example.test", Uuid::new_v4(), "000123"),
+            digest("test", "CUSTOMER_LOGIN", id, "flow", "a@example.test", uid, "123"),
+        ] {
+            assert!(!verify_otp_hmac_ct(&expected, &candidate));
+        }
+    }
+
+    #[test]
+    fn malformed_digests_never_match() {
+        for bad in ["", "00", "xyz", &"ff".repeat(33)] {
+            assert!(!verify_otp_hmac_ct(bad, bad));
+        }
+    }
 }

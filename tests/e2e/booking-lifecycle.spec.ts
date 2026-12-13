@@ -33,3 +33,40 @@ test.describe('Kishtwar Gold Nuts LLP — Public & Bilingual Smoke', () => {
     await expect(page).toHaveURL(/\/login/);
   });
 });
+
+test('login stops when the verification policy is unavailable', async ({ page }) => {
+  let attemptedFallback = false;
+  await page.route('**/api/v1/auth/otp/config', (route) => route.abort());
+  await page.route('**/auth/v1/token**', (route) => {
+    attemptedFallback = true;
+    return route.abort();
+  });
+  await page.goto('/login');
+  await page.locator('form input[type="email"]').fill('customer@example.test');
+  await page.locator('form input[type="password"]').fill('TestOnly1234');
+  await page.locator('form button[type="submit"]').click();
+  await expect(page.locator('form [role="alert"]')).toBeVisible();
+  expect(attemptedFallback).toBe(false);
+  await expect(page).toHaveURL(/\/login/);
+});
+
+test('bottom tabs stay visible, mark the active page and retain booking redirects', async ({
+  page,
+  isMobile,
+}) => {
+  await page.goto('/');
+  const tabs = page.locator('.mobile-tabs');
+  if (!isMobile) {
+    await expect(tabs).toBeHidden();
+    return;
+  }
+  await expect(tabs.getByRole('link')).toHaveCount(5);
+  await expect(tabs).toHaveCSS('position', 'fixed');
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await expect(tabs).toBeInViewport();
+  await tabs.getByRole('link', { name: 'Plants' }).click();
+  await expect(tabs.getByRole('link', { name: 'Plants' })).toHaveAttribute('aria-current', 'page');
+  await tabs.getByRole('link', { name: 'Book', exact: true }).click();
+  await expect(page).toHaveURL(/login\?redirect=/);
+  expect(new URL(page.url()).searchParams.get('redirect')).toBe('/booking/checkout');
+});

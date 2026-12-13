@@ -4,6 +4,7 @@ use std::env;
 pub struct AppConfig {
     pub node_env: String,
     pub port: u16,
+    pub trusted_proxy_hops: usize,
     pub app_url: String,
     pub database_url: String,
     pub auth_secret: String,
@@ -22,6 +23,15 @@ pub struct AppConfig {
     pub smtp_from_email: String,
     pub smtp_from_name: String,
     pub smtp_tls_mode: String,
+}
+
+pub fn customer_otp_enabled() -> Result<bool, String> {
+    match env::var("CUSTOMER_EMAIL_OTP_ENABLED") {
+        Err(env::VarError::NotPresent) => Ok(false),
+        Ok(s) if s.trim().eq_ignore_ascii_case("true") || s.trim() == "1" => Ok(true),
+        Ok(s) if s.trim().eq_ignore_ascii_case("false") || s.trim() == "0" => Ok(false),
+        _ => Err("CUSTOMER_EMAIL_OTP_ENABLED must be true or false".into()),
+    }
 }
 
 impl AppConfig {
@@ -56,10 +66,7 @@ impl AppConfig {
             "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpwZXVvZ2NueHl6cGJjdHNuYmZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzMTk3NTAsImV4cCI6MjExMTg5NTc1MH0.SiAMVCsiUSDBFMYw_rRBoS34OuP7KR9Qm8yd7oigK54".to_string()
         });
 
-        let customer_email_otp_enabled = matches!(
-            env::var("CUSTOMER_EMAIL_OTP_ENABLED").ok().as_deref(),
-            Some("true" | "1" | "TRUE")
-        );
+        let customer_email_otp_enabled = customer_otp_enabled()?;
         let payment_verification_email_enabled = matches!(
             env::var("PAYMENT_VERIFICATION_EMAIL_ENABLED").ok().as_deref(),
             Some("true" | "1" | "TRUE")
@@ -71,17 +78,17 @@ impl AppConfig {
             .ok()
             .and_then(|v| v.parse::<u16>().ok())
             .unwrap_or(587);
-        let smtp_username = env::var("SMTP_USERNAME").unwrap_or_default();
-        let smtp_password = env::var("SMTP_PASSWORD").unwrap_or_default();
+        let smtp_username = env::var("SMTP_USERNAME").or_else(|_| env::var("SMTP_USER")).unwrap_or_default();
+        let smtp_password = env::var("SMTP_PASSWORD").or_else(|_| env::var("SMTP_PASS")).unwrap_or_default();
         let smtp_from_email = env::var("SMTP_FROM_EMAIL").unwrap_or_default();
         let smtp_from_name = env::var("SMTP_FROM_NAME")
             .unwrap_or_else(|_| "Kishtwar Gold Nuts LLP".to_string());
         let smtp_tls_mode = env::var("SMTP_TLS_MODE")
             .unwrap_or_else(|_| if smtp_port == 465 { "implicit".to_string() } else { "starttls".to_string() });
 
-        if node_env == "production" && customer_email_otp_enabled {
-            if otp_hmac_secret.len() < 32 || otp_hmac_secret.contains("dev-only") {
-                return Err("FATAL: OTP_HMAC_SECRET must be >= 32 chars and non-default when CUSTOMER_EMAIL_OTP_ENABLED=true in production".to_string());
+        if customer_email_otp_enabled {
+            if otp_hmac_secret.trim().len() < 32 || otp_hmac_secret == auth_secret || otp_hmac_secret.contains("dev-only") {
+                return Err("FATAL: OTP_HMAC_SECRET must be >= 32 chars and independent from AUTH_SECRET when OTP is enabled".to_string());
             }
             if !smtp_password.is_empty() && otp_hmac_secret == smtp_password {
                 return Err("FATAL: OTP_HMAC_SECRET must be separate from SMTP_PASSWORD".to_string());
@@ -89,6 +96,7 @@ impl AppConfig {
         }
 
         Ok(Self {
+            trusted_proxy_hops: env::var("TRUSTED_PROXY_HOPS").unwrap_or_else(|_| "0".into()).parse().map_err(|_| "Invalid TRUSTED_PROXY_HOPS")?,
             node_env,
             port,
             app_url,

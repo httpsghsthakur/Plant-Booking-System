@@ -88,10 +88,14 @@ pub async fn resolve_session_from_headers(
     headers: &HeaderMap,
     cookie_name: &str,
 ) -> Result<Option<AuthContext>, AppError> {
+    // Customer OTP sessions must originate from a verified challenge. A provider
+    // bearer alone cannot establish an app session or provision a shadow account.
+    let otp_required = crate::config::customer_otp_enabled().map_err(AppError::internal)?;
     if let Some(bearer) = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
+        .filter(|_| !otp_required)
     {
         if let Some(ctx) = resolve_supabase_bearer(pool, bearer.trim()).await? {
             return Ok(Some(ctx));
@@ -105,7 +109,7 @@ pub async fn resolve_session_from_headers(
 
     let row = sqlx::query(
         r#"
-        SELECT s.mfa_verified, s.expires_at, s.revoked_at,
+        SELECT s.customer_otp_verified, s.mfa_verified, s.expires_at, s.revoked_at,
                u.id AS user_id, u.email, u.full_name, u.is_staff, u.is_active, u.preferred_lang
         FROM sessions s
         JOIN users u ON u.id = s.user_id
@@ -155,6 +159,11 @@ pub async fn resolve_session_from_headers(
         if let Ok(Some(pc)) = rr.try_get::<Option<String>, _>("perm_code") {
             permissions.insert(pc);
         }
+    }
+
+    let staff = is_staff || roles.iter().any(|role| role != "CUSTOMER");
+    if otp_required && !staff && !r.try_get::<bool, _>("customer_otp_verified")? {
+        return Ok(None);
     }
 
     let cust_row = sqlx::query(

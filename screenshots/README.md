@@ -1,5 +1,13 @@
 # Visual review
 
+## Latest mobile navigation
+
+[Home](app-home-390.png) · [Customer account](app-account-390.png) · [Bookings](app-bookings-390.png) · [Email verification](app-verify-390.png)
+
+These 390 px Chromium captures use a new local Rust database and test mailbox.
+
+## Earlier redesign snapshots
+
 Local test data from separate runs. Counts can vary between views. Some admin pages show unavailable states because the Express service lacks the corresponding Rust endpoints. The test PDF is synthetic. See [release notes](../FRONTEND_RELEASE.md).
 
 | View | Desktop | Mobile |

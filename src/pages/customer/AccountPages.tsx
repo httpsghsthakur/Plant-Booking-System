@@ -76,11 +76,11 @@ export function AccountDashboardPage() {
   const navigate = useNavigate();
 
   useEffect(() => {
-    Promise.all([apiFetch<CustomerBooking[]>('/bookings'), apiFetch<SeasonInfo[]>('/seasons').catch(() => [])])
-      .then(([bList, sList]) => {
-        setBookings(bList);
-        setSeasons(sList);
-      })
+    void apiFetch<SeasonInfo[]>('/seasons')
+      .then(setSeasons)
+      .catch(() => setSeasons([]));
+    apiFetch<CustomerBooking[]>('/bookings')
+      .then(setBookings)
       .catch(() => setFailed(true))
       .finally(() => setLoading(false));
   }, []);
@@ -88,7 +88,8 @@ export function AccountDashboardPage() {
   if (failed) return <Retry />;
   const activeSeason = seasons[0];
   const activeBookings = bookings.filter(
-    (b) => b.bookingStatus !== 'COMPLETED' && b.bookingStatus !== 'CANCELLED' && b.bookingStatus !== 'EXPIRED',
+    (b) =>
+      b.bookingStatus !== 'COMPLETED' && b.bookingStatus !== 'CANCELLED' && b.bookingStatus !== 'EXPIRED',
   );
   const completedBookings = bookings.filter((b) => b.bookingStatus === 'COMPLETED');
   const cancelledBookings = bookings.filter(
@@ -115,7 +116,7 @@ export function AccountDashboardPage() {
   ];
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] flex bg-[#F5F7F5] pb-20 md:pb-0">
+    <div className="min-h-[calc(100vh-4rem)] flex bg-[#F5F7F5]">
       {/* Desktop Deep Forest Green Sidebar */}
       <aside className="hidden lg:flex w-64 flex-col bg-[#0F3822] text-white shrink-0 justify-between">
         <div className="p-4 space-y-6">
@@ -152,107 +153,124 @@ export function AccountDashboardPage() {
 
       {/* Main Content */}
       <div className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full space-y-6">
-        {/* Top Greeting & Season Pill */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-[#17231C]">{t('account.dashboard')}</h1>
-            <p className="text-xs sm:text-sm text-[#17231C]/70">
-              {t('account.welcome')} {user?.fullName ?? ''}
-            </p>
-          </div>
-          {activeSeason && (
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-[#214B35]/15 text-xs font-semibold text-[#214B35]">
-              <Calendar className="w-4 h-4" />
-              <span>{activeSeason.name}</span>
+        {location.pathname !== '/account/bookings' && (
+          <>
+            {/* Top Greeting & Season Pill */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 className="text-xl sm:text-2xl font-bold text-[#17231C]">{t('account.dashboard')}</h1>
+                <p className="text-xs sm:text-sm text-[#17231C]/70">
+                  {t('account.welcome')} {user?.fullName ?? ''}
+                </p>
+              </div>
+              {activeSeason && (
+                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-[#214B35]/15 text-xs font-semibold text-[#214B35]">
+                  <Calendar className="w-4 h-4" />
+                  <span>{activeSeason.name}</span>
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        {/* Pre-booking Banner */}
-        <div className="rounded-xl bg-[#E7F2EA] border border-[#214B35]/15 p-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-lg bg-white text-[#214B35] flex items-center justify-center shrink-0">
-              <Megaphone className="w-5 h-5" />
+            {/* Pre-booking Banner */}
+            <div className="rounded-xl bg-[#E7F2EA] border border-[#214B35]/15 p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-white text-[#214B35] flex items-center justify-center shrink-0">
+                  <Megaphone className="w-5 h-5" />
+                </div>
+                <div>
+                  <p className="font-bold text-[#17231C] text-sm sm:text-base">
+                    {activeSeason ? `Pre-booking is ${activeSeason.status}` : 'Seasonal Walnut Pre-Booking'}
+                  </p>
+                  <p className="text-xs text-[#17231C]/75">
+                    {copy(
+                      'Confirm plants with 10% verified advance.',
+                      '10% अग्रिम के सत्यापन पर बुकिंग पक्की होती है।',
+                    )}
+                    {activeSeason && (
+                      <>
+                        {' '}
+                        {copy('| Booking:', '· बुकिंग')}{' '}
+                        {new Date(activeSeason.bookingOpensAt).toLocaleDateString('en-IN')} –{' '}
+                        {new Date(activeSeason.bookingClosesAt).toLocaleDateString('en-IN')}{' '}
+                        {copy('| Dispatch:', '· प्रेषण')}{' '}
+                        {new Date(activeSeason.expectedDispatchStart).toLocaleDateString('en-IN')} –{' '}
+                        {new Date(activeSeason.expectedDispatchEnd).toLocaleDateString('en-IN')}
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+              <Link
+                to="/booking/checkout"
+                className="px-4 py-2 rounded-lg bg-[#14452B] text-white text-xs sm:text-sm font-semibold hover:bg-[#0F3822]"
+              >
+                {t('account.bookMore')}
+              </Link>
             </div>
-            <div>
-              <p className="font-bold text-[#17231C] text-sm sm:text-base">
-                {activeSeason ? `Pre-booking is ${activeSeason.status}` : 'Seasonal Walnut Pre-Booking'}
-              </p>
-              <p className="text-xs text-[#17231C]/75">
-                {copy('Confirm plants with 10% verified advance.', '10% अग्रिम के सत्यापन पर बुकिंग पक्की होती है।')}
-                {activeSeason && (
-                  <>
-                    {' '}
-                    {copy('| Booking:', '· बुकिंग')}{' '}
-                    {new Date(activeSeason.bookingOpensAt).toLocaleDateString('en-IN')} –{' '}
-                    {new Date(activeSeason.bookingClosesAt).toLocaleDateString('en-IN')}{' '}
-                    {copy('| Dispatch:', '· प्रेषण')}{' '}
-                    {new Date(activeSeason.expectedDispatchStart).toLocaleDateString('en-IN')} –{' '}
-                    {new Date(activeSeason.expectedDispatchEnd).toLocaleDateString('en-IN')}
-                  </>
-                )}
-              </p>
-            </div>
-          </div>
-          <Link
-            to="/booking/checkout"
-            className="px-4 py-2 rounded-lg bg-[#14452B] text-white text-xs sm:text-sm font-semibold hover:bg-[#0F3822]"
-          >
-            {t('account.bookMore')}
-          </Link>
-        </div>
 
-        {/* 5 KPI Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
-          <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
-            <p className="text-xs text-[#17231C]/65">{t('account.totalBookings')}</p>
-            <p className="text-2xl font-bold text-[#17231C] mt-1 tabular-nums">{bookings.length}</p>
-            <p className="text-[11px] text-[#214B35] mt-0.5">
-              {bookings.filter((b) => b.bookingStatus === 'CONFIRMED').length} {t('account.confirmed')}
-            </p>
-          </div>
-          <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
-            <p className="text-xs text-[#17231C]/65">{t('account.totalPlants')}</p>
-            <p className="text-2xl font-bold text-[#17231C] mt-1 tabular-nums">
-              {totalPlants.toLocaleString(locale)}
-            </p>
-            <p className="text-[11px] text-[#17231C]/60 mt-0.5">{t('account.acrossBookings')}</p>
-          </div>
-          <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
-            <p className="text-xs text-[#17231C]/65">{t('account.totalValue')}</p>
-            <p className="text-2xl font-bold text-[#17231C] mt-1 tabular-nums">
-              {formatInrFromPaise(totalValuePaise)}
-            </p>
-            <p className="text-[11px] text-[#17231C]/60 mt-0.5">{t('account.fixedPricing')}</p>
-          </div>
-          <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
-            <p className="text-xs text-[#17231C]/65">{t('account.activeBookings')}</p>
-            <p className="text-2xl font-bold text-[#214B35] mt-1 tabular-nums">{activeBookings.length}</p>
-            <p className="text-[11px] text-[#17231C]/60 mt-0.5">{t('account.clickView')}</p>
-          </div>
-          <div className="bg-white rounded-xl border border-[#214B35]/10 p-4 col-span-2 sm:col-span-1">
-            <p className="text-xs text-[#17231C]/65">{t('account.nextDispatch')}</p>
-            <p className="text-sm font-bold text-[#17231C] mt-1.5">
-              {activeSeason
-                ? `${new Date(activeSeason.expectedDispatchStart).toLocaleDateString(locale, { month: 'short', day: 'numeric' })} – ${new Date(activeSeason.expectedDispatchEnd).toLocaleDateString(locale, { month: 'short', day: 'numeric' })}`
-                : '—'}
-            </p>
-            <p className="text-[11px] text-[#17231C]/60 mt-0.5">{activeSeason?.name ?? '—'}</p>
-          </div>
-        </div>
-
+            {/* 5 KPI Cards */}
+            {loading ? (
+              <div className="skeleton" aria-busy="true" />
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
+                <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
+                  <p className="text-xs text-[#17231C]/65">{t('account.totalBookings')}</p>
+                  <p className="text-2xl font-bold text-[#17231C] mt-1 tabular-nums">{bookings.length}</p>
+                  <p className="text-[11px] text-[#214B35] mt-0.5">
+                    {bookings.filter((b) => b.bookingStatus === 'CONFIRMED').length} {t('account.confirmed')}
+                  </p>
+                </div>
+                <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
+                  <p className="text-xs text-[#17231C]/65">{t('account.totalPlants')}</p>
+                  <p className="text-2xl font-bold text-[#17231C] mt-1 tabular-nums">
+                    {totalPlants.toLocaleString(locale)}
+                  </p>
+                  <p className="text-[11px] text-[#17231C]/60 mt-0.5">{t('account.acrossBookings')}</p>
+                </div>
+                <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
+                  <p className="text-xs text-[#17231C]/65">{t('account.totalValue')}</p>
+                  <p className="text-2xl font-bold text-[#17231C] mt-1 tabular-nums">
+                    {formatInrFromPaise(totalValuePaise)}
+                  </p>
+                  <p className="text-[11px] text-[#17231C]/60 mt-0.5">{t('account.fixedPricing')}</p>
+                </div>
+                <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
+                  <p className="text-xs text-[#17231C]/65">{t('account.activeBookings')}</p>
+                  <p className="text-2xl font-bold text-[#214B35] mt-1 tabular-nums">
+                    {activeBookings.length}
+                  </p>
+                  <p className="text-[11px] text-[#17231C]/60 mt-0.5">{t('account.clickView')}</p>
+                </div>
+                <div className="bg-white rounded-xl border border-[#214B35]/10 p-4 col-span-2 sm:col-span-1">
+                  <p className="text-xs text-[#17231C]/65">{t('account.nextDispatch')}</p>
+                  <p className="text-sm font-bold text-[#17231C] mt-1.5">
+                    {activeSeason
+                      ? `${new Date(activeSeason.expectedDispatchStart).toLocaleDateString(locale, { month: 'short', day: 'numeric' })} – ${new Date(activeSeason.expectedDispatchEnd).toLocaleDateString(locale, { month: 'short', day: 'numeric' })}`
+                      : '—'}
+                  </p>
+                  <p className="text-[11px] text-[#17231C]/60 mt-0.5">{activeSeason?.name ?? '—'}</p>
+                </div>
+              </div>
+            )}
+          </>
+        )}
         {/* Main Grid: My Bookings + Season Progress */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
           <div className="xl:col-span-8 bg-white rounded-xl border border-[#214B35]/10 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-bold text-base text-[#17231C]">{copy('My Bookings', 'मेरी बुकिंग')}</h2>
+              {location.pathname === '/account/bookings' ? (
+                <h1 className="text-2xl font-bold">{copy('My Bookings', 'मेरी बुकिंग')}</h1>
+              ) : (
+                <h2 className="font-bold text-base text-[#17231C]">{copy('My Bookings', 'मेरी बुकिंग')}</h2>
+              )}
               <div className="flex flex-wrap gap-2 text-xs">
                 {(['ACTIVE', 'COMPLETED', 'CANCELLED'] as const).map((tKey) => (
                   <button
                     key={tKey}
                     type="button"
                     onClick={() => setTab(tKey)}
-                    className={`px-3 py-1 rounded-full font-medium ${
+                    aria-pressed={tab === tKey}
+                    className={`px-3 min-h-11 py-1 rounded-full font-medium ${
                       tab === tKey ? 'bg-[#14452B] text-white' : 'bg-[#F5F7F5] text-[#17231C]/75'
                     }`}
                   >
@@ -339,7 +357,9 @@ export function AccountDashboardPage() {
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
                         <div className="bg-[#F6F3EA] rounded-lg px-2.5 py-1.5">
                           <p className="text-[#17231C]/60">{copy('Payment', 'भुगतान')}</p>
-                          <p className="font-bold text-[#17231C]">{getPaymentStatusDisplay(b.paymentStatus)}</p>
+                          <p className="font-bold text-[#17231C]">
+                            {getPaymentStatusDisplay(b.paymentStatus)}
+                          </p>
                         </div>
                         <div className="bg-[#F6F3EA] rounded-lg px-2.5 py-1.5">
                           <p className="text-[#17231C]/60">{copy('Plant Readiness', 'पौधों की तैयारी')}</p>
@@ -596,7 +616,12 @@ export function AccountBookingDetailPage() {
     });
   for (const d of booking.dispatches)
     if (d.dispatchDate)
-      events.push({ id: d.id, at: d.dispatchDate, label: hi ? 'प्रेषण' : 'Dispatch', value: d.publicReference });
+      events.push({
+        id: d.id,
+        at: d.dispatchDate,
+        label: hi ? 'प्रेषण' : 'Dispatch',
+        value: d.publicReference,
+      });
   events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
   const requestCancellation = async () => {

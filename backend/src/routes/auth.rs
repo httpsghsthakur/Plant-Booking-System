@@ -45,6 +45,12 @@ pub async fn register(
     State(state): State<AppState>,
     Json(req): Json<RegisterReq>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
+    if state.config.customer_email_otp_enabled {
+        return Err(AppError::bad_request(
+            "OTP_REQUIRED",
+            "Please complete customer registration using email OTP verification.",
+        ));
+    }
     validate_strong_password(&req.password)?;
     let email = req.email.trim().to_lowercase();
     if !email.contains('@') {
@@ -57,12 +63,6 @@ pub async fn register(
         .await?;
     if exists.is_some() {
         return Err(AppError::conflict("EMAIL_EXISTS", "An account with this email already exists."));
-    }
-    if state.config.customer_email_otp_enabled {
-        return Err(AppError::bad_request(
-            "OTP_REQUIRED",
-            "Please complete customer registration using email OTP verification.",
-        ));
     }
 
     let password_hash = hash_password_argon2id(&req.password).map_err(AppError::internal)?;
@@ -153,6 +153,9 @@ pub async fn login(
     Json(req): Json<LoginReq>,
 ) -> Result<impl IntoResponse, AppError> {
     let email = req.email.trim().to_lowercase();
+    if email.len() > 254 || req.password.len() > 512 || email.is_empty() || req.password.is_empty() {
+        return Err(AppError::unauthorized("Invalid email or password."));
+    }
     state.throttle.check_locked(&email)?;
 
     let user_row = sqlx::query(
@@ -480,20 +483,18 @@ const OTP_EXPIRY_SECONDS: i64 = 300;
 const OTP_RESEND_COOLDOWN_SECONDS: i64 = 60;
 const OTP_MAX_ATTEMPTS: i32 = 5;
 
-fn extract_client_ip_hash(headers: &HeaderMap) -> String {
-    let raw = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .or_else(|| headers.get("x-real-ip").and_then(|v| v.to_str().ok()))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("unknown");
-    sha256_hex(raw.as_bytes())
+fn valid_otp_code(code: &str) -> bool {
+    code.len() == 6 && code.bytes().all(|c| c.is_ascii_digit())
 }
 
-async fn bump_otp_rate_limit(
-    pool: &sqlx::PgPool,
+fn extract_client_ip_hash(headers: &HeaderMap) -> String {
+    // Set by the server from the peer or configured trusted reverse proxy.
+    let ip = headers.get("x-kgn-peer").and_then(|v| v.to_str().ok()).unwrap_or("unknown");
+    sha256_hex(ip.as_bytes())
+}
+
+async fn bump_otp_rate_limit<'a>(
+    pool: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
     bucket_key: &str,
     window_seconds: i64,
     max_hits: i32,
@@ -504,11 +505,11 @@ async fn bump_otp_rate_limit(
         VALUES ($1, NOW(), 1)
         ON CONFLICT (bucket_key) DO UPDATE
         SET hit_count = CASE
-                WHEN otp_rate_limits.window_started_at < NOW() - ($2 * INTERVAL '1 second') THEN 1
+                WHEN otp_rate_limits.window_started_at < NOW() - ($2::bigint * INTERVAL '1 second') THEN 1
                 ELSE otp_rate_limits.hit_count + 1
             END,
             window_started_at = CASE
-                WHEN otp_rate_limits.window_started_at < NOW() - ($2 * INTERVAL '1 second') THEN NOW()
+                WHEN otp_rate_limits.window_started_at < NOW() - ($2::bigint * INTERVAL '1 second') THEN NOW()
                 ELSE otp_rate_limits.window_started_at
             END
         RETURNING hit_count
@@ -527,9 +528,43 @@ async fn bump_otp_rate_limit(
     Ok(())
 }
 
-async fn get_otp_rate_hits(pool: &sqlx::PgPool, bucket_key: &str, window_seconds: i64) -> Result<i32, AppError> {
+async fn reserve_send(pool: &sqlx::PgPool, ip: &str, email: &str, flow: &str) -> Result<(), AppError> {
+    // A rejected request must not consume the shared delivery quota.
+    let mut tx = pool.begin().await?;
+    bump_otp_rate_limit(&mut *tx, &format!("otp:send:ip:{ip}"), 900, 10).await?;
+    bump_otp_rate_limit(&mut *tx, &format!("otp:send:cd:{flow}:{email}"), OTP_RESEND_COOLDOWN_SECONDS, 1)
+        .await.map_err(|err| if err.status == StatusCode::TOO_MANY_REQUESTS {
+            AppError::new(err.status, "OTP_COOLDOWN", "Wait 60 seconds before requesting another code.")
+        } else { err })?;
+    bump_otp_rate_limit(&mut *tx, &format!("otp:send:15m:{email}"), 900, 3).await?;
+    bump_otp_rate_limit(&mut *tx, "otp:send:global", 900, 120).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+// Reserve outside the challenge lock so concurrent resends cannot exhaust the
+// connection pool waiting for a second connection. Recheck under FOR UPDATE.
+async fn reserve_resend(pool: &sqlx::PgPool, ip: &str, id: Uuid, hash: &str, purpose: &str) -> Result<(), AppError> {
+    let row = sqlx::query(
+        "SELECT email, flow_token_hash, resend_available_at FROM email_otp_challenges
+         WHERE id = $1 AND purpose = $2 AND consumed_at IS NULL AND invalidated_at IS NULL
+           AND attempt_count < max_attempts AND expires_at > clock_timestamp()"
+    ).bind(id).bind(purpose).fetch_optional(pool).await?
+        .ok_or_else(|| AppError::bad_request("INVALID_CHALLENGE", "Please restart verification."))?;
+    if !crate::otp::verify_otp_hmac_ct(row.try_get("flow_token_hash")?, hash) {
+        return Err(AppError::bad_request("INVALID_CHALLENGE", "Please restart verification."));
+    }
+    if row.try_get::<chrono::DateTime<Utc>, _>("resend_available_at")? > Utc::now() {
+        return Err(AppError::new(StatusCode::TOO_MANY_REQUESTS, "OTP_COOLDOWN", "Wait 60 seconds before resending."));
+    }
+    let email = sha256_hex(row.try_get::<String, _>("email")?.as_bytes());
+    let flow = if purpose == "CUSTOMER_REGISTER" { "reg" } else { "login" };
+    reserve_send(pool, ip, &email, flow).await
+}
+
+async fn get_otp_rate_hits(pool: &mut sqlx::PgConnection, bucket_key: &str, window_seconds: i64) -> Result<i32, AppError> {
     let hits: Option<i32> = sqlx::query_scalar(
-        "SELECT hit_count FROM otp_rate_limits WHERE bucket_key = $1 AND window_started_at >= NOW() - ($2 * INTERVAL '1 second')",
+        "SELECT hit_count FROM otp_rate_limits WHERE bucket_key = $1 AND window_started_at >= NOW() - ($2::bigint * INTERVAL '1 second')",
     )
     .bind(bucket_key)
     .bind(window_seconds)
@@ -562,6 +597,7 @@ async fn issue_rotated_session_cookie(
     req_headers: &HeaderMap,
     user_id: Uuid,
     mfa_verified: bool,
+    customer_otp_verified: bool,
 ) -> Result<HeaderValue, AppError> {
     if let Some(old_raw) = extract_cookie(req_headers, &state.config.session_cookie_name) {
         let old_hash = sha256_hex(old_raw.as_bytes());
@@ -575,13 +611,14 @@ async fn issue_rotated_session_cookie(
     let expires_at = Utc::now() + Duration::hours(state.config.session_ttl_hours);
 
     sqlx::query(
-        "INSERT INTO sessions (id, user_id, token_hash, mfa_verified, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, NOW())",
+        "INSERT INTO sessions (id, user_id, token_hash, mfa_verified, expires_at, created_at, customer_otp_verified) VALUES ($1, $2, $3, $4, $5, NOW(), $6)",
     )
     .bind(Uuid::new_v4())
     .bind(user_id)
     .bind(&session_hash)
     .bind(mfa_verified)
     .bind(expires_at)
+    .bind(customer_otp_verified)
     .execute(&mut **tx)
     .await?;
 
@@ -615,21 +652,18 @@ pub async fn otp_register_start(
     }
     validate_strong_password(&req.password)?;
     let email = req.email.trim().to_lowercase();
-    if !email.contains('@') || email.len() > 254 {
+    if email.parse::<lettre::Address>().is_err() || email.len() > 254 {
         return Err(AppError::bad_request("INVALID_EMAIL", "Valid email is required."));
     }
     let full_name = req.full_name.trim();
     let mobile = req.mobile.trim();
-    if full_name.is_empty() || mobile.len() < 8 {
+    if full_name.is_empty() || full_name.chars().count() > 120 || !(8..=20).contains(&mobile.len()) {
         return Err(AppError::bad_request("INVALID_PROFILE", "Full name and valid mobile number are required."));
     }
 
     let ip_hash = extract_client_ip_hash(&headers);
     let email_hash = sha256_hex(email.as_bytes());
-    bump_otp_rate_limit(&state.pool, "otp:send:global", 900, 120).await?;
-    bump_otp_rate_limit(&state.pool, &format!("otp:send:ip:{ip_hash}"), 900, 10).await?;
-    bump_otp_rate_limit(&state.pool, &format!("otp:send:cd:reg:{email_hash}"), OTP_RESEND_COOLDOWN_SECONDS, 1).await?;
-    bump_otp_rate_limit(&state.pool, &format!("otp:send:15m:{email_hash}"), 900, 3).await?;
+    reserve_send(&state.pool, &ip_hash, &email_hash, "reg").await?;
 
     purge_expired_otp_records(&state.pool).await;
 
@@ -659,7 +693,7 @@ pub async fn otp_register_start(
     }
 
     let password_hash = hash_password_argon2id(&req.password).map_err(AppError::internal)?;
-    let lang = req.preferred_lang.unwrap_or_else(|| "en".to_string());
+    let lang = req.preferred_lang.filter(|v| v == "hi").unwrap_or_else(|| "en".to_string());
     let pending_id = Uuid::new_v4();
     let flow_token_hash = sha256_hex(challenge_token.as_bytes());
     let code = crate::otp::generate_6_digit_otp();
@@ -673,6 +707,7 @@ pub async fn otp_register_start(
         &code,
     )?;
 
+    let issued = std::time::Instant::now();
     let mut tx = state.pool.begin().await?;
     sqlx::query(
         "UPDATE email_otp_challenges SET invalidated_at = NOW(), invalidation_reason = 'REPLACED' WHERE email = $1 AND purpose = 'CUSTOMER_REGISTER' AND consumed_at IS NULL AND invalidated_at IS NULL",
@@ -731,8 +766,8 @@ pub async fn otp_register_start(
             "challengeId": challenge_id,
             "challengeToken": challenge_token,
             "maskedEmail": crate::otp::mask_email(&email),
-            "expiresInSeconds": OTP_EXPIRY_SECONDS,
-            "resendCooldownSeconds": OTP_RESEND_COOLDOWN_SECONDS,
+            "expiresInSeconds": OTP_EXPIRY_SECONDS - issued.elapsed().as_secs() as i64,
+            "resendCooldownSeconds": OTP_RESEND_COOLDOWN_SECONDS - issued.elapsed().as_secs() as i64,
             "message": "If this email is eligible for registration, a 6-digit verification code has been sent."
         }
     })))
@@ -761,15 +796,15 @@ pub async fn otp_register_verify(
     if !state.config.customer_email_otp_enabled {
         return Err(AppError::bad_request("OTP_DISABLED", "Customer email OTP is not enabled."));
     }
-    let clean_code = req.code.trim();
-    if clean_code.len() != 6 || !clean_code.chars().all(|c| c.is_ascii_digit()) {
+    let clean_code = &req.code;
+    if !valid_otp_code(clean_code) {
         return Err(AppError::bad_request("INVALID_OTP", "Enter the 6-digit verification code."));
     }
 
     let ip_hash = extract_client_ip_hash(&headers);
     bump_otp_rate_limit(&state.pool, &format!("otp:verify:ip:{ip_hash}"), 900, 25).await?;
 
-    let flow_hash = sha256_hex(req.challenge_token.trim().as_bytes());
+    let flow_hash = sha256_hex(req.challenge_token.as_bytes());
     let mut tx = state.pool.begin().await?;
 
     let ch = sqlx::query(
@@ -813,7 +848,7 @@ pub async fn otp_register_verify(
     };
 
     let email_hash = sha256_hex(email.as_bytes());
-    let rolling_fails = get_otp_rate_hits(&state.pool, &format!("otp:fail:15m:{email_hash}"), 900).await?;
+    let rolling_fails = get_otp_rate_hits(&mut *tx, &format!("otp:fail:15m:{email_hash}"), 900).await?;
     if rolling_fails >= 10 {
         return Err(AppError::too_many_requests("Too many failed verification attempts. Please wait 15 minutes."));
     }
@@ -843,8 +878,8 @@ pub async fn otp_register_verify(
         .bind(req.challenge_id)
         .execute(&mut *tx)
         .await?;
+        bump_otp_rate_limit(&mut *tx, &format!("otp:fail:15m:{email_hash}"), 900, 100).await?;
         tx.commit().await?;
-        let _ = bump_otp_rate_limit(&state.pool, &format!("otp:fail:15m:{email_hash}"), 900, 100).await;
         return Err(AppError::bad_request("INVALID_OTP", "Invalid or expired verification code."));
     }
 
@@ -856,7 +891,8 @@ pub async fn otp_register_verify(
     .await?
     .ok_or_else(|| AppError::bad_request("INVALID_OTP", "Invalid or expired verification code."))?;
 
-    if pending.try_get::<Option<chrono::DateTime<Utc>>, _>("consumed_at")?.is_some()
+    if pending.try_get::<String, _>("email")? != email
+        || pending.try_get::<Option<chrono::DateTime<Utc>>, _>("consumed_at")?.is_some()
         || pending.try_get::<chrono::DateTime<Utc>, _>("expires_at")? <= Utc::now()
     {
         return Err(AppError::bad_request("INVALID_OTP", "Invalid or expired verification code."));
@@ -926,7 +962,7 @@ pub async fn otp_register_verify(
     .execute(&mut *tx)
     .await?;
 
-    let cookie_val = issue_rotated_session_cookie(&mut tx, &state, &headers, user_id, true).await?;
+    let cookie_val = issue_rotated_session_cookie(&mut tx, &state, &headers, user_id, true, true).await?;
     tx.commit().await?;
 
     let mut resp_headers = HeaderMap::new();
@@ -958,11 +994,18 @@ pub async fn otp_register_resend(
         return Err(AppError::bad_request("OTP_DISABLED", "Customer email OTP is not enabled."));
     }
     let ip_hash = extract_client_ip_hash(&headers);
-    let flow_hash = sha256_hex(req.challenge_token.trim().as_bytes());
+    let flow_hash = sha256_hex(req.challenge_token.as_bytes());
 
+    reserve_resend(&state.pool, &ip_hash, req.challenge_id, &flow_hash, "CUSTOMER_REGISTER").await?;
+    let issued = std::time::Instant::now();
     let mut tx = state.pool.begin().await?;
     let old = sqlx::query(
-        "SELECT pending_signup_id, email, flow_token_hash, attempt_count, resend_available_at FROM email_otp_challenges WHERE id = $1 AND purpose = 'CUSTOMER_REGISTER' FOR UPDATE",
+        r#"SELECT pending_signup_id, email, flow_token_hash, attempt_count, resend_available_at
+           FROM email_otp_challenges
+           WHERE id = $1 AND purpose = 'CUSTOMER_REGISTER'
+             AND consumed_at IS NULL AND invalidated_at IS NULL
+             AND attempt_count < max_attempts AND expires_at > clock_timestamp()
+           FOR UPDATE"#,
     )
     .bind(req.challenge_id)
     .fetch_optional(&mut *tx)
@@ -983,15 +1026,11 @@ pub async fn otp_register_resend(
         .ok_or_else(|| AppError::bad_request("INVALID_CHALLENGE", "Unable to resend verification code."))?;
     let prev_attempts: i32 = old.try_get("attempt_count")?;
 
-    let email_hash = sha256_hex(email.as_bytes());
-    bump_otp_rate_limit(&state.pool, "otp:send:global", 900, 120).await?;
-    bump_otp_rate_limit(&state.pool, &format!("otp:send:ip:{ip_hash}"), 900, 10).await?;
-    bump_otp_rate_limit(&state.pool, &format!("otp:send:15m:{email_hash}"), 900, 3).await?;
-
-    let lang: String = sqlx::query_scalar("SELECT preferred_lang FROM pending_customer_signups WHERE id = $1")
+    let lang: String = sqlx::query_scalar("SELECT preferred_lang FROM pending_customer_signups WHERE id = $1 AND consumed_at IS NULL AND expires_at > NOW()")
         .bind(pid)
-        .fetch_one(&mut *tx)
-        .await?;
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::bad_request("INVALID_CHALLENGE", "Please restart registration."))?;
 
     let new_challenge_id = Uuid::new_v4();
     let new_code = crate::otp::generate_6_digit_otp();
@@ -1030,9 +1069,8 @@ pub async fn otp_register_resend(
     .bind(OTP_MAX_ATTEMPTS)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
-
     crate::otp::send_otp_smtp(&state.config, &email, &new_code, "CUSTOMER_REGISTER", &lang).await?;
+    tx.commit().await?;
 
     Ok(Json(json!({
         "ok": true,
@@ -1040,8 +1078,8 @@ pub async fn otp_register_resend(
             "challengeId": new_challenge_id,
             "challengeToken": req.challenge_token,
             "maskedEmail": crate::otp::mask_email(&email),
-            "expiresInSeconds": OTP_EXPIRY_SECONDS,
-            "resendCooldownSeconds": OTP_RESEND_COOLDOWN_SECONDS,
+            "expiresInSeconds": OTP_EXPIRY_SECONDS - issued.elapsed().as_secs() as i64,
+            "resendCooldownSeconds": OTP_RESEND_COOLDOWN_SECONDS - issued.elapsed().as_secs() as i64,
             "message": "A new 6-digit code has been sent. Please use the newest code."
         }
     })))
@@ -1051,6 +1089,7 @@ async fn verify_supabase_password(cfg: &AppConfig, email: &str, password: &str) 
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("{}/auth/v1/token?grant_type=password", cfg.supabase_url.trim_end_matches('/')))
+        .timeout(std::time::Duration::from_secs(7))
         .header("apikey", &cfg.supabase_anon_key)
         .json(&json!({ "email": email, "password": password }))
         .send()
@@ -1071,6 +1110,9 @@ pub async fn otp_login_start(
         return Err(AppError::bad_request("OTP_DISABLED", "Customer email OTP is not enabled."));
     }
     let email = req.email.trim().to_lowercase();
+    if email.len() > 254 || req.password.len() > 512 || email.is_empty() || req.password.is_empty() {
+        return Err(AppError::unauthorized("Invalid email or password."));
+    }
     state.throttle.check_locked(&email)?;
 
     let user_row = sqlx::query(
@@ -1105,7 +1147,7 @@ pub async fn otp_login_start(
 
     let is_active: bool = row.try_get("is_active")?;
     let stored_email: String = row.try_get("email")?;
-    let mut password_hash: String = row.try_get("password_hash")?;
+    let password_hash: String = row.try_get("password_hash")?;
     let user_id: Uuid = row.try_get("id")?;
     let is_staff: bool = row.try_get("is_staff")?;
     let has_staff_role: bool = row.try_get("has_staff_role")?;
@@ -1116,19 +1158,8 @@ pub async fn otp_login_start(
     let password_ok = if !is_active {
         false
     } else if password_hash == "SUPABASE_AUTH" {
-        if verify_supabase_password(&state.config, &stored_email, &req.password).await {
-            if let Ok(new_hash) = hash_password_argon2id(&req.password) {
-                let _ = sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
-                    .bind(&new_hash)
-                    .bind(user_id)
-                    .execute(&state.pool)
-                    .await;
-                password_hash = new_hash;
-            }
-            true
-        } else {
-            false
-        }
+        // Keep provider-managed password recovery authoritative.
+        verify_supabase_password(&state.config, &stored_email, &req.password).await
     } else {
         verify_password_argon2id(&req.password, &password_hash)
     };
@@ -1143,7 +1174,7 @@ pub async fn otp_login_start(
     if is_staff || has_staff_role {
         let require_mfa = std::env::var("REQUIRE_STAFF_MFA").as_deref() == Ok("true");
         let mut tx = state.pool.begin().await?;
-        let cookie_val = issue_rotated_session_cookie(&mut tx, &state, &headers, user_id, !require_mfa).await?;
+        let cookie_val = issue_rotated_session_cookie(&mut tx, &state, &headers, user_id, !require_mfa, false).await?;
         tx.commit().await?;
         let mut resp_headers = HeaderMap::new();
         resp_headers.insert(SET_COOKIE, cookie_val);
@@ -1167,10 +1198,7 @@ pub async fn otp_login_start(
 
     let ip_hash = extract_client_ip_hash(&headers);
     let email_hash = sha256_hex(stored_email.trim().to_lowercase().as_bytes());
-    bump_otp_rate_limit(&state.pool, "otp:send:global", 900, 120).await?;
-    bump_otp_rate_limit(&state.pool, &format!("otp:send:ip:{ip_hash}"), 900, 10).await?;
-    bump_otp_rate_limit(&state.pool, &format!("otp:send:cd:login:{email_hash}"), OTP_RESEND_COOLDOWN_SECONDS, 1).await?;
-    bump_otp_rate_limit(&state.pool, &format!("otp:send:15m:{email_hash}"), 900, 3).await?;
+    reserve_send(&state.pool, &ip_hash, &email_hash, "login").await?;
 
     purge_expired_otp_records(&state.pool).await;
 
@@ -1190,6 +1218,7 @@ pub async fn otp_login_start(
     )?;
     let fingerprint = compute_login_fingerprint(&password_hash, &norm_stored_email, is_staff, is_active, &roles_csv);
 
+    let issued = std::time::Instant::now();
     let mut tx = state.pool.begin().await?;
     sqlx::query(
         "UPDATE email_otp_challenges SET invalidated_at = NOW(), invalidation_reason = 'REPLACED' WHERE user_id = $1 AND purpose = 'CUSTOMER_LOGIN' AND consumed_at IS NULL AND invalidated_at IS NULL",
@@ -1237,8 +1266,8 @@ pub async fn otp_login_start(
                 "challengeId": challenge_id,
                 "challengeToken": challenge_token,
                 "maskedEmail": crate::otp::mask_email(&norm_stored_email),
-                "expiresInSeconds": OTP_EXPIRY_SECONDS,
-                "resendCooldownSeconds": OTP_RESEND_COOLDOWN_SECONDS
+                "expiresInSeconds": OTP_EXPIRY_SECONDS - issued.elapsed().as_secs() as i64,
+                "resendCooldownSeconds": OTP_RESEND_COOLDOWN_SECONDS - issued.elapsed().as_secs() as i64
             }
         })),
     ))
@@ -1252,14 +1281,14 @@ pub async fn otp_login_verify(
     if !state.config.customer_email_otp_enabled {
         return Err(AppError::bad_request("OTP_DISABLED", "Customer email OTP is not enabled."));
     }
-    let clean_code = req.code.trim();
-    if clean_code.len() != 6 || !clean_code.chars().all(|c| c.is_ascii_digit()) {
+    let clean_code = &req.code;
+    if !valid_otp_code(clean_code) {
         return Err(AppError::bad_request("INVALID_OTP", "Enter the 6-digit verification code."));
     }
     let ip_hash = extract_client_ip_hash(&headers);
     bump_otp_rate_limit(&state.pool, &format!("otp:verify:ip:{ip_hash}"), 900, 25).await?;
 
-    let flow_hash = sha256_hex(req.challenge_token.trim().as_bytes());
+    let flow_hash = sha256_hex(req.challenge_token.as_bytes());
     let mut tx = state.pool.begin().await?;
 
     let ch = sqlx::query(
@@ -1346,7 +1375,7 @@ pub async fn otp_login_verify(
     }
 
     let email_hash = sha256_hex(email.as_bytes());
-    let rolling_fails = get_otp_rate_hits(&state.pool, &format!("otp:fail:15m:{email_hash}"), 900).await?;
+    let rolling_fails = get_otp_rate_hits(&mut *tx, &format!("otp:fail:15m:{email_hash}"), 900).await?;
     if rolling_fails >= 10 {
         return Err(AppError::too_many_requests("Too many failed verification attempts. Please wait 15 minutes."));
     }
@@ -1376,8 +1405,8 @@ pub async fn otp_login_verify(
         .bind(req.challenge_id)
         .execute(&mut *tx)
         .await?;
+        bump_otp_rate_limit(&mut *tx, &format!("otp:fail:15m:{email_hash}"), 900, 100).await?;
         tx.commit().await?;
-        let _ = bump_otp_rate_limit(&state.pool, &format!("otp:fail:15m:{email_hash}"), 900, 100).await;
         return Err(AppError::bad_request("INVALID_OTP", "Invalid or expired verification code."));
     }
 
@@ -1386,7 +1415,7 @@ pub async fn otp_login_verify(
         .execute(&mut *tx)
         .await?;
 
-    let cookie_val = issue_rotated_session_cookie(&mut tx, &state, &headers, uid, true).await?;
+    let cookie_val = issue_rotated_session_cookie(&mut tx, &state, &headers, uid, true, true).await?;
     tx.commit().await?;
 
     let mut resp_headers = HeaderMap::new();
@@ -1418,11 +1447,18 @@ pub async fn otp_login_resend(
         return Err(AppError::bad_request("OTP_DISABLED", "Customer email OTP is not enabled."));
     }
     let ip_hash = extract_client_ip_hash(&headers);
-    let flow_hash = sha256_hex(req.challenge_token.trim().as_bytes());
+    let flow_hash = sha256_hex(req.challenge_token.as_bytes());
 
+    reserve_resend(&state.pool, &ip_hash, req.challenge_id, &flow_hash, "CUSTOMER_LOGIN").await?;
+    let issued = std::time::Instant::now();
     let mut tx = state.pool.begin().await?;
     let old = sqlx::query(
-        "SELECT user_id, email, flow_token_hash, attempt_count, resend_available_at, account_state_fingerprint FROM email_otp_challenges WHERE id = $1 AND purpose = 'CUSTOMER_LOGIN' FOR UPDATE",
+        r#"SELECT user_id, email, flow_token_hash, attempt_count, resend_available_at, account_state_fingerprint
+           FROM email_otp_challenges
+           WHERE id = $1 AND purpose = 'CUSTOMER_LOGIN'
+             AND consumed_at IS NULL AND invalidated_at IS NULL
+             AND attempt_count < max_attempts AND expires_at > clock_timestamp()
+           FOR UPDATE"#,
     )
     .bind(req.challenge_id)
     .fetch_optional(&mut *tx)
@@ -1446,7 +1482,8 @@ pub async fn otp_login_resend(
 
     let u_row = sqlx::query(
         r#"
-        SELECT is_staff, is_active, preferred_lang,
+        SELECT is_staff, is_active, preferred_lang, email, password_hash,
+               COALESCE((SELECT string_agg(r.code, ',' ORDER BY r.code) FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $1), '') AS roles_csv,
                EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $1 AND r.code <> 'CUSTOMER') AS has_staff_role
         FROM users WHERE id = $1
         "#,
@@ -1454,18 +1491,19 @@ pub async fn otp_login_resend(
     .bind(uid)
     .fetch_one(&mut *tx)
     .await?;
-    if !u_row.try_get::<bool, _>("is_active")?
+    let current_fp = compute_login_fingerprint(
+        u_row.try_get("password_hash")?,
+        &u_row.try_get::<String, _>("email")?.trim().to_lowercase(),
+        false, true, u_row.try_get("roles_csv")?,
+    );
+    if fp.as_deref() != Some(current_fp.as_str())
+        || !u_row.try_get::<bool, _>("is_active")?
         || u_row.try_get::<bool, _>("is_staff")?
         || u_row.try_get::<bool, _>("has_staff_role")?
     {
         return Err(AppError::bad_request("INVALID_CHALLENGE", "Unable to resend verification code."));
     }
     let lang: String = u_row.try_get("preferred_lang")?;
-
-    let email_hash = sha256_hex(email.as_bytes());
-    bump_otp_rate_limit(&state.pool, "otp:send:global", 900, 120).await?;
-    bump_otp_rate_limit(&state.pool, &format!("otp:send:ip:{ip_hash}"), 900, 10).await?;
-    bump_otp_rate_limit(&state.pool, &format!("otp:send:15m:{email_hash}"), 900, 3).await?;
 
     let new_challenge_id = Uuid::new_v4();
     let new_code = crate::otp::generate_6_digit_otp();
@@ -1505,9 +1543,8 @@ pub async fn otp_login_resend(
     .bind(&fp)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
-
     crate::otp::send_otp_smtp(&state.config, &email, &new_code, "CUSTOMER_LOGIN", &lang).await?;
+    tx.commit().await?;
 
     Ok(Json(json!({
         "ok": true,
@@ -1515,9 +1552,43 @@ pub async fn otp_login_resend(
             "challengeId": new_challenge_id,
             "challengeToken": req.challenge_token,
             "maskedEmail": crate::otp::mask_email(&email),
-            "expiresInSeconds": OTP_EXPIRY_SECONDS,
-            "resendCooldownSeconds": OTP_RESEND_COOLDOWN_SECONDS,
+            "expiresInSeconds": OTP_EXPIRY_SECONDS - issued.elapsed().as_secs() as i64,
+            "resendCooldownSeconds": OTP_RESEND_COOLDOWN_SECONDS - issued.elapsed().as_secs() as i64,
             "message": "A new 6-digit code has been sent. Please use the newest code."
         }
     })))
+}
+
+#[cfg(test)]
+mod otp_tests {
+    use super::*;
+
+    #[test]
+    fn only_six_ascii_digits_are_accepted() {
+        assert!(valid_otp_code("000123"));
+        for bad in ["", "12345", "1234567", "12345 ", " 123456", "१२३४५६", "12345x"] {
+            assert!(!valid_otp_code(bad));
+        }
+    }
+
+    #[test]
+    fn login_state_binds_credentials_and_permissions() {
+        let fp = compute_login_fingerprint("pw", "email", false, true, "CUSTOMER");
+        for changed in [
+            compute_login_fingerprint("new", "email", false, true, "CUSTOMER"),
+            compute_login_fingerprint("pw", "new", false, true, "CUSTOMER"),
+            compute_login_fingerprint("pw", "email", true, true, "CUSTOMER"),
+            compute_login_fingerprint("pw", "email", false, false, "CUSTOMER"),
+            compute_login_fingerprint("pw", "email", false, true, "ADMIN"),
+        ] {
+            assert_ne!(fp, changed);
+        }
+    }
+
+    #[test]
+    fn untrusted_forwarding_headers_are_not_rate_limit_keys() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("192.0.2.1"));
+        assert_eq!(extract_client_ip_hash(&headers), extract_client_ip_hash(&HeaderMap::new()));
+    }
 }

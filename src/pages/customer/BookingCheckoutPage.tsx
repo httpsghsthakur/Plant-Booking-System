@@ -9,7 +9,12 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle, CheckCircle2, MapPin, ShieldCheck, Sprout } from 'lucide-react';
 import { apiFetch, formatInrFromPaise, invalidateApiCache } from '../../lib/api';
-import { formatOfferPrice, getSeasonBadge, getUnbookableMessage, isVarietyBookable } from '../../lib/availability';
+import {
+  formatOfferPrice,
+  getSeasonBadge,
+  getUnbookableMessage,
+  isVarietyBookable,
+} from '../../lib/availability';
 import { useAuth } from '../../context/AuthContext';
 
 interface Variety {
@@ -45,6 +50,7 @@ export function BookingCheckoutPage() {
   const draftKey = 'kgn:selection:' + user?.userId;
   const [varieties, setVarieties] = useState<Variety[]>([]);
   const [policyMeta, setPolicyMeta] = useState<PolicyMeta | null>(null);
+  const [policyLoading, setPolicyLoading] = useState(true);
   const [loadingVarieties, setLoadingVarieties] = useState(true);
   const [selected, setSelected] = useState<Record<string, number>>({});
   const [deliveryPreference, setDeliveryPreference] = useState<'TRANSPORTER_DELIVERY' | 'SELF_PICKUP'>(
@@ -76,15 +82,22 @@ export function BookingCheckoutPage() {
   } | null>(null);
 
   useEffect(() => {
-    Promise.all([
-      apiFetch<Variety[]>('/plants', { cache: 'no-store' }),
-      apiFetch<PolicyMeta | null>('/policies/current').catch(() => null),
-      apiFetch<{ paymentAccounts?: PaymentAccountInfo[] }>('/company', { cache: 'no-store' }).catch(() => null),
-    ])
-      .then(([list, pol, comp]) => {
+    apiFetch<PolicyMeta | null>('/policies/current', { cache: 'no-store' })
+      .then(setPolicyMeta)
+      .catch(() => setPolicyMeta(null))
+      .finally(() => setPolicyLoading(false));
+    apiFetch<{ paymentAccounts?: PaymentAccountInfo[] }>('/company', { cache: 'no-store' })
+      .then((comp) => setPaymentAccount(comp?.paymentAccounts?.[0] ?? null))
+      .catch(() => setPaymentAccount(null));
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingVarieties(true);
+    apiFetch<Variety[]>('/plants', { cache: 'no-store' })
+      .then((list) => {
+        if (!active) return;
         setVarieties(list);
-        setPolicyMeta(pol);
-        setPaymentAccount(comp?.paymentAccounts?.[0] ?? null);
         try {
           const saved = JSON.parse(sessionStorage.getItem(draftKey) || 'null');
           if (saved?.season === list[0]?.currentSeasonId && !params.has('variety')) {
@@ -114,13 +127,23 @@ export function BookingCheckoutPage() {
           }
         }
       })
-      .catch(() => setFailed(true))
-      .finally(() => setLoadingVarieties(false));
+      .catch(() => {
+        if (active) setFailed(true);
+      })
+      .finally(() => {
+        if (active) setLoadingVarieties(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [params, draftKey]);
   useEffect(() => {
     if (loadingVarieties || createdBooking || !varieties.length) return;
     try {
-      sessionStorage.setItem(draftKey, JSON.stringify({ season: varieties[0]?.currentSeasonId, items: selected }));
+      sessionStorage.setItem(
+        draftKey,
+        JSON.stringify({ season: varieties[0]?.currentSeasonId, items: selected }),
+      );
     } catch {
       /* Optional draft */
     }
@@ -179,6 +202,7 @@ export function BookingCheckoutPage() {
         'Enter a valid plant quantity for at least one bookable variety.',
         'कम से कम एक उपलब्ध किस्म की सही संख्या भरें।',
       );
+    if (policyLoading) return copy('Loading policy…', 'नीति लोड हो रही है…');
     if (!acceptedPolicy)
       return copy(
         'Please accept the booking & cancellation policy before reserving.',
@@ -330,7 +354,9 @@ export function BookingCheckoutPage() {
           <p className="text-xs font-bold uppercase tracking-wider text-[#14452B]">
             {seasonName ?? t('hero.prebooking')}
           </p>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#17231C]">{t('checkout.title')}</h1>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#17231C]">
+            {t('checkout.title')}
+          </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span
@@ -452,7 +478,9 @@ export function BookingCheckoutPage() {
                       {bookable && (
                         <div className="flex flex-wrap gap-1.5 mt-2.5">
                           {[0, v.minBookingQty, 50, 100, 250]
-                            .filter((preset, idx, arr) => arr.indexOf(preset) === idx && preset <= effectiveMax)
+                            .filter(
+                              (preset, idx, arr) => arr.indexOf(preset) === idx && preset <= effectiveMax,
+                            )
                             .map((preset) => (
                               <button
                                 key={preset}
@@ -464,7 +492,9 @@ export function BookingCheckoutPage() {
                                     : 'bg-white border border-stone-200 text-[#17231C]/75 hover:bg-stone-50'
                                 }`}
                               >
-                                {preset === 0 ? t('checkout.clear') : `${preset} ${t('checkout.plantsLabel')}`}
+                                {preset === 0
+                                  ? t('checkout.clear')
+                                  : `${preset} ${t('checkout.plantsLabel')}`}
                               </button>
                             ))}
                         </div>
@@ -497,7 +527,9 @@ export function BookingCheckoutPage() {
               <select
                 id="checkout-delivery-pref"
                 value={deliveryPreference}
-                onChange={(e) => setDeliveryPreference(e.target.value as 'TRANSPORTER_DELIVERY' | 'SELF_PICKUP')}
+                onChange={(e) =>
+                  setDeliveryPreference(e.target.value as 'TRANSPORTER_DELIVERY' | 'SELF_PICKUP')
+                }
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#123B26]"
               >
                 <option value="TRANSPORTER_DELIVERY">{t('checkout.transporter')}</option>
@@ -507,7 +539,10 @@ export function BookingCheckoutPage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-sm">
               <div>
-                <label htmlFor="checkout-fullname" className="block text-xs font-semibold text-[#17231C]/75 mb-1">
+                <label
+                  htmlFor="checkout-fullname"
+                  className="block text-xs font-semibold text-[#17231C]/75 mb-1"
+                >
                   {t('checkout.fullName')}
                 </label>
                 <input
@@ -521,7 +556,10 @@ export function BookingCheckoutPage() {
                 />
               </div>
               <div>
-                <label htmlFor="checkout-mobile" className="block text-xs font-semibold text-[#17231C]/75 mb-1">
+                <label
+                  htmlFor="checkout-mobile"
+                  className="block text-xs font-semibold text-[#17231C]/75 mb-1"
+                >
                   {t('checkout.mobile')}
                 </label>
                 <input
@@ -538,7 +576,10 @@ export function BookingCheckoutPage() {
                 />
               </div>
               <div>
-                <label htmlFor="checkout-orchard" className="block text-xs font-semibold text-[#17231C]/75 mb-1">
+                <label
+                  htmlFor="checkout-orchard"
+                  className="block text-xs font-semibold text-[#17231C]/75 mb-1"
+                >
                   {t('checkout.orchard')} {copy('(Optional)', '(वैकल्पिक)')}
                 </label>
                 <input
@@ -569,7 +610,10 @@ export function BookingCheckoutPage() {
                   {copy('Transporter Delivery Address', 'परिवहन का पता')}
                 </p>
                 <div>
-                  <label htmlFor="checkout-state" className="block text-xs font-semibold text-[#17231C]/75 mb-1">
+                  <label
+                    htmlFor="checkout-state"
+                    className="block text-xs font-semibold text-[#17231C]/75 mb-1"
+                  >
                     {t('checkout.state')}
                   </label>
                   <input
@@ -598,7 +642,10 @@ export function BookingCheckoutPage() {
                   />
                 </div>
                 <div>
-                  <label htmlFor="checkout-tehsil" className="block text-xs font-semibold text-[#17231C]/75 mb-1">
+                  <label
+                    htmlFor="checkout-tehsil"
+                    className="block text-xs font-semibold text-[#17231C]/75 mb-1"
+                  >
                     {t('checkout.tehsil')}
                   </label>
                   <input
@@ -610,7 +657,10 @@ export function BookingCheckoutPage() {
                   />
                 </div>
                 <div>
-                  <label htmlFor="checkout-village" className="block text-xs font-semibold text-[#17231C]/75 mb-1">
+                  <label
+                    htmlFor="checkout-village"
+                    className="block text-xs font-semibold text-[#17231C]/75 mb-1"
+                  >
                     {t('checkout.village')}
                   </label>
                   <input
@@ -622,7 +672,10 @@ export function BookingCheckoutPage() {
                   />
                 </div>
                 <div>
-                  <label htmlFor="checkout-pincode" className="block text-xs font-semibold text-[#17231C]/75 mb-1">
+                  <label
+                    htmlFor="checkout-pincode"
+                    className="block text-xs font-semibold text-[#17231C]/75 mb-1"
+                  >
                     {t('checkout.pincode')}
                   </label>
                   <input
@@ -659,7 +712,10 @@ export function BookingCheckoutPage() {
             )}
 
             <div>
-              <label htmlFor="checkout-remarks" className="block text-xs font-semibold text-[#17231C]/75 mb-1">
+              <label
+                htmlFor="checkout-remarks"
+                className="block text-xs font-semibold text-[#17231C]/75 mb-1"
+              >
                 {copy('Order Notes (Optional)', 'ऑर्डर के निर्देश (वैकल्पिक)')}
               </label>
               <textarea
@@ -771,7 +827,9 @@ export function BookingCheckoutPage() {
 
             <div hidden={step !== 2} className="space-y-2">
               <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 text-[11px] text-[#17231C]/85 leading-relaxed">
-                <p className="font-bold text-[#5C3D24] mb-0.5">{isHi ? 'अंतिम-बुकिंग नियम' : 'Final-Booking Rule'}</p>
+                <p className="font-bold text-[#5C3D24] mb-0.5">
+                  {isHi ? 'अंतिम-बुकिंग नियम' : 'Final-Booking Rule'}
+                </p>
                 <p>
                   {isHi
                     ? 'एक बार जब हम आपका अग्रिम सत्यापित कर लेते हैं और आपकी बुकिंग की पुष्टि हो जाती है, तो आप मन बदलने के कारण इसे रद्द नहीं कर सकते और न ही उस कारण से रिफंड प्राप्त कर सकते हैं। यदि भुगतान में कोई समस्या है, हम आपकी बुकिंग पूरी नहीं कर सकते, या आपको गलत या क्षतिग्रस्त पौधे मिलते हैं, तो भुगतान एवं ऑर्डर सहायता से संपर्क करें। यह नीति आपके कानूनी अधिकारों को सीमित नहीं करती है।'
@@ -811,7 +869,10 @@ export function BookingCheckoutPage() {
             )}
 
             {error && (
-              <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs">
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs"
+              >
                 {error}
               </div>
             )}

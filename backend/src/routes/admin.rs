@@ -25,12 +25,30 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("dashboard:view")?;
 
-    let total_bookings: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bookings WHERE is_archived = false")
-        .fetch_one(&state.pool)
-        .await?;
-    let confirmed_bookings: i64 = sqlx::query_scalar(
+    // One snapshot for every dashboard counter, with one round trip to PostgreSQL.
+    let summary_sql = format!(
         r#"
-        SELECT COUNT(*) FROM bookings b
+        WITH booking_counts AS (
+            SELECT COUNT(*) AS total_bookings,
+                COUNT(*) FILTER (WHERE booking_status IN ('AWAITING_ADVANCE','ADVANCE_UNDER_REVIEW')) AS pending_bookings,
+                COUNT(*) FILTER (WHERE payment_status IN ('FULLY_PAID','OVERPAID')) AS fully_paid_bookings,
+                COUNT(*) FILTER (WHERE booking_status = 'CONFIRMED' AND fulfilment_status IN ('NOT_STARTED','PREPARING')) AS qc_pending,
+                COUNT(*) FILTER (WHERE booking_status IN ('AWAITING_ADVANCE','ADVANCE_UNDER_REVIEW')
+                    AND reservation_expires_at <= NOW() + INTERVAL '6 hours') AS hold_expiring,
+                COALESCE(SUM(total_paise) FILTER (WHERE booking_status NOT IN ('CANCELLED','EXPIRED')), 0)::bigint AS total_booking_value_paise
+            FROM bookings WHERE is_archived = false
+        ), ledger_counts AS (
+            SELECT COALESCE(SUM(amount_paise) FILTER (WHERE entry_type = 'VERIFIED_RECEIPT'), 0)::bigint AS verified_receipts_paise,
+                COALESCE(SUM(amount_paise) FILTER (WHERE entry_type = 'REFUND_COMPLETED'), 0)::bigint AS refunds_completed_paise,
+                COALESCE(SUM(amount_paise) FILTER (WHERE entry_type = 'PAYMENT_REVERSAL'), 0)::bigint AS reversals_paise
+            FROM financial_ledger_entries
+        ), payment_counts AS (
+            SELECT COUNT(*) FILTER (WHERE status IN ('SUBMITTED','UNDER_REVIEW','NEEDS_CLARIFICATION')) AS pending_payments,
+                COUNT(*) FILTER (WHERE is_duplicate_flagged AND status != 'REJECTED') AS duplicate_payments
+            FROM payments
+        )
+        SELECT booking_counts.*, ledger_counts.*, payment_counts.*,
+            (SELECT COUNT(*) FROM bookings b
         WHERE b.is_archived = false
           AND b.booking_status = 'CONFIRMED'
           AND (
@@ -42,85 +60,13 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
                       ELSE 0
                   END) FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
               ), 0)) >= b.required_advance_paise
-          )
-        "#,
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    let pending_bookings: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM bookings WHERE is_archived = false AND booking_status IN ('AWAITING_ADVANCE', 'ADVANCE_UNDER_REVIEW')",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    let fully_paid_bookings: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM bookings WHERE is_archived = false AND payment_status IN ('FULLY_PAID', 'OVERPAID')",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    let total_customers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM customers WHERE is_archived = false")
-        .fetch_one(&state.pool)
-        .await?;
-    let plants_booked: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(bi.quantity), 0)::bigint FROM booking_items bi JOIN bookings b ON b.id = bi.booking_id WHERE b.is_archived = false AND b.booking_status NOT IN ('CANCELLED', 'EXPIRED')",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    let plants_available_sql = format!(
-        "SELECT COALESCE(SUM(GREATEST(0, ({qc}) + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned})))), 0)::bigint FROM inventory_balances ib JOIN plant_varieties pv ON pv.id = ib.plant_variety_id WHERE pv.is_active = true",
-        qc = crate::stock::LOT_QC_PASSED_READY_SQL,
-        assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL
-    );
-    let plants_available: i64 = sqlx::query_scalar(&plants_available_sql)
-        .fetch_one(&state.pool)
-        .await?;
-    let plants_dispatched: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(dispatched_qty), 0)::bigint FROM inventory_balances",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    let total_booking_value_paise: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(total_paise), 0)::bigint FROM bookings WHERE is_archived = false AND booking_status NOT IN ('CANCELLED', 'EXPIRED')",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    let verified_receipts_paise: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(amount_paise), 0)::bigint FROM financial_ledger_entries WHERE entry_type = 'VERIFIED_RECEIPT'",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    let refunds_completed_paise: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(amount_paise), 0)::bigint FROM financial_ledger_entries WHERE entry_type = 'REFUND_COMPLETED'",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    let reversals_paise: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(amount_paise), 0)::bigint FROM financial_ledger_entries WHERE entry_type = 'PAYMENT_REVERSAL'",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-
-    let net_verified_paise = (verified_receipts_paise - refunds_completed_paise - reversals_paise).max(0);
-    let outstanding_paise = (total_booking_value_paise - net_verified_paise).max(0);
-
-    let pending_payments: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM payments WHERE status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    let pending_cancellations: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM refund_requests WHERE status IN ('REQUESTED', 'UNDER_REVIEW')",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    let duplicate_payments: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM payments WHERE is_duplicate_flagged = true AND status != 'REJECTED'",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-
-    let balances_due: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*) FROM bookings b
+          )) AS confirmed_bookings,
+            (SELECT COUNT(*) FROM customers WHERE is_archived = false) AS total_customers,
+            (SELECT COALESCE(SUM(bi.quantity), 0)::bigint FROM booking_items bi JOIN bookings b ON b.id = bi.booking_id WHERE b.is_archived = false AND b.booking_status NOT IN ('CANCELLED', 'EXPIRED')) AS plants_booked,
+            (SELECT COALESCE(SUM(GREATEST(0, ({qc}) + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned})))), 0)::bigint FROM inventory_balances ib JOIN plant_varieties pv ON pv.id = ib.plant_variety_id WHERE pv.is_active = true) AS plants_available,
+            (SELECT COALESCE(SUM(dispatched_qty), 0)::bigint FROM inventory_balances) AS plants_dispatched,
+            (SELECT COUNT(*) FROM refund_requests WHERE status IN ('REQUESTED', 'UNDER_REVIEW')) AS pending_cancellations,
+            (SELECT COUNT(*) FROM bookings b
         WHERE b.is_archived = false AND b.booking_status = 'CONFIRMED'
           AND b.total_paise > COALESCE((
               SELECT SUM(CASE
@@ -129,21 +75,8 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
                   ELSE 0
               END)
               FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
-          ), 0)
-        "#,
-    )
-    .fetch_one(&state.pool)
-    .await?;
-
-    let qc_pending: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM bookings WHERE is_archived = false AND booking_status = 'CONFIRMED' AND fulfilment_status IN ('NOT_STARTED', 'PREPARING')",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-
-    let ready_to_load: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*) FROM bookings b
+          ), 0)) AS balances_due,
+            (SELECT COUNT(*) FROM bookings b
         JOIN seasons s ON s.id = b.season_id
         WHERE b.is_archived = false AND b.booking_status = 'CONFIRMED'
           AND b.is_historical = false
@@ -167,15 +100,8 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
                   ELSE 0
               END)
               FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
-          ), 0)
-        "#,
-    )
-    .fetch_one(&state.pool)
-    .await?;
-
-    let blocked_dispatch: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*) FROM bookings b
+          ), 0)) AS ready_to_load,
+            (SELECT COUNT(*) FROM bookings b
         JOIN seasons s ON s.id = b.season_id
         WHERE b.is_archived = false
           AND b.booking_status NOT IN ('CANCELLED', 'EXPIRED', 'COMPLETED')
@@ -204,29 +130,41 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
                   END)
                   FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
               ), 0)
-          )
-        "#,
-    )
-    .fetch_one(&state.pool)
-    .await?;
-
-    let handed_over_today: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(DISTINCT d.booking_id)
+          )) AS blocked_dispatch,
+            (SELECT COUNT(DISTINCT d.booking_id)
         FROM dispatches d
         JOIN bookings b ON b.id = d.booking_id
         WHERE b.is_archived = false
-          AND (d.dispatch_date AT TIME ZONE 'Asia/Kolkata')::date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date
+          AND (d.dispatch_date AT TIME ZONE 'Asia/Kolkata')::date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date) AS handed_over_today
+        FROM booking_counts CROSS JOIN ledger_counts CROSS JOIN payment_counts
         "#,
-    )
-    .fetch_one(&state.pool)
-    .await?;
-
-    let hold_expiring: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM bookings WHERE is_archived = false AND booking_status IN ('AWAITING_ADVANCE', 'ADVANCE_UNDER_REVIEW') AND reservation_expires_at <= NOW() + INTERVAL '6 hours'",
-    )
-    .fetch_one(&state.pool)
-    .await?;
+        qc = crate::stock::LOT_QC_PASSED_READY_SQL,
+        assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL,
+    );
+    let counts = sqlx::query(&summary_sql).fetch_one(&state.pool).await?;
+    let total_bookings: i64 = counts.try_get("total_bookings")?;
+    let confirmed_bookings: i64 = counts.try_get("confirmed_bookings")?;
+    let pending_bookings: i64 = counts.try_get("pending_bookings")?;
+    let fully_paid_bookings: i64 = counts.try_get("fully_paid_bookings")?;
+    let total_customers: i64 = counts.try_get("total_customers")?;
+    let plants_booked: i64 = counts.try_get("plants_booked")?;
+    let plants_available: i64 = counts.try_get("plants_available")?;
+    let plants_dispatched: i64 = counts.try_get("plants_dispatched")?;
+    let total_booking_value_paise: i64 = counts.try_get("total_booking_value_paise")?;
+    let verified_receipts_paise: i64 = counts.try_get("verified_receipts_paise")?;
+    let refunds_completed_paise: i64 = counts.try_get("refunds_completed_paise")?;
+    let reversals_paise: i64 = counts.try_get("reversals_paise")?;
+    let pending_payments: i64 = counts.try_get("pending_payments")?;
+    let pending_cancellations: i64 = counts.try_get("pending_cancellations")?;
+    let duplicate_payments: i64 = counts.try_get("duplicate_payments")?;
+    let balances_due: i64 = counts.try_get("balances_due")?;
+    let qc_pending: i64 = counts.try_get("qc_pending")?;
+    let ready_to_load: i64 = counts.try_get("ready_to_load")?;
+    let blocked_dispatch: i64 = counts.try_get("blocked_dispatch")?;
+    let handed_over_today: i64 = counts.try_get("handed_over_today")?;
+    let hold_expiring: i64 = counts.try_get("hold_expiring")?;
+    let net_verified_paise = (verified_receipts_paise - refunds_completed_paise - reversals_paise).max(0);
+    let outstanding_paise = (total_booking_value_paise - net_verified_paise).max(0);
 
     Ok(Json(json!({
         "ok": true,

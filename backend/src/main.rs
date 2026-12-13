@@ -37,13 +37,27 @@ use crate::translation::TranslationRateLimiter;
 
 async fn csrf_origin_guard(
     State(state): State<AppState>,
-    req: Request<axum::body::Body>,
+    mut req: Request<axum::body::Body>,
     next: Next,
 ) -> Result<Response, AppError> {
+    use axum::extract::ConnectInfo;
+    use std::net::{IpAddr, SocketAddr};
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|addr| addr.0.ip());
+    let hops = state.config.trusted_proxy_hops;
+    let forwarded = hops.checked_sub(1).and_then(|index| {
+        req.headers().get_all("x-forwarded-for").iter().last()?.to_str().ok()?
+            .rsplit(',').nth(index)?.trim().parse::<IpAddr>().ok()
+    });
+    req.headers_mut().remove("x-kgn-peer");
+    if let Some(ip) = forwarded.or(peer) {
+        if let Ok(value) = HeaderValue::from_str(&ip.to_string()) {
+            req.headers_mut().insert("x-kgn-peer", value);
+        }
+    }
     let method = req.method();
     if method != Method::GET && method != Method::HEAD && method != Method::OPTIONS {
         if let Some(origin) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
-            if !state.config.app_url.starts_with(origin) && origin != state.config.app_url {
+            if origin != state.config.app_url.trim_end_matches('/') {
                 return Err(AppError::forbidden(
                     "CSRF_ORIGIN_MISMATCH",
                     "Cross-origin state-changing request blocked.",
@@ -411,5 +425,5 @@ async fn main() {
     let addr = format!("0.0.0.0:{}", config.port);
     tracing::info!(%addr, "Kishtwar Gold Nuts LLP Rust/Axum API listening");
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("Failed to bind port");
-    axum::serve(listener, app).await.expect("Server error");
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.expect("Server error");
 }

@@ -14,6 +14,23 @@ import { serializeBigInt } from '../../lib/errors.js';
 
 export const authRouter = Router();
 
+// Express provides password authentication only. Never silently downgrade
+// customer deployments configured for Rust email verification.
+authRouter.use(['/otp/config', '/login', '/register'], (_req, res, next) => {
+  const policy = (process.env.CUSTOMER_EMAIL_OTP_ENABLED ?? 'false').trim().toLowerCase();
+  if (!['false', '0'].includes(policy)) {
+    res.status(503).json({
+      ok: false,
+      error: { code: 'AWAITING_CONFIGURATION', message: 'Email OTP requires the Rust API.' },
+    });
+    return;
+  }
+  next();
+});
+authRouter.get('/otp/config', (_req, res) => {
+  res.set('Cache-Control', 'no-store').json({ ok: true, data: { enabled: false } });
+});
+
 const strongPasswordSchema = z
   .string()
   .min(8, 'Password must be at least 8 characters.')

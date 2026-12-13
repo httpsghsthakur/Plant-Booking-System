@@ -534,8 +534,6 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             ADD COLUMN IF NOT EXISTS delivery_quoted_at TIMESTAMPTZ;"#,
         r#"ALTER TABLE payments
             ADD COLUMN IF NOT EXISTS external_payment_ref TEXT UNIQUE;"#,
-        r#"ALTER TABLE inventory_lots
-            ADD COLUMN IF NOT EXISTS source_balance_id UUID UNIQUE;"#,
         r#"CREATE TABLE IF NOT EXISTS booking_documents (
             id UUID PRIMARY KEY,
             booking_id UUID NOT NULL REFERENCES bookings(id) ON DELETE RESTRICT,
@@ -574,6 +572,8 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );"#,
+        r#"ALTER TABLE inventory_lots
+            ADD COLUMN IF NOT EXISTS source_balance_id UUID UNIQUE;"#,
         r#"CREATE TABLE IF NOT EXISTS lot_movements (
             id UUID PRIMARY KEY,
             lot_id UUID NOT NULL REFERENCES inventory_lots(id) ON DELETE RESTRICT,
@@ -600,9 +600,16 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             UNIQUE (booking_id, lot_id)
         );"#,
         r#"ALTER TABLE booking_lot_allocations ADD COLUMN IF NOT EXISTS idempotency_key TEXT;"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_kg_lots_stock ON inventory_lots (season_id, plant_variety_id, nursery_location_id) WHERE qc_status = 'QC_PASSED' AND readiness_type = 'READY_NOW';"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_kg_allocations_lot ON booking_lot_allocations (lot_id, booking_id);"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_kg_items_booking ON booking_items (booking_id);"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_kg_ledger_booking ON financial_ledger_entries (booking_id);"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_kg_customer_bookings ON bookings (customer_id, created_at DESC) WHERE is_archived = false;"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_kg_customer_link ON customer_account_links (user_id, verified_at DESC);"#,
         r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_bla_booking_idem_key ON booking_lot_allocations (booking_id, idempotency_key) WHERE idempotency_key IS NOT NULL;"#,
         r#"ALTER TABLE bookings ADD COLUMN IF NOT EXISTS scheduled_handover_date TIMESTAMPTZ;"#,
         r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_users_normalized_email ON users ((LOWER(TRIM(email))));"#,
+        r#"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS customer_otp_verified BOOLEAN NOT NULL DEFAULT false;"#,
         r#"CREATE TABLE IF NOT EXISTS pending_customer_signups (
             id UUID PRIMARY KEY,
             email TEXT NOT NULL,
@@ -992,6 +999,12 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
           AND payment_status NOT IN ('FULLY_PAID', 'OVERPAID');
     "#;
     sqlx::query(mark_pending_delivery_quotes_sql).execute(pool).await?;
+
+    // Fail startup if OTP records cannot be shielded from public Data API clients.
+    for table in ["pending_customer_signups", "email_otp_challenges", "otp_rate_limits"] {
+        sqlx::query(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
+            .execute(pool).await?;
+    }
 
     // Lock down Supabase PostgREST Data API: enable RLS on all public tables with no anon policies.
     // The Rust backend connects as postgres/service role and enforces RBAC & ownership server-side.

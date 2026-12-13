@@ -1,3 +1,5 @@
+import { Suspense } from 'react';
+import { MobileNav, PageFallback } from './MobileNav';
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -84,8 +86,9 @@ export function CustomerLayout() {
         </nav>
       </Modal>
       <main id="content" tabIndex={-1}>
-        <Outlet />
+        <Suspense fallback={<PageFallback />}><Outlet /></Suspense>
       </main>
+      <MobileNav signedIn={!!user} />
       <footer>
         <div className="wrap">
           <div>

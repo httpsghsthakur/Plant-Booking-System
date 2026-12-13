@@ -8,11 +8,59 @@ import { supabaseRecoverPassword, supabaseSignIn, supabaseSignUp } from '../../l
 import { useAuth } from '../../context/AuthContext';
 
 interface OtpChallengeState {
+  receivedAt: number;
   challengeId: string;
   challengeToken: string;
   maskedEmail: string;
   expiresInSeconds: number;
   resendCooldownSeconds: number;
+}
+
+async function confirmSession(refresh: ReturnType<typeof useAuth>['refreshSession']) {
+  const user = await refresh();
+  if (!user)
+    throw new Error(
+      copy(
+        'Session unavailable. Allow cookies and sign in again.',
+        'सत्र उपलब्ध नहीं है। कुकीज़ की अनुमति देकर फिर से लॉगिन करें।',
+      ),
+    );
+  return user;
+}
+
+async function otpEnabled() {
+  const result = await apiFetch<{ enabled: boolean }>('/auth/otp/config', { cache: 'no-store' }).catch(
+    () => null,
+  );
+  if (typeof result?.enabled !== 'boolean') {
+    throw new Error(
+      copy(
+        'Cannot confirm sign-in settings. Check your connection and retry.',
+        'लॉगिन सेटिंग की पुष्टि नहीं हुई। पुनः प्रयास करें।',
+      ),
+    );
+  }
+  return result.enabled;
+}
+
+function useChallengeClock(challenge: OtpChallengeState | null) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!challenge) return;
+    const tick = () => setNow(Date.now());
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [challenge]);
+  const elapsed = challenge ? Math.max(0, Math.floor((now - challenge.receivedAt) / 1000)) : 0;
+  return {
+    expiresLeft: Math.max(0, (challenge?.expiresInSeconds ?? 0) - elapsed),
+    resendLeft: Math.max(0, (challenge?.resendCooldownSeconds ?? 0) - elapsed),
+  };
 }
 
 function OtpVerifyCard({
@@ -54,7 +102,7 @@ function OtpVerifyCard({
           <span>{title}</span>
         </p>
         <p className="text-[#17231C]/80">
-          {copy('Code sent to', 'कोड भेजा गया')} <strong>{challenge.maskedEmail}</strong>.{' '}
+          {copy('Check your inbox at', 'अपना ईमेल देखें')} <strong>{challenge.maskedEmail}</strong>.{' '}
           {expiresLeft > 0 ? (
             <span>
               {copy('Expires in', 'शेष समय')}{' '}
@@ -65,7 +113,7 @@ function OtpVerifyCard({
             </span>
           ) : (
             <span className="text-red-700 font-bold">
-              {copy('Code expired — request a new code below.', 'कोड की अवधि समाप्त। नया कोड माँगें।')}
+              {copy('Code expired. Go back and start again.', 'कोड की अवधि समाप्त। पीछे जाकर फिर से शुरू करें।')}
             </span>
           )}
         </p>
@@ -97,6 +145,8 @@ function OtpVerifyCard({
           type="text"
           inputMode="numeric"
           autoComplete="one-time-code"
+          autoFocus
+          disabled={submitting || resending || expiresLeft <= 0}
           pattern="[0-9]{6}"
           maxLength={6}
           required
@@ -109,23 +159,32 @@ function OtpVerifyCard({
 
       <button
         type="submit"
-        disabled={submitting || code.length !== 6 || expiresLeft <= 0}
+        disabled={submitting || resending || code.length !== 6 || expiresLeft <= 0}
         className="w-full py-3 rounded-xl bg-[#14452B] text-white font-bold text-sm hover:bg-[#0F3822] disabled:opacity-50 transition-colors"
       >
-        {submitting ? 'Verifying...' : 'Verify & Continue'}
+        {submitting ? copy('Verifying…', 'जाँच जारी है…') : copy('Verify & Continue', 'सत्यापित करें और आगे बढ़ें')}
       </button>
 
       <div className="flex items-center justify-between text-xs pt-1">
-        <button type="button" onClick={onBack} className="text-[#17231C]/70 hover:underline font-semibold">
+        <button
+          type="button"
+          disabled={submitting || resending}
+          onClick={onBack}
+          className="text-[#17231C]/70 hover:underline font-semibold"
+        >
           {copy('← Back', '← पीछे')}
         </button>
         <button
           type="button"
-          disabled={resending || resendLeft > 0}
+          disabled={submitting || resending || expiresLeft <= 0 || resendLeft > 0}
           onClick={onResend}
           className="text-[#14452B] font-bold hover:underline disabled:opacity-50 disabled:no-underline"
         >
-          {resending ? 'Sending...' : resendLeft > 0 ? `Resend code in ${resendLeft}s` : 'Resend new code'}
+          {resending
+            ? copy('Sending…', 'भेज रहे हैं…')
+            : resendLeft > 0
+              ? copy(`Resend in ${resendLeft}s`, `${resendLeft} सेकंड में दोबारा भेजें`)
+              : copy('Resend code', 'कोड दोबारा भेजें')}
         </button>
       </div>
     </form>
@@ -139,30 +198,13 @@ export function LoginPage() {
   const { refreshSession } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [otpEnabled, setOtpEnabled] = useState(false);
   const [challenge, setChallenge] = useState<OtpChallengeState | null>(null);
   const [otpCode, setOtpCode] = useState('');
-  const [expiresLeft, setExpiresLeft] = useState(0);
-  const [resendLeft, setResendLeft] = useState(0);
+  const { expiresLeft, resendLeft } = useChallengeClock(challenge);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [resending, setResending] = useState(false);
-
-  useEffect(() => {
-    apiFetch<{ enabled: boolean }>('/auth/otp/config')
-      .then((res) => setOtpEnabled(Boolean(res.enabled)))
-      .catch(() => setOtpEnabled(false));
-  }, []);
-
-  useEffect(() => {
-    if (!challenge) return;
-    const timer = window.setInterval(() => {
-      setExpiresLeft((s) => Math.max(0, s - 1));
-      setResendLeft((s) => Math.max(0, s - 1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [challenge]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -170,13 +212,12 @@ export function LoginPage() {
     setInfo('');
     setSubmitting(true);
     try {
-      if (!otpEnabled) {
+      if (!(await otpEnabled())) {
         await supabaseSignIn(email, password);
-        await refreshSession();
-        const sessionData = await apiFetch<{ user: { isStaff: boolean } | null }>('/auth/session');
+        const sessionUser = await confirmSession(refreshSession);
         const target = searchParams.get('redirect') || '';
         const redirect = /^\/(account|booking)(\/|\?|$)/.test(target) ? target : '/account';
-        navigate(sessionData.user?.isStaff ? '/admin' : redirect || '/account');
+        navigate(sessionUser.isStaff ? '/admin' : redirect || '/account');
         return;
       }
 
@@ -194,23 +235,23 @@ export function LoginPage() {
       });
 
       if (res.flow === 'STAFF_DIRECT') {
-        await refreshSession();
+        await confirmSession(refreshSession);
         navigate('/admin');
         return;
       }
 
       if (res.challengeId && res.challengeToken) {
         setChallenge({
+          receivedAt: Date.now(),
           challengeId: res.challengeId,
           challengeToken: res.challengeToken,
           maskedEmail: res.maskedEmail ?? '***',
           expiresInSeconds: res.expiresInSeconds ?? 300,
           resendCooldownSeconds: res.resendCooldownSeconds ?? 60,
         });
-        setExpiresLeft(res.expiresInSeconds ?? 300);
-        setResendLeft(res.resendCooldownSeconds ?? 60);
         setOtpCode('');
-        setInfo('Enter the 6-digit verification code sent to your email.');
+        setPassword('');
+        setInfo(copy('Enter the 6-digit code from your email.', 'ईमेल से 6 अंकों का कोड दर्ज करें।'));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
@@ -221,7 +262,7 @@ export function LoginPage() {
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!challenge) return;
+    if (!challenge || submitting || resending) return;
     setError('');
     setSubmitting(true);
     try {
@@ -233,7 +274,7 @@ export function LoginPage() {
           code: otpCode,
         }),
       });
-      await refreshSession();
+      await confirmSession(refreshSession);
       const target = searchParams.get('redirect') || '';
       const redirect = /^\/(account|booking)(\/|\?|$)/.test(target) ? target : '/account';
       navigate(redirect || '/account');
@@ -245,7 +286,7 @@ export function LoginPage() {
   };
 
   const handleResendOtp = async () => {
-    if (!challenge) return;
+    if (!challenge || submitting || resending) return;
     setError('');
     setInfo('');
     setResending(true);
@@ -258,16 +299,15 @@ export function LoginPage() {
         }),
       });
       setChallenge({
+        receivedAt: Date.now(),
         challengeId: res.challengeId,
         challengeToken: res.challengeToken,
         maskedEmail: res.maskedEmail,
         expiresInSeconds: res.expiresInSeconds,
         resendCooldownSeconds: res.resendCooldownSeconds,
       });
-      setExpiresLeft(res.expiresInSeconds ?? 300);
-      setResendLeft(res.resendCooldownSeconds ?? 60);
       setOtpCode('');
-      setInfo(res.message ?? 'A new 6-digit code has been sent. Please use the newest code.');
+      setInfo(copy('Use only the newest code.', 'केवल नवीनतम कोड का उपयोग करें।'));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not resend code');
     } finally {
@@ -288,7 +328,7 @@ export function LoginPage() {
 
         {challenge ? (
           <OtpVerifyCard
-            title="Verify Sign-In Code"
+            title={copy('Verify sign-in code', 'लॉगिन कोड सत्यापित करें')}
             challenge={challenge}
             code={otpCode}
             onCodeChange={setOtpCode}
@@ -296,6 +336,7 @@ export function LoginPage() {
             onResend={handleResendOtp}
             onBack={() => {
               setChallenge(null);
+              setOtpCode('');
               setError('');
               setInfo('');
             }}
@@ -380,31 +421,14 @@ export function RegisterPage() {
   const { t, i18n } = useTranslation();
   const { refreshSession } = useAuth();
   const [form, setForm] = useState({ fullName: '', email: '', mobile: '', password: '' });
-  const [otpEnabled, setOtpEnabled] = useState(false);
   const [challenge, setChallenge] = useState<OtpChallengeState | null>(null);
   const [otpCode, setOtpCode] = useState('');
-  const [expiresLeft, setExpiresLeft] = useState(0);
-  const [resendLeft, setResendLeft] = useState(0);
+  const { expiresLeft, resendLeft } = useChallengeClock(challenge);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [resending, setResending] = useState(false);
   const [confirmMessage, setConfirmMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    apiFetch<{ enabled: boolean }>('/auth/otp/config')
-      .then((res) => setOtpEnabled(Boolean(res.enabled)))
-      .catch(() => setOtpEnabled(false));
-  }, []);
-
-  useEffect(() => {
-    if (!challenge) return;
-    const timer = window.setInterval(() => {
-      setExpiresLeft((s) => Math.max(0, s - 1));
-      setResendLeft((s) => Math.max(0, s - 1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [challenge]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -412,10 +436,10 @@ export function RegisterPage() {
     setInfo('');
     setSubmitting(true);
     try {
-      if (!otpEnabled) {
+      if (!(await otpEnabled())) {
         const res = await supabaseSignUp(form);
         if (res.hasSession) {
-          await refreshSession();
+          await confirmSession(refreshSession);
           navigate(afterRegister);
         } else {
           setConfirmMessage(`Account created for ${res.email}! Check your email to confirm, then sign in.`);
@@ -431,16 +455,21 @@ export function RegisterPage() {
         }),
       });
       setChallenge({
+        receivedAt: Date.now(),
         challengeId: res.challengeId,
         challengeToken: res.challengeToken,
         maskedEmail: res.maskedEmail,
         expiresInSeconds: res.expiresInSeconds,
         resendCooldownSeconds: res.resendCooldownSeconds,
       });
-      setExpiresLeft(res.expiresInSeconds ?? 300);
-      setResendLeft(res.resendCooldownSeconds ?? 60);
       setOtpCode('');
-      setInfo(res.message ?? 'Enter the 6-digit verification code sent to your email.');
+      setForm((prev) => ({ ...prev, password: '' }));
+      setInfo(
+        copy(
+          'New customers receive a code by email. Already registered? Go back and sign in.',
+          'नए ग्राहकों को ईमेल पर कोड मिलेगा। पहले से पंजीकृत हैं तो वापस जाकर लॉगिन करें।',
+        ),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
     } finally {
@@ -450,7 +479,7 @@ export function RegisterPage() {
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!challenge) return;
+    if (!challenge || submitting || resending) return;
     setError('');
     setSubmitting(true);
     try {
@@ -462,7 +491,7 @@ export function RegisterPage() {
           code: otpCode,
         }),
       });
-      await refreshSession();
+      await confirmSession(refreshSession);
       navigate(afterRegister);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Verification failed');
@@ -472,7 +501,7 @@ export function RegisterPage() {
   };
 
   const handleResendOtp = async () => {
-    if (!challenge) return;
+    if (!challenge || submitting || resending) return;
     setError('');
     setInfo('');
     setResending(true);
@@ -485,16 +514,15 @@ export function RegisterPage() {
         }),
       });
       setChallenge({
+        receivedAt: Date.now(),
         challengeId: res.challengeId,
         challengeToken: res.challengeToken,
         maskedEmail: res.maskedEmail,
         expiresInSeconds: res.expiresInSeconds,
         resendCooldownSeconds: res.resendCooldownSeconds,
       });
-      setExpiresLeft(res.expiresInSeconds ?? 300);
-      setResendLeft(res.resendCooldownSeconds ?? 60);
       setOtpCode('');
-      setInfo(res.message ?? 'A new 6-digit code has been sent. Please use the newest code.');
+      setInfo(copy('Use only the newest code.', 'केवल नवीनतम कोड का उपयोग करें।'));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not resend code');
     } finally {
@@ -535,7 +563,7 @@ export function RegisterPage() {
           </div>
         ) : challenge ? (
           <OtpVerifyCard
-            title="Verify Email to Complete Registration"
+            title={copy('Verify your registration email', 'पंजीकरण के लिए ईमेल सत्यापित करें')}
             challenge={challenge}
             code={otpCode}
             onCodeChange={setOtpCode}
@@ -543,6 +571,7 @@ export function RegisterPage() {
             onResend={handleResendOtp}
             onBack={() => {
               setChallenge(null);
+              setOtpCode('');
               setError('');
               setInfo('');
             }}
@@ -706,7 +735,10 @@ export function ForgotPasswordPage() {
 
   return (
     <div className="max-w-md mx-auto px-4 py-14">
-      <form onSubmit={submit} className="bg-white rounded-2xl border border-stone-200/90 shadow-sm p-7 space-y-4">
+      <form
+        onSubmit={submit}
+        className="bg-white rounded-2xl border border-stone-200/90 shadow-sm p-7 space-y-4"
+      >
         <h1 className="text-xl font-bold text-[#17231C]">{t('auth.forgotTitle')}</h1>
         {err && (
           <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs">

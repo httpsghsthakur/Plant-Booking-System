@@ -5,8 +5,13 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, Search } from 'lucide-react';
-import { apiFetch } from '../../lib/api';
-import { formatOfferPrice, getSeasonBadge, getUnbookableMessage, isVarietyBookable } from '../../lib/availability';
+import { apiFetch, publicSnapshot } from '../../lib/api';
+import {
+  formatOfferPrice,
+  getSeasonBadge,
+  getUnbookableMessage,
+  isVarietyBookable,
+} from '../../lib/availability';
 
 export interface Variety {
   id: string;
@@ -103,7 +108,12 @@ export function PlantDetailPage() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
   const { t, i18n } = useTranslation();
-  const [plant, setPlant] = useState<(Variety & { canonicalSlug?: string }) | null>(null);
+  const [detail, setPlant] = useState<(Variety & { canonicalSlug?: string }) | null>(null);
+  const plant =
+    detail && detail.slug === slug
+      ? detail
+      : (publicSnapshot<Variety>('/plants/' + slug) ??
+        publicSnapshot<Variety[]>('/plants')?.find((p) => p.slug === slug));
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -192,7 +202,9 @@ export function PlantDetailPage() {
             <dd className="mt-1 font-medium">{plant.rootstockInfo}</dd>
           </div>
           <div>
-            <dt className="font-bold text-[#14452B] text-xs uppercase tracking-wider">{t('catalogue.climate')}</dt>
+            <dt className="font-bold text-[#14452B] text-xs uppercase tracking-wider">
+              {t('catalogue.climate')}
+            </dt>
             <dd className="mt-1 font-medium">{plant.climaticConditions}</dd>
           </div>
           <div>

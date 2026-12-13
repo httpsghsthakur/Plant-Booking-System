@@ -3,18 +3,18 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Minus, Plus } from 'lucide-react';
 import { PlantImage } from './PlantImage';
-import { apiFetch, formatInrFromPaise } from '../lib/api';
+import { apiFetch, publicSnapshot, formatInrFromPaise } from '../lib/api';
 import { formatOfferPrice, getUnbookableMessage, isVarietyBookable } from '../lib/availability';
 import type { Variety } from '../pages/customer/CataloguePages';
 
 export function usePublicData<T>(path: string) {
-  const [data, setData] = useState<T>();
+  const [data, setData] = useState<T | undefined>(() => publicSnapshot<T>(path));
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
     setFailed(false);
-    setData(undefined);
+    setData(publicSnapshot<T>(path));
     apiFetch<T>(path)
       .then((value) => {
         if (current) setData(value);
