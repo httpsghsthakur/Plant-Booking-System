@@ -153,13 +153,14 @@ export function AdminDispatchOrderPage() {
       setData(res);
       setAssignOutcomeUnknown(false);
       setVerifiedQty(String(res.order.totalQuantity));
-      if (res.suggestedLots.length > 0) {
+      const suggestedLot = res.suggestedLots[0];
+      if (suggestedLot) {
         const remainingToAssign = Math.max(
           1,
           res.order.totalQuantity - res.assignedLots.reduce((s, l) => s + l.quantity, 0),
         );
-        setSelectedLotId((prev) => prev || res.suggestedLots[0].id);
-        setLotQty((prev) => prev || String(Math.min(remainingToAssign, res.suggestedLots[0].availableQty)));
+        setSelectedLotId((prev) => prev || suggestedLot.id);
+        setLotQty((prev) => prev || String(Math.min(remainingToAssign, suggestedLot.availableQty)));
       }
       return res;
     } catch (e) {
