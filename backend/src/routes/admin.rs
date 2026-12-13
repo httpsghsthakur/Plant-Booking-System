@@ -758,6 +758,89 @@ pub struct DispatchReq {
     pub verified_total_qty: Option<i32>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackingUpdate {
+    carrier_name: String,
+    tracking_reference: String,
+    tracking_version: i32,
+}
+
+fn tracking_field(value: &str, max: usize) -> Result<&str, AppError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > max || trimmed.chars().any(char::is_control) {
+        return Err(AppError::bad_request("INVALID_TRACKING",
+            "Enter a carrier and valid tracking number. / परिवहन कंपनी और सही ट्रैकिंग नंबर दर्ज करें।"));
+    }
+    Ok(trimmed)
+}
+
+pub async fn update_tracking(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((booking_id, dispatch_id)): Path<(Uuid, Uuid)>,
+    Json(req): Json<TrackingUpdate>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("booking:view")?;
+    auth.require_permission("dispatch:create")?;
+    let carrier = tracking_field(&req.carrier_name, 120)?;
+    let number = tracking_field(&req.tracking_reference, 100)?;
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx::query(
+        "SELECT carrier_name, tracking_reference, tracking_version FROM dispatches
+         WHERE id=$1 AND booking_id=$2 AND delivery_method='TRANSPORTER_DELIVERY' FOR UPDATE",
+    )
+    .bind(dispatch_id)
+    .bind(booking_id)
+    .fetch_optional(&mut *tx).await?
+    .ok_or_else(|| AppError::not_found("SHIPMENT_NOT_FOUND", "Shipment not found. / प्रेषण नहीं मिला।"))?;
+
+    let previous = json!({
+        "carrierName": row.try_get::<Option<String>, _>("carrier_name")?,
+        "trackingReference": row.try_get::<Option<String>, _>("tracking_reference")?,
+    });
+    let next = json!({"carrierName":carrier, "trackingReference":number});
+    let mut version: i32 = row.try_get("tracking_version")?;
+    if previous != next {
+        if req.tracking_version != version {
+            return Err(AppError::conflict("TRACKING_CHANGED",
+                "Tracking changed. Reload before editing. / ट्रैकिंग बदल गई है। पेज फिर से खोलें।"));
+        }
+        version = sqlx::query_scalar(
+            "UPDATE dispatches SET carrier_name=$2, tracking_reference=$3,
+             tracking_version=tracking_version+1 WHERE id=$1 RETURNING tracking_version",
+        )
+        .bind(dispatch_id).bind(carrier).bind(number)
+        .fetch_one(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO audit_logs (id,actor_id,actor_role,action,entity_type,entity_id,previous_values,new_values)
+             VALUES ($1,$2,$3,'DISPATCH_TRACKING_UPDATED','DISPATCH',$4,$5,$6)",
+        )
+        .bind(Uuid::new_v4()).bind(auth.user_id.to_string()).bind(auth.roles.join(","))
+        .bind(dispatch_id.to_string()).bind(previous).bind(&next)
+        .execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true, "data":{
+        "carrierName":carrier, "trackingReference":number, "trackingVersion":version
+    }})))
+}
+
+#[cfg(test)]
+mod tracking_tests {
+    use super::*;
+
+    #[test]
+    fn validates_tracking_without_losing_leading_zeros_or_unicode() {
+        assert_eq!(tracking_field(" 001-A/9 ", 100).unwrap(), "001-A/9");
+        assert_eq!(tracking_field(" डाक ", 120).unwrap(), "डाक");
+        assert!(tracking_field(" ", 100).is_err());
+        assert!(tracking_field("a\nb", 100).is_err());
+        assert!(tracking_field(&"a".repeat(101), 100).is_err());
+    }
+}
+
 /// Enforces all 7 mandatory dispatch invariants inside a FOR UPDATE transaction.
 pub async fn create_dispatch(
     State(state): State<AppState>,
@@ -5407,7 +5490,7 @@ pub async fn get_dispatch_order_detail(
     let dispatch_rows = sqlx::query(
         r#"
         SELECT d.id, d.public_reference, d.delivery_method::text, d.dispatch_date,
-               d.vehicle_number, d.tracking_reference,
+               d.vehicle_number, d.tracking_reference, d.carrier_name, d.tracking_version,
                COALESCE(u.full_name, d.dispatched_by) AS dispatched_by_name
         FROM dispatches d
         LEFT JOIN users u ON u.id::text = d.dispatched_by
@@ -5428,6 +5511,8 @@ pub async fn get_dispatch_order_detail(
                 "deliveryMethod": d.try_get::<String, _>("delivery_method").ok(),
                 "dispatchDate": d.try_get::<chrono::DateTime<Utc>, _>("dispatch_date").ok(),
                 "vehicleNumber": d.try_get::<Option<String>, _>("vehicle_number").ok().flatten(),
+                "carrierName": d.try_get::<Option<String>, _>("carrier_name").ok().flatten(),
+                "trackingVersion": d.try_get::<i32, _>("tracking_version").ok(),
                 "trackingReference": d.try_get::<Option<String>, _>("tracking_reference").ok().flatten(),
                 "recordedBy": d.try_get::<String, _>("dispatched_by_name").ok(),
             })

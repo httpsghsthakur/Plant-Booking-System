@@ -508,6 +508,8 @@ interface BookingDetailResponse {
       dispatchDate?: string;
       id: string;
       publicReference: string;
+      deliveryMethod: string;
+      carrierName?: string | null;
       trackingReference: string | null;
       vehicleNumber: string | null;
     }>;
@@ -620,7 +622,7 @@ export function AccountBookingDetailPage() {
         id: d.id,
         at: d.dispatchDate,
         label: hi ? 'प्रेषण' : 'Dispatch',
-        value: d.publicReference,
+        value: [d.publicReference, d.carrierName, d.trackingReference].filter(Boolean).join(' · '),
       });
   events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
@@ -954,6 +956,26 @@ export function AccountBookingDetailPage() {
             <h2 className="font-bold text-sm text-[#14452B] flex items-center gap-1.5">
               <Truck className="w-4 h-4" /> {copy('Dispatch & Delivery', 'प्रेषण और वितरण')}
             </h2>
+            {booking.dispatches.length > 0 ? booking.dispatches.map(d => (
+              <div key={d.id} className="rounded-xl border border-emerald-200 bg-white p-3 space-y-2 break-words">
+                <p className="font-bold text-[#14452B]">
+                  {d.deliveryMethod === 'SELF_PICKUP' ? copy('Picked up', 'स्वयं प्राप्त किया') : copy('Dispatched', 'भेज दिया गया')}
+                  {d.dispatchDate && ' · ' + formatIstDateTime(d.dispatchDate)}
+                </p>
+                <p>{d.publicReference}</p>
+                {d.deliveryMethod === 'TRANSPORTER_DELIVERY' && (
+                  <>
+                    {d.carrierName && <p>{copy('Carrier', 'परिवहन कंपनी')} · <strong>{d.carrierName}</strong></p>}
+                    {d.trackingReference ? (
+                      <div>
+                        <p>{copy('Tracking number', 'ट्रैकिंग नंबर')}</p>
+                        <strong className="block select-all break-all font-mono text-sm">{d.trackingReference}</strong>
+                      </div>
+                    ) : <p>{copy('Tracking details pending', 'ट्रैकिंग विवरण अभी उपलब्ध नहीं हैं')}</p>}
+                  </>
+                )}
+              </div>
+            )) : <>
             <div className="flex items-start gap-2">
               <Calendar className="w-4 h-4 text-[#14452B] shrink-0 mt-0.5" />
               <div>
@@ -983,6 +1005,7 @@ export function AccountBookingDetailPage() {
                     'पूरा भुगतान सत्यापित होने और पौधे तैयार होने के बाद प्रेषण की अनुमति आवश्यक है।',
                   )}
             </div>
+            </>}
           </div>
         </div>
 

@@ -504,6 +504,8 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             ADD COLUMN IF NOT EXISTS paid_out_by TEXT,
             ADD COLUMN IF NOT EXISTS paid_out_at TIMESTAMPTZ;"#,
         r#"ALTER TABLE dispatches
+            ADD COLUMN IF NOT EXISTS carrier_name TEXT,
+            ADD COLUMN IF NOT EXISTS tracking_version INT NOT NULL DEFAULT 0,
             ADD COLUMN IF NOT EXISTS idempotency_key TEXT UNIQUE;"#,
         r#"ALTER TABLE company_profiles
             ADD COLUMN IF NOT EXISTS logo_url TEXT,

@@ -1272,7 +1272,7 @@ export function AdminDispatchPage() {
                     to={`/admin/dispatch/${o.id}`}
                     className="px-3 py-2 rounded-xl border border-stone-300 font-semibold hover:bg-stone-50"
                   >
-                    {isHi ? 'विवरण देखें' : 'View details'}
+                    {o.eligibility.isDone && o.deliveryPreference === 'TRANSPORTER_DELIVERY' ? (isHi ? 'ट्रैकिंग और विवरण' : 'Tracking & details') : (isHi ? 'विवरण देखें' : 'View details')}
                   </Link>
                   {!o.eligibility.isDone && o.eligibility.nextAction.permitted && (
                     <Link
@@ -1369,7 +1369,7 @@ export function AdminDispatchPage() {
                           to={`/admin/dispatch/${o.id}`}
                           className="px-3 py-1.5 rounded-lg border border-stone-300 font-semibold hover:bg-stone-50"
                         >
-                          {isHi ? 'विवरण देखें' : 'View details'}
+                          {o.eligibility.isDone && o.deliveryPreference === 'TRANSPORTER_DELIVERY' ? (isHi ? 'ट्रैकिंग और विवरण' : 'Tracking & details') : (isHi ? 'विवरण देखें' : 'View details')}
                         </Link>
                         {!o.eligibility.isDone && o.eligibility.nextAction.permitted && (
                           <Link

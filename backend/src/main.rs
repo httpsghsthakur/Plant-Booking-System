@@ -379,6 +379,7 @@ async fn main() {
         .route("/admin/imports/stage", post(routes::admin_extended::stage_import))
         .route("/admin/imports/:id/confirm", post(routes::admin_extended::confirm_import))
         .route("/admin/dispatch/orders", get(routes::admin::list_dispatch_orders))
+        .route("/admin/dispatch/:bookingId/shipments/:dispatchId/tracking", post(routes::admin::update_tracking))
         .route("/admin/dispatch/:bookingId/order", get(routes::admin::get_dispatch_order_detail))
         .route("/admin/dispatch/:bookingId/assign-lot", post(routes::admin::assign_booking_lot))
         .route("/admin/dispatch/:bookingId/pick-list", get(routes::admin::get_dispatch_pick_list))

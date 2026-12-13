@@ -542,7 +542,7 @@ pub async fn get_booking_detail(
 
     let disp_rows = sqlx::query(
         r#"
-        SELECT id, public_reference, delivery_method::text, vehicle_number, tracking_reference, dispatch_date
+        SELECT id, public_reference, delivery_method::text, vehicle_number, carrier_name, tracking_reference, dispatch_date
         FROM dispatches
         WHERE booking_id = $1
         ORDER BY dispatch_date DESC
@@ -560,6 +560,7 @@ pub async fn get_booking_detail(
                 "publicReference": d.try_get::<String, _>("public_reference").ok(),
                 "deliveryMethod": d.try_get::<String, _>("delivery_method").ok(),
                 "vehicleNumber": d.try_get::<Option<String>, _>("vehicle_number").ok().flatten(),
+                "carrierName": d.try_get::<Option<String>, _>("carrier_name").ok().flatten(),
                 "trackingReference": d.try_get::<Option<String>, _>("tracking_reference").ok().flatten(),
                 "dispatchDate": d.try_get::<chrono::DateTime<Utc>, _>("dispatch_date").ok(),
             })

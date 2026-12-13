@@ -46,7 +46,7 @@ events AS (
  ) t WHERE $2 AND $4
  UNION ALL
  SELECT 'Dispatch' kind,t.created_at,to_jsonb(t) details FROM (
-   SELECT d.dispatch_date created_at,b.public_reference,d.public_reference dispatch,n.name nursery,d.delivery_method,d.transporter_id,d.vehicle_number,d.driver_contact,d.tracking_reference,d.transport_charge_paise::text,d.expected_delivery_at,d.remarks,d.dispatched_by FROM dispatches d JOIN orders b ON b.id=d.booking_id JOIN nursery_locations n ON n.id=d.nursery_location_id
+   SELECT d.dispatch_date created_at,b.public_reference,d.public_reference dispatch,n.name nursery,d.delivery_method,d.transporter_id,d.carrier_name,d.vehicle_number,d.driver_contact,d.tracking_reference,d.transport_charge_paise::text,d.expected_delivery_at,d.remarks,d.dispatched_by FROM dispatches d JOIN orders b ON b.id=d.booking_id JOIN nursery_locations n ON n.id=d.nursery_location_id
  ) t WHERE $2 AND $8
  UNION ALL
  SELECT 'Document' kind,t.created_at,to_jsonb(t) details FROM (

@@ -85,6 +85,8 @@ interface DispatchOrderResponse {
     dispatchDate: string;
     vehicleNumber?: string | null;
     trackingReference?: string | null;
+    carrierName?: string | null;
+    trackingVersion: number;
     recordedBy: string;
   }>;
   permissions: {
@@ -112,6 +114,99 @@ interface DispatchOrderResponse {
       createdAt: string;
     }>;
   };
+}
+
+type Tracking = { carrierName: string; trackingReference: string; trackingVersion: number };
+
+function ShipmentTracking({ shipment, bookingId, editable, onSaved }: {
+  shipment: DispatchOrderResponse['dispatches'][number];
+  bookingId: string;
+  editable: boolean;
+  onSaved: (details: Tracking) => void;
+}) {
+  const { i18n } = useTranslation();
+  const hi = i18n.language === 'hi';
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+  const [carrier, setCarrier] = useState(shipment.carrierName ?? '');
+  const [number, setNumber] = useState(shipment.trackingReference ?? '');
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy || !carrier.trim() || !number.trim()) return;
+    setBusy(true);
+    setError('');
+    try {
+      const details = await apiFetch<Tracking>(
+        `/admin/dispatch/${bookingId}/shipments/${shipment.id}/tracking`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            carrierName: carrier.trim(),
+            trackingReference: number.trim(),
+            trackingVersion: shipment.trackingVersion,
+          }),
+        },
+      );
+      onSaved(details);
+      setSaved(true);
+      setEditing(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : hi ? 'ट्रैकिंग सहेजी नहीं गई।' : 'Could not save tracking.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const action = 'rounded-xl bg-[#14452B] px-4 py-2.5 font-bold text-white disabled:opacity-50';
+  const field = 'block mt-1 w-full min-w-0 rounded-lg border border-stone-300 bg-white p-2.5 font-medium';
+  return (
+    <div className="w-full min-w-0 border-t border-emerald-200 pt-3 space-y-2">
+      {editing ? (
+        <form onSubmit={save} className="space-y-3">
+          <div className="grid sm:grid-cols-2 gap-3">
+            <label className="min-w-0 font-semibold">
+              {hi ? 'कूरियर या परिवहन कंपनी' : 'Courier or transport company'}
+              <input className={field} required maxLength={120} disabled={busy} value={carrier}
+                onChange={e => setCarrier(e.target.value)} />
+            </label>
+            <label className="min-w-0 font-semibold">
+              {hi ? 'ट्रैकिंग नंबर या बिल्टी नंबर' : 'Tracking number / AWB / LR'}
+              <input className={field} required maxLength={100} disabled={busy} value={number}
+                spellCheck={false} onChange={e => setNumber(e.target.value)} />
+            </label>
+          </div>
+          <p>{hi ? 'यह जानकारी ग्राहक के बुकिंग विवरण में दिखेगी।' : 'These details will appear in the customer’s booking.'}</p>
+          {error && <p role="alert" className="text-red-800">{error}</p>}
+          <button className={action} disabled={busy || !carrier.trim() || !number.trim()}>
+            {busy ? (hi ? 'सहेज रहे हैं…' : 'Saving…') : (hi ? 'ट्रैकिंग सहेजें' : 'Save tracking')}
+          </button>
+          <button type="button" className="px-4 py-2 font-semibold" disabled={busy} onClick={() => setEditing(false)}>
+            {hi ? 'रद्द करें' : 'Cancel'}
+          </button>
+        </form>
+      ) : (
+        <>
+          {shipment.carrierName && <p className="break-all">{hi ? 'कंपनी' : 'Carrier'} · <b>{shipment.carrierName}</b></p>}
+          {shipment.trackingReference && <p className="break-all">{hi ? 'ट्रैकिंग नंबर' : 'Tracking number'} · <b className="font-mono">{shipment.trackingReference}</b></p>}
+          {saved && <p role="status">{hi ? 'ट्रैकिंग सहेज दी गई।' : 'Tracking saved.'}</p>}
+          {editable && <button type="button" className={action} onClick={() => {
+            setCarrier(shipment.carrierName ?? '');
+            setNumber(shipment.trackingReference ?? '');
+            setError('');
+            setSaved(false);
+            setEditing(true);
+          }}>
+            {shipment.carrierName && shipment.trackingReference
+              ? (hi ? 'ट्रैकिंग बदलें' : 'Edit tracking')
+              : (hi ? 'ट्रैकिंग जोड़ें' : 'Add tracking')}
+          </button>}
+        </>
+      )}
+    </div>
+  );
 }
 
 export function AdminDispatchOrderPage() {
@@ -569,10 +664,17 @@ export function AdminDispatchOrderPage() {
                     {isHi ? 'दर्ज किया:' : 'Recorded by:'} {d.recordedBy} • {formatIstDateTime(d.dispatchDate)}
                   </p>
                 </div>
-                {(d.trackingReference || d.vehicleNumber) && (
-                  <p className="font-mono font-semibold text-emerald-950">
-                    {[d.vehicleNumber, d.trackingReference].filter(Boolean).join(' · ')}
-                  </p>
+                {d.vehicleNumber && <p className="font-mono font-semibold">{d.vehicleNumber}</p>}
+                {d.deliveryMethod === 'TRANSPORTER_DELIVERY' && (
+                  <ShipmentTracking shipment={d} bookingId={order.id} editable={permissions.canDispatch}
+                    onSaved={details => {
+                      setSuccessReceipt(null);
+                      setData(current => current && ({
+                        ...current,
+                        dispatches: current.dispatches.map(item => item.id === d.id ? { ...item, ...details } : item),
+                      }));
+                    }}
+                  />
                 )}
               </div>
             ))}

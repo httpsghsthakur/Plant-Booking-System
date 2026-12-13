@@ -845,7 +845,7 @@ export function BookingCheckoutPage() {
                   type="checkbox"
                   checked={acceptedPolicy}
                   onChange={(e) => setAcceptedPolicy(e.target.checked)}
-                  className="mt-0.5 accent-[#123B26]"
+                  className="mt-0.5 size-5 shrink-0 cursor-pointer appearance-auto accent-[#123B26]"
                 />
                 <span>
                   {t('checkout.policyAccept')}{' '}
