@@ -77,7 +77,7 @@ const AdminTeamPage = lazy(() =>
   import('./pages/admin/AdminControlPages').then((m) => ({ default: m.AdminTeamPage })),
 );
 const AdminAnalyticsPage = lazy(() =>
-  import('./pages/admin/AdminControlPages').then((m) => ({ default: m.AdminAnalyticsPage })),
+  import('./pages/admin/AdminAnalyticsPage').then((m) => ({ default: m.AdminAnalyticsPage })),
 );
 const AdminInquiriesPage = lazy(() =>
   import('./pages/admin/AdminControlPages').then((m) => ({ default: m.AdminInquiriesPage })),

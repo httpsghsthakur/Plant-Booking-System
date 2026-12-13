@@ -855,7 +855,10 @@ pub async fn upload_proof(
         .fetch_optional(&state.pool)
         .await?
         .ok_or_else(|| AppError::not_found("PAYMENT_NOT_FOUND", "Payment not found."))?;
-    auth.require_customer_owner(cust_id)?;
+    // Reading bookings is insufficient authority to submit a payment document.
+    if auth.is_staff || auth.customer_id != Some(cust_id) {
+        auth.require_permission("payment:verify")?;
+    }
 
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(&req.base64_data)

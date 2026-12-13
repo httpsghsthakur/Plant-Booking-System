@@ -42,11 +42,12 @@ impl AppConfig {
             .and_then(|v| v.parse::<u16>().ok())
             .unwrap_or(3000);
         let app_url = env::var("APP_URL").unwrap_or_else(|_| "http://localhost:5173".to_string());
+        let app_url = app_url.trim().trim_end_matches('/').to_owned();
         let database_url = env::var("DATABASE_URL").unwrap_or_default();
         let auth_secret = env::var("AUTH_SECRET")
             .unwrap_or_else(|_| "dev-only-secret-change-in-production-32chars".to_string());
 
-        if node_env == "production" && (auth_secret.len() < 32 || auth_secret.contains("dev-only")) {
+        if node_env == "production" && (auth_secret.len() < 32 || auth_secret.contains("dev-only") || auth_secret.starts_with("replace-with-")) {
             return Err("FATAL: AUTH_SECRET must be >= 32 chars and non-default in production".to_string());
         }
 

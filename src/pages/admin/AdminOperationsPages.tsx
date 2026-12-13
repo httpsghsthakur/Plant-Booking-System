@@ -1,3 +1,4 @@
+import { CustomerProfile } from './CustomerProfile';
 import {ImportPreview} from '../../components/ImportPreview'
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -1617,7 +1618,7 @@ export function AdminRefundsPage() {
 
 export function AdminCustomersPage() {
   const [customers, setCustomers] = useState<
-    Array<{ id: string; publicReference: string; fullName: string; mobile: string; email?: string | null; category: string; preferredLang?: string; _count: { bookings: number } }>
+    Array<{ id: string; publicReference: string; fullName: string; mobile: string; email?: string | null; category: string; district?: string | null; _count: { bookings: number } }>
   >([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
@@ -1625,13 +1626,13 @@ export function AdminCustomersPage() {
   const [form, setForm] = useState({ fullName: '', mobile: '', email: '', category: 'INDIVIDUAL_FARMER' });
   const [err, setErr] = useState('');
   const [profileCustomer, setProfileCustomer] = useState<(typeof customers)[0] | null>(null);
-  const [profileBookings, setProfileBookings] = useState<Array<{ id: string; publicReference: string; bookingStatus: string; totalPaise: string; netVerifiedPaise?: string; outstandingPaise?: string }>>([]);
-  const [profileInquiries, setProfileInquiries] = useState<Array<{ id: string; publicReference: string; subject: string; status: string; createdAt: string }>>([]);
-
+  const [loadError, setLoadError] = useState('');
+  const [shown, setShown] = useState(50);
   const load = () => {
     setLoading(true);
     apiFetch<typeof customers>('/admin/customers')
-      .then(setCustomers)
+      .then(items => { setCustomers(items); setLoadError(''); })
+      .catch(() => setLoadError('Could not load customers.'))
       .finally(() => setLoading(false));
   };
 
@@ -1639,28 +1640,13 @@ export function AdminCustomersPage() {
     load();
   }, []);
 
-  const openProfile = async (c: (typeof customers)[0]) => {
-    setProfileCustomer(c);
-    setProfileBookings([]);
-    setProfileInquiries([]);
-    try {
-      const [bRes, inqRes] = await Promise.all([
-        apiFetch<{ items: typeof profileBookings }>(`/admin/bookings?q=${encodeURIComponent(c.mobile)}`),
-        apiFetch<Array<{ id: string; publicReference: string; mobile: string; subject: string; status: string; createdAt: string }>>('/admin/inquiries').catch(() => []),
-      ]);
-      setProfileBookings(bRes.items);
-      setProfileInquiries(inqRes.filter((i) => i.mobile === c.mobile));
-    } catch {
-      // ignore
-    }
-  };
-
+  const openProfile = setProfileCustomer;
   const filtered = customers.filter((c) => {
     const q = query.trim().toLowerCase();
     if (!q) return true;
     return (
       c.fullName.toLowerCase().includes(q) ||
-      c.mobile.toLowerCase().includes(q) ||
+      c.email?.toLowerCase().includes(q) || c.district?.toLowerCase().includes(q) || c.mobile.toLowerCase().includes(q) ||
       c.publicReference.toLowerCase().includes(q)
     );
   });
@@ -1691,9 +1677,9 @@ export function AdminCustomersPage() {
           <input
             type="search"
             aria-label="Search growers by name, mobile or ID"
-            placeholder="Search name, phone, ID..."
+            placeholder="Name, ID, email, district, phone"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {setShown(50);setQuery(e.target.value)}}
             className="px-3.5 py-2 rounded-xl bg-white border border-stone-200 text-xs w-56"
           />
           <button
@@ -1721,13 +1707,13 @@ export function AdminCustomersPage() {
           <tbody className="divide-y divide-stone-200/70">
             {loading ? (
               <tr><td colSpan={6} className="p-6 text-center text-[#17231C]/60">Loading customers...</td></tr>
-            ) : filtered.length === 0 ? (
+            ) : loadError ? <tr><td colSpan={6} className="p-5">{loadError} <button onClick={load}>Retry</button></td></tr> : filtered.length === 0 ? (
               <tr><td colSpan={6} className="p-8 text-center text-[#17231C]/60">No matching growers found.</td></tr>
             ) : (
-              filtered.map((c) => (
+              filtered.slice(0,shown).map((c) => (
                 <tr key={c.id} onClick={() => openProfile(c)} className="hover:bg-[#F6F4EC]/50 cursor-pointer">
                   <td className="p-3.5 font-bold text-[#14452B]">{c.publicReference}</td>
-                  <td className="p-3.5 font-medium">{c.fullName}</td>
+                  <td className="p-3.5 font-medium">{c.fullName}<div className="text-stone-500">{c.email}</div></td>
                   <td className="p-3.5">{c.mobile}</td>
                   <td className="p-3.5"><StatusBadge status={c.category} /></td>
                   <td className="p-3.5 tabular-nums font-bold">{c._count.bookings}</td>
@@ -1743,63 +1729,10 @@ export function AdminCustomersPage() {
         </table>
       </div>
 
-      {/* Grower Profile Modal */}
-      <Modal
-        open={Boolean(profileCustomer)}
-        onClose={() => setProfileCustomer(null)}
-        title={profileCustomer ? `${profileCustomer.fullName} (${profileCustomer.publicReference})` : 'Grower Profile'}
-      >
-        {profileCustomer && (
-          <div className="space-y-4 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F6F4EC] p-3.5 rounded-xl">
-              <div>
-                <p><strong>Mobile:</strong> {profileCustomer.mobile}</p>
-                <p><strong>Email:</strong> {profileCustomer.email || '—'}</p>
-                <p><strong>Preferred Language:</strong> {profileCustomer.preferredLang === 'hi' ? 'Hindi (hi)' : 'English (en)'}</p>
-              </div>
-              <Link
-                to={`/admin/bookings?new=1&customerId=${profileCustomer.id}`}
-                className="px-4 py-2 rounded-xl bg-[#14452B] text-white font-bold"
-              >
-                + Create booking
-              </Link>
-            </div>
-            <div>
-              <p className="font-bold text-[#14452B] mb-1.5">Current Bookings &amp; Balances ({profileBookings.length})</p>
-              {profileBookings.length === 0 ? (
-                <p className="text-[#17231C]/60">No bookings found for this grower.</p>
-              ) : (
-                <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                  {profileBookings.map((b) => (
-                    <div key={b.id} className="flex justify-between p-2 rounded-lg border border-stone-200">
-                      <span><strong>{b.publicReference}</strong> • {b.bookingStatus}</span>
-                      <span className="tabular-nums">
-                        Credited {formatInrFromPaise(b.netVerifiedPaise ?? '0')} / {formatInrFromPaise(b.totalPaise)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            <div>
-              <p className="font-bold text-[#14452B] mb-1.5">Inquiry History ({profileInquiries.length})</p>
-              {profileInquiries.length === 0 ? (
-                <p className="text-[#17231C]/60">No contact inquiries linked to this mobile number.</p>
-              ) : (
-                <div className="space-y-1.5 max-h-32 overflow-y-auto">
-                  {profileInquiries.map((inq) => (
-                    <div key={inq.id} className="flex justify-between p-2 rounded-lg border border-stone-200">
-                      <span><strong>{inq.publicReference}</strong>: {inq.subject}</span>
-                      <span>{inq.status}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
+      {filtered.length > shown && <button className="p-3 text-xs font-bold" onClick={()=>setShown(shown+50)}>Show more ({filtered.length-shown} remaining)</button>}
+      <Modal open={!!profileCustomer} onClose={()=>setProfileCustomer(null)} title={profileCustomer?.fullName ?? 'Grower profile'} maxWidthClass="max-w-5xl">
+        {profileCustomer && <CustomerProfile key={profileCustomer.id} id={profileCustomer.id}/>}
       </Modal>
-
       <Modal open={showAdd} onClose={() => setShowAdd(false)} title="Add New Grower">
         <form onSubmit={handleAdd} className="space-y-3 text-xs">
           {err && <div className="p-2.5 rounded-lg bg-red-50 text-red-800">{err}</div>}
@@ -1812,6 +1745,9 @@ export function AdminCustomersPage() {
             <input required value={form.mobile} onChange={(e) => setForm({ ...form, mobile: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
           </div>
           <div>
+            <label className="block font-semibold mb-1">Category
+            <select className="w-full p-2 rounded-lg border border-stone-200" value={form.category} onChange={e=>setForm({...form,category:e.target.value})}>
+            {'INDIVIDUAL_FARMER COMMERCIAL_ORCHARD NURSERY DEALER INSTITUTION GOVERNMENT INTERNATIONAL_ENQUIRY OTHER'.split(' ').map(k=><option key={k} value={k}>{k.replaceAll('_',' ')}</option>)}</select></label>
             <label className="block font-semibold mb-1">Email (Optional)</label>
             <input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F6F4EC] border border-stone-200" />
           </div>

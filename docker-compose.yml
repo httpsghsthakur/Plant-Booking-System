@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: kgnuts_dev_password
       POSTGRES_DB: kgnuts_platform
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -21,7 +21,7 @@ services:
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redisdata:/data
     healthcheck:
@@ -38,8 +38,8 @@ services:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - miniodata:/data
 
@@ -47,36 +47,29 @@ services:
     image: axllent/mailpit:latest
     restart: unless-stopped
     ports:
-      - "1025:1025"
-      - "8025:8025"
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
 
+  # Development only. The combined image runs Axum and its own background tasks.
   app:
     build: .
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
     env_file:
       - .env
+    environment:
+      NODE_ENV: development
+      PORT: "3000"
+      DATABASE_URL: postgresql://kgnuts:kgnuts_dev_password@postgres:5432/kgnuts_platform
     ports:
-      - "3000:3000"
-    command: ["sh", "-c", "npx prisma migrate deploy && npm run start"]
-
-  worker:
-    build: .
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    env_file:
-      - .env
-    command: ["npm", "run", "worker:start"]
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - private_uploads:/app/private_storage
 
 volumes:
+  private_uploads:
   pgdata:
   redisdata:
   miniodata:

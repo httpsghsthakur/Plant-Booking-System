@@ -1,0 +1,49 @@
+# Hostinger VPS with an existing PostgreSQL database. Only Caddy is public.
+services:
+  app:
+    build:
+      context: .
+      args:
+        VITE_SUPABASE_URL: ${SUPABASE_URL:?Set approved authentication project URL}
+        VITE_SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?Set public anon key only}
+        PUBLIC_HOST: ${PUBLIC_HOST:?Set the public hostname}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      APP_URL: https://${PUBLIC_HOST:?Set the public hostname}
+      TRUSTED_PROXY_HOPS: "1"
+      DATABASE_URL: ${DATABASE_URL:?Set the existing PostgreSQL connection string}
+      AUTH_SECRET: ${AUTH_SECRET:?Set the existing app secret}
+      CUSTOMER_EMAIL_OTP_ENABLED: "true"
+      OTP_HMAC_SECRET: ${OTP_HMAC_SECRET:?Set the existing independent OTP secret}
+      SMTP_HOST: ${SMTP_HOST:?Set SMTP host}
+      SMTP_PORT: ${SMTP_PORT:?Set SMTP port}
+      SMTP_USERNAME: ${SMTP_USERNAME:?Set SMTP username}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:?Set SMTP password}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:?Set verified sender}
+      SESSION_COOKIE_NAME: ${SESSION_COOKIE_NAME:-kgn_session}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-168}
+      REQUIRE_STAFF_MFA: ${REQUIRE_STAFF_MFA:?Keep the existing staff MFA setting}
+      PAYMENT_VERIFICATION_EMAIL_ENABLED: ${PAYMENT_VERIFICATION_EMAIL_ENABLED:-false}
+      SUPABASE_URL: ${SUPABASE_URL:?Set approved authentication project URL}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?Set approved public project key}
+    volumes:
+      - private_uploads:/app/private_storage
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    command: ["caddy", "reverse-proxy", "--from", "${PUBLIC_HOST:?Set the public hostname}", "--to", "app:3000"]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  private_uploads:
+  caddy_data:
+  caddy_config:

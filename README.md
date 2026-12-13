@@ -18,6 +18,8 @@ Every screen—from the customer portal to **Today’s Work**, **Payments**, **D
 
 ---
 
+For Hostinger VPS deployment, see [VPS setup and migration checks](HOSTINGER.md).
+
 ## Architecture Overview
 
 | Layer | Technology | Location |

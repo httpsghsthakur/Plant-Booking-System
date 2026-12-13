@@ -262,12 +262,14 @@ export function AdminBookingsPage() {
   }, [q, statusFilter]);
 
   useEffect(() => {
-    if (searchParams.get('new') === '1') {
+    const id = searchParams.get('bookingId');
+    if (id && /^[a-f0-9-]{36}$/i.test(id)) void openDetailModal({ id });
+    else if (searchParams.get('new') === '1') {
       void openManualModal(searchParams.get('customerId') ?? '');
     }
   }, []);
 
-  const openDetailModal = async (b: AdminBookingRow) => {
+  const openDetailModal = async (b: Pick<AdminBookingRow, 'id'>) => {
     setActionErr('');
     setActionMsg('');
     setDetailLoading(true);

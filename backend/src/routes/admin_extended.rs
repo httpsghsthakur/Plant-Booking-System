@@ -575,16 +575,22 @@ pub async fn create_customer(
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("customer:create")?;
 
+    let category = req.category.as_deref().unwrap_or("INDIVIDUAL_FARMER");
+    if !matches!(category, "INDIVIDUAL_FARMER" | "COMMERCIAL_ORCHARD" | "NURSERY" | "DEALER" |
+        "INSTITUTION" | "GOVERNMENT" | "INTERNATIONAL_ENQUIRY" | "OTHER") {
+        return Err(AppError::bad_request("INVALID_CATEGORY", "Unknown customer category."));
+    }
     let cid = Uuid::new_v4();
     let pub_ref = generate_public_ref("KGN-CUST");
     sqlx::query(
-        r#"INSERT INTO customers (id, public_reference, full_name, email, mobile, category, registration_source, is_archived, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, 'INDIVIDUAL_FARMER'::"CustomerCategory", 'ADMIN_MANUAL', false, NOW(), NOW())"#,
+        r#"INSERT INTO customers (id, public_reference, full_name, email, mobile, category, registration_source, is_archived, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6::"CustomerCategory", 'ADMIN_MANUAL', false, NOW(), NOW())"#,
     )
     .bind(cid)
     .bind(&pub_ref)
     .bind(req.full_name.trim())
     .bind(&req.email)
     .bind(req.mobile.trim())
+    .bind(category)
     .execute(&state.pool)
     .await?;
 
@@ -1129,6 +1135,7 @@ pub async fn list_contact_inquiries(
 ) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("dashboard:view")?;
+    auth.require_permission("customer:view")?;
 
     let rows = sqlx::query(
         r#"
@@ -1197,6 +1204,7 @@ pub async fn update_contact_inquiry_status(
 ) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("dashboard:view")?;
+    auth.require_permission("customer:view")?;
 
     let status_opt = match req.status.as_deref() {
         Some(s) => match s.trim().to_uppercase().as_str() {
@@ -1253,6 +1261,7 @@ pub async fn reply_to_contact_inquiry(
 ) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("dashboard:view")?;
+    auth.require_permission("customer:view")?;
 
     let reply_msg = req.reply_message.trim();
     if reply_msg.is_empty() || reply_msg.len() > 2000 {

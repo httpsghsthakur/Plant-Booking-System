@@ -2043,12 +2043,11 @@ pub async fn list_customers(State(state): State<AppState>, headers: HeaderMap) -
 
     let rows = sqlx::query(
         r#"
-        SELECT c.id, c.public_reference, c.full_name, c.mobile, c.category::text,
+        SELECT c.id, c.public_reference, c.full_name, c.mobile, c.email, c.district, c.category::text,
                (SELECT COUNT(*) FROM bookings b WHERE b.customer_id = c.id)::bigint AS booking_count
         FROM customers c
         WHERE c.is_archived = false
-        ORDER BY c.created_at DESC
-        LIMIT 100
+        ORDER BY c.created_at DESC, c.id
         "#,
     )
     .fetch_all(&state.pool)
@@ -2063,6 +2062,8 @@ pub async fn list_customers(State(state): State<AppState>, headers: HeaderMap) -
                 "fullName": r.try_get::<String, _>("full_name").ok(),
                 "mobile": r.try_get::<String, _>("mobile").ok(),
                 "category": r.try_get::<String, _>("category").ok(),
+                "email": r.try_get::<String, _>("email").ok(),
+                "district": r.try_get::<String, _>("district").ok(),
                 "_count": { "bookings": r.try_get::<i64, _>("booking_count").unwrap_or(0) }
             })
         })
@@ -2151,7 +2152,7 @@ pub async fn analytics_varieties(State(state): State<AppState>, headers: HeaderM
         SELECT bi.variety_name_snapshot AS variety, COALESCE(SUM(bi.quantity), 0)::bigint AS total_plants
         FROM booking_items bi
         JOIN bookings b ON b.id = bi.booking_id
-        WHERE b.booking_status NOT IN ('CANCELLED', 'EXPIRED')
+        WHERE NOT b.is_archived AND b.booking_status NOT IN ('CANCELLED', 'EXPIRED')
         GROUP BY bi.variety_name_snapshot
         "#,
     )
@@ -3530,7 +3531,7 @@ pub async fn update_company_settings(
 }
 
 fn sanitize_csv_cell(s: &str) -> String {
-    let escaped = if s.starts_with('=') || s.starts_with('+') || s.starts_with('-') || s.starts_with('@') {
+    let escaped = if s.trim_start().starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠']) || s.starts_with(char::is_control) {
         format!("'{s}")
     } else {
         s.to_string()
@@ -3553,19 +3554,10 @@ pub async fn export_reports_csv(
 ) -> Result<(HeaderMap, String), AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("reports:export")?;
-
-    let from_dt = params
-        .from
-        .as_deref()
-        .and_then(|d| chrono::NaiveDate::parse_from_str(&d[..10.min(d.len())], "%Y-%m-%d").ok())
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map(|dt| dt.and_utc());
-    let to_dt = params
-        .to
-        .as_deref()
-        .and_then(|d| chrono::NaiveDate::parse_from_str(&d[..10.min(d.len())], "%Y-%m-%d").ok())
-        .and_then(|d| d.and_hms_opt(23, 59, 59))
-        .map(|dt| dt.and_utc());
+    auth.require_permission("customer:view")?;
+    auth.require_permission("booking:view")?;
+    auth.require_permission("payment:view")?;
+    let (from_dt, to_dt) = report_dates(params.from.as_deref(), params.to.as_deref())?;
 
     let rows = sqlx::query(
         r#"
@@ -3584,10 +3576,10 @@ pub async fn export_reports_csv(
         JOIN seasons s ON s.id = b.season_id
         WHERE b.is_archived = false
           AND ($1::uuid IS NULL OR b.season_id = $1)
-          AND ($2::timestamptz IS NULL OR b.created_at >= $2)
-          AND ($3::timestamptz IS NULL OR b.created_at <= $3)
+          AND ($2::date IS NULL OR b.created_at >= ($2::date::timestamp AT TIME ZONE 'Asia/Kolkata'))
+          AND ($3::date IS NULL OR b.created_at < (($3::date+1)::timestamp AT TIME ZONE 'Asia/Kolkata'))
         ORDER BY b.created_at DESC
-        LIMIT 5000
+        LIMIT 5001
         "#,
     )
     .bind(params.season_id)
@@ -3596,6 +3588,9 @@ pub async fn export_reports_csv(
     .fetch_all(&state.pool)
     .await?;
 
+    if rows.len() > 5000 {
+        return Err(AppError::bad_request("EXPORT_TOO_LARGE", "Narrow the range to 5,000 orders or fewer."));
+    }
     let range_label = format!(
         "Date Range: {} to {} | Season: {}",
         params.from.as_deref().filter(|s| !s.is_empty()).unwrap_or("All"),
@@ -4968,594 +4963,61 @@ pub struct AnalyticsSummaryQuery {
     pub to: Option<String>,
 }
 
+fn report_dates(from: Option<&str>, to: Option<&str>) -> Result<(Option<chrono::NaiveDate>, Option<chrono::NaiveDate>), AppError> {
+    let parse = |value: &str| {
+        chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
+            .filter(|d| value.len() == 10 && chrono::Datelike::year(d) > 0 && d.to_string() == value)
+            .ok_or_else(|| AppError::bad_request("INVALID_DATE", "Use YYYY-MM-DD."))
+    };
+    let start = from.map(parse).transpose()?;
+    let end = to.map(parse).transpose()?;
+    if matches!((start, end), (Some(a), Some(b)) if a > b) {
+        return Err(AppError::bad_request("INVALID_RANGE", "Check the date range."));
+    }
+    Ok((start, end))
+}
+
 pub async fn analytics_summary(
     State(state): State<AppState>,
     headers: HeaderMap,
     axum::extract::Query(params): axum::extract::Query<AnalyticsSummaryQuery>,
 ) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
-    auth.require_permission("dashboard:view")?;
+    auth.require_permission("analytics:view")?;
+    let (from, to) = report_dates(params.from.as_deref(), params.to.as_deref())?;
+    let source = params.source.unwrap_or_default().trim().to_uppercase();
+    let filter = match source.as_str() {
+        "" | "ALL" => None,
+        "ONLINE_WEB" | "ADMIN_MANUAL" | "TELEPHONE" | "WHATSAPP" | "FARM_VISIT" | "OFFLINE" | "HISTORICAL_IMPORT" => Some(source),
+        _ => return Err(AppError::bad_request("INVALID_SOURCE", "Unknown booking source.")),
+    };
+    let sql = include_str!("analysis.sql")
+        .replace("{pending}", crate::stock::LOT_PENDING_QC_SQL)
+        .replace("{qc}", crate::stock::LOT_QC_PASSED_READY_SQL)
+        .replace("{assigned}", crate::stock::LOT_ASSIGNED_OPEN_SQL);
+    let data: Value = sqlx::query_scalar(&sql)
+        .bind(params.season_id).bind(params.variety_id).bind(filter)
+        .bind(from).bind(to).bind(params.location_id)
+        .bind(auth.has_permission("payment:view") || auth.has_permission("payment:verify"))
+        .bind(auth.has_permission("booking:view")).bind(auth.has_permission("inventory:view"))
+        .bind(auth.has_permission("reports:export"))
+        .fetch_one(&state.pool).await?;
+    Ok(Json(json!({"ok":true,"data":data})))
+}
 
-    let can_view_financials = auth.has_permission("payment:view")
-        || auth.has_permission("payment:verify")
-        || auth.has_permission("reports:export");
-
-    let source_filter = params.source.unwrap_or_default().trim().to_uppercase();
-    let from_dt = params
-        .from
-        .as_deref()
-        .and_then(|d| chrono::NaiveDate::parse_from_str(&d[..10.min(d.len())], "%Y-%m-%d").ok())
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map(|dt| dt.and_utc());
-    let to_dt = params
-        .to
-        .as_deref()
-        .and_then(|d| chrono::NaiveDate::parse_from_str(&d[..10.min(d.len())], "%Y-%m-%d").ok())
-        .and_then(|d| d.and_hms_opt(23, 59, 59))
-        .map(|dt| dt.and_utc());
-
-    // 1. Booking cohort rows (filtered)
-    let booking_rows = sqlx::query(
-        r#"
-        SELECT b.id, b.public_reference, b.booking_source::text, b.booking_status::text,
-               b.payment_status::text, b.fulfilment_status::text, b.total_paise,
-               b.required_advance_paise, b.operational_hold_reason, b.delivery_preference::text,
-               b.created_at, s.final_payment_deadline, s.expected_dispatch_start, s.dispatch_status::text AS season_dispatch_status,
-               c.full_name AS customer_name,
-               COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS total_qty,
-               COALESCE((
-                   SELECT SUM(CASE WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise ELSE 0 END)
-                   FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
-               ), 0)::bigint AS receipts_paise,
-               COALESCE((
-                   SELECT SUM(CASE WHEN fle.entry_type = 'REFUND_COMPLETED' THEN fle.amount_paise ELSE 0 END)
-                   FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
-               ), 0)::bigint AS refunds_paise,
-               COALESCE((
-                   SELECT SUM(CASE WHEN fle.entry_type = 'PAYMENT_REVERSAL' THEN fle.amount_paise ELSE 0 END)
-                   FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
-               ), 0)::bigint AS reversals_paise,
-               EXISTS(
-                   SELECT 1 FROM payment_allocations pa JOIN payments p ON p.id = pa.payment_id
-                   WHERE pa.booking_id = b.id AND p.status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')
-               ) AS has_pending_proof
-        FROM bookings b
-        JOIN seasons s ON s.id = b.season_id
-        JOIN customers c ON c.id = b.customer_id
-        WHERE b.is_archived = false
-          AND ($1::uuid IS NULL OR b.season_id = $1)
-          AND ($2 = '' OR $2 = 'ALL' OR b.booking_source::text = $2)
-          AND ($3::timestamptz IS NULL OR b.created_at >= $3)
-          AND ($4::timestamptz IS NULL OR b.created_at <= $4)
-          AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM booking_items bi WHERE bi.booking_id = b.id AND bi.plant_variety_id = $5))
-        ORDER BY b.created_at DESC
-        "#,
-    )
-    .bind(params.season_id)
-    .bind(&source_filter)
-    .bind(from_dt)
-    .bind(to_dt)
-    .bind(params.variety_id)
-    .fetch_all(&state.pool)
-    .await?;
-
-    let now = Utc::now();
-    let in_7_days = now + chrono::Duration::days(7);
-
-    let mut cash_in_paise = 0_i64;
-    let mut refunds_out_paise = 0_i64;
-    let mut reversals_paise = 0_i64;
-    let mut confirmed_order_value_paise = 0_i64;
-    let mut cancelled_order_value_paise = 0_i64;
-    let mut balance_still_due_paise = 0_i64;
-    let mut plants_confirmed = 0_i64;
-    let mut handover_due_7d = 0_i64;
-
-    let mut aging_not_requested = 0_i64;
-    let mut aging_not_due = 0_i64;
-    let mut aging_due_today = 0_i64;
-    let mut aging_1_7 = 0_i64;
-    let mut aging_8_30 = 0_i64;
-    let mut aging_31_plus = 0_i64;
-    let mut aging_no_due_date = 0_i64;
-
-    let mut awaiting_advance_count = 0_i64;
-    let mut proof_under_review_count = 0_i64;
-    let mut under_10_pct_count = 0_i64;
-
-    let mut cohort_reserved = 0_i64;
-    let mut cohort_advance_verified = 0_i64;
-    let mut cohort_fully_paid = 0_i64;
-    let mut cohort_handed_over = 0_i64;
-
-    let mut due_this_week = 0_i64;
-    let mut ready_but_unpaid = 0_i64;
-    let mut paid_but_not_ready = 0_i64;
-    let mut authorized_to_load = 0_i64;
-    let mut handed_over_pickup = 0_i64;
-    let mut handed_over_transporter = 0_i64;
-    let mut without_promise_date = 0_i64;
-
-    let mut overdue_rows: Vec<Value> = Vec::new();
-    let mut blocked_orders: Vec<Value> = Vec::new();
-
-    #[derive(Default)]
-    struct SourceAgg {
-        valid_bookings: i64,
-        confirmed_bookings: i64,
-        fulfilled_plants: i64,
-    }
-    let mut source_map: std::collections::BTreeMap<String, SourceAgg> = std::collections::BTreeMap::new();
-
-    for r in &booking_rows {
-        let b_id: Uuid = r.try_get("id")?;
-        let pub_ref: String = r.try_get("public_reference")?;
-        let source: String = r.try_get("booking_source")?;
-        let b_status: String = r.try_get("booking_status")?;
-        let f_status: String = r.try_get("fulfilment_status")?;
-        let total_paise: i64 = r.try_get("total_paise")?;
-        let req_adv: i64 = r.try_get("required_advance_paise")?;
-        let hold_reason: Option<String> = r.try_get("operational_hold_reason")?;
-        let deliv_pref: String = r.try_get("delivery_preference")?;
-        let deadline: Option<chrono::DateTime<Utc>> = r.try_get("final_payment_deadline")?;
-        let disp_start: Option<chrono::DateTime<Utc>> = r.try_get("expected_dispatch_start").ok();
-        let season_disp: String = r.try_get("season_dispatch_status")?;
-        let cust_name: String = r.try_get("customer_name")?;
-        let qty: i64 = r.try_get("total_qty")?;
-        let rec: i64 = r.try_get("receipts_paise")?;
-        let ref_p: i64 = r.try_get("refunds_paise")?;
-        let rev_p: i64 = r.try_get("reversals_paise")?;
-        let has_pending: bool = r.try_get("has_pending_proof")?;
-
-        cash_in_paise += rec;
-        refunds_out_paise += ref_p;
-        reversals_paise += rev_p;
-
-        let net_credited = calculate_net_verified_paise(rec, ref_p, rev_p);
-        let due = total_paise.saturating_sub(net_credited).max(0);
-        let is_truly_confirmed = (b_status == "CONFIRMED" || b_status == "COMPLETED") && (req_adv == 0 || net_credited >= req_adv);
-
-        if b_status != "CANCELLED" && b_status != "EXPIRED" {
-            cohort_reserved += 1;
-            let sa = source_map.entry(source.clone()).or_default();
-            sa.valid_bookings += 1;
-            if is_truly_confirmed {
-                sa.confirmed_bookings += 1;
-            }
-            if matches!(f_status.as_str(), "DISPATCHED" | "COLLECTED" | "DELIVERED" | "COMPLETED") {
-                sa.fulfilled_plants += qty;
-            }
-        }
-
-        if b_status == "CANCELLED" {
-            cancelled_order_value_paise += total_paise;
-        } else if is_truly_confirmed {
-            confirmed_order_value_paise += total_paise;
-            plants_confirmed += qty;
-            cohort_advance_verified += 1;
-            if due == 0 {
-                cohort_fully_paid += 1;
-            }
-            if matches!(f_status.as_str(), "DISPATCHED" | "COLLECTED" | "DELIVERED" | "COMPLETED") {
-                cohort_handed_over += 1;
-            }
-
-            if due > 0 && b_status == "CONFIRMED" {
-                balance_still_due_paise += due;
-                match deadline {
-                    None => aging_no_due_date += due,
-                    Some(dl) => {
-                        let days_past = (now - dl).num_days();
-                        if days_past < 0 {
-                            if f_status == "READY" {
-                                aging_not_due += due;
-                            } else {
-                                aging_not_requested += due;
-                            }
-                        } else if days_past == 0 {
-                            aging_due_today += due;
-                        } else if days_past <= 7 {
-                            aging_1_7 += due;
-                        } else if days_past <= 30 {
-                            aging_8_30 += due;
-                        } else {
-                            aging_31_plus += due;
-                        }
-                        if days_past >= 0 {
-                            overdue_rows.push(json!({
-                                "bookingId": b_id,
-                                "publicReference": pub_ref,
-                                "customerName": cust_name,
-                                "duePaise": due.to_string(),
-                                "daysPastDue": days_past,
-                            }));
-                        }
-                    }
-                }
-            }
-        }
-
-        if b_status == "AWAITING_ADVANCE" {
-            awaiting_advance_count += 1;
-        } else if b_status == "ADVANCE_UNDER_REVIEW" || has_pending {
-            proof_under_review_count += 1;
-        }
-        if net_credited > 0 && net_credited < req_adv {
-            under_10_pct_count += 1;
-        }
-
-        let is_handed_over = matches!(f_status.as_str(), "DISPATCHED" | "COLLECTED" | "DELIVERED" | "COMPLETED");
-        if is_handed_over {
-            if deliv_pref == "SELF_PICKUP" {
-                handed_over_pickup += 1;
-            } else {
-                handed_over_transporter += 1;
-            }
-        } else if is_truly_confirmed && b_status == "CONFIRMED" {
-            match disp_start {
-                None => without_promise_date += 1,
-                Some(ds) if ds <= in_7_days => {
-                    handover_due_7d += 1;
-                    due_this_week += 1;
-                }
-                _ => {}
-            }
-            if f_status == "READY" && due > 0 {
-                ready_but_unpaid += 1;
-            }
-            if due == 0 && f_status != "READY" {
-                paid_but_not_ready += 1;
-            }
-            if due == 0 && f_status == "READY" && hold_reason.is_none() && season_disp == "OPEN" {
-                authorized_to_load += 1;
-            } else {
-                let mut blockers = Vec::new();
-                if due > 0 { blockers.push("Balance due"); }
-                if f_status != "READY" { blockers.push("Plants not ready"); }
-                if hold_reason.is_some() { blockers.push("Operational hold"); }
-                if season_disp != "OPEN" { blockers.push("Season dispatch paused"); }
-                if !blockers.is_empty() {
-                    blocked_orders.push(json!({
-                        "bookingId": b_id,
-                        "publicReference": pub_ref,
-                        "customerName": cust_name,
-                        "blockers": blockers,
-                        "duePaise": due.to_string(),
-                    }));
-                }
-            }
-        }
-    }
-
-    // 2. Variety Demand & Stock by stable plant_variety_id
-    let variety_rows = sqlx::query(
-        r#"
-        SELECT pv.id, pv.slug, pv.name, pv.variety_code, pv.is_active,
-               COALESCE((
-                   SELECT array_agg(DISTINCT r.old_slug) FROM plant_variety_slug_redirects r WHERE r.plant_variety_id = pv.id
-               ), ARRAY[]::text[]) AS label_history,
-               COALESCE((
-                   SELECT SUM(bi.quantity) FROM booking_items bi
-                   JOIN bookings b ON b.id = bi.booking_id
-                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false
-                     AND ($1::uuid IS NULL OR b.season_id = $1)
-               ), 0)::bigint AS requested_units,
-               COALESCE((
-                   SELECT SUM(bi.quantity) FROM booking_items bi
-                   JOIN bookings b ON b.id = bi.booking_id
-                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false AND b.booking_status IN ('CONFIRMED', 'COMPLETED')
-                     AND (
-                         b.required_advance_paise = 0
-                         OR GREATEST(0, COALESCE((
-                             SELECT SUM(CASE
-                                 WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
-                                 WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
-                                 ELSE 0
-                             END) FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
-                         ), 0)) >= b.required_advance_paise
-                     )
-                     AND ($1::uuid IS NULL OR b.season_id = $1)
-               ), 0)::bigint AS confirmed_units,
-               COALESCE((
-                   SELECT SUM(bi.quantity) FROM booking_items bi
-                   JOIN bookings b ON b.id = bi.booking_id
-                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false
-                     AND (
-                         b.booking_status IN ('AWAITING_ADVANCE', 'ADVANCE_UNDER_REVIEW', 'EXPIRED')
-                         OR (
-                             b.booking_status = 'CONFIRMED'
-                             AND b.required_advance_paise > 0
-                             AND GREATEST(0, COALESCE((
-                                 SELECT SUM(CASE
-                                     WHEN fle.entry_type = 'VERIFIED_RECEIPT' THEN fle.amount_paise
-                                     WHEN fle.entry_type IN ('REFUND_COMPLETED', 'PAYMENT_REVERSAL') THEN -fle.amount_paise
-                                     ELSE 0
-                                 END) FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
-                             ), 0)) < b.required_advance_paise
-                         )
-                     )
-                     AND ($1::uuid IS NULL OR b.season_id = $1)
-               ), 0)::bigint AS unpaid_expired_units,
-               COALESCE((
-                   SELECT SUM(bi.quantity) FROM booking_items bi
-                   JOIN bookings b ON b.id = bi.booking_id
-                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false AND b.booking_status = 'CANCELLED'
-                     AND ($1::uuid IS NULL OR b.season_id = $1)
-               ), 0)::bigint AS cancelled_units,
-               COALESCE((
-                   SELECT SUM(bi.quantity) FROM booking_items bi
-                   JOIN bookings b ON b.id = bi.booking_id
-                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false AND b.fulfilment_status IN ('DISPATCHED', 'COLLECTED', 'DELIVERED', 'COMPLETED')
-                     AND ($1::uuid IS NULL OR b.season_id = $1)
-               ), 0)::bigint AS handover_units,
-               COALESCE((
-                   SELECT SUM(bi.line_total_paise) / NULLIF(SUM(bi.quantity), 0)
-                   FROM booking_items bi
-                   JOIN bookings b ON b.id = bi.booking_id
-                   WHERE bi.plant_variety_id = pv.id AND b.is_archived = false AND b.booking_status != 'CANCELLED'
-               ), 0)::bigint AS avg_agreed_price_paise
-        FROM plant_varieties pv
-        WHERE (
-            pv.is_active = true
-            OR EXISTS (
-                SELECT 1 FROM booking_items bi
-                JOIN bookings b ON b.id = bi.booking_id
-                WHERE bi.plant_variety_id = pv.id AND b.is_archived = false
-            )
-        )
-          AND ($2::uuid IS NULL OR pv.id = $2)
-        ORDER BY pv.is_active DESC, pv.name ASC
-        "#,
-    )
-    .bind(params.season_id)
-    .bind(params.variety_id)
-    .fetch_all(&state.pool)
-    .await?;
-
-    let ready_stock_sql = format!(
-        "SELECT COALESCE(SUM(GREATEST(0, ({qc}) - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned})))), 0)::bigint FROM inventory_balances ib WHERE ib.plant_variety_id = $1 AND ($2::uuid IS NULL OR ib.season_id = $2) AND ($3::uuid IS NULL OR ib.nursery_location_id = $3)",
-        qc = crate::stock::LOT_QC_PASSED_READY_SQL,
-        assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL
-    );
-    let mut variety_demand: Vec<Value> = Vec::with_capacity(variety_rows.len());
-    for vr in variety_rows {
-        let vid: Uuid = vr.try_get("id")?;
-        let ready_stock: i64 = sqlx::query_scalar(&ready_stock_sql)
-            .bind(vid)
-            .bind(params.season_id)
-            .bind(params.location_id)
-            .fetch_one(&state.pool)
-            .await?;
-
-        variety_demand.push(json!({
-            "varietyId": vid,
-            "slug": vr.try_get::<String, _>("slug").ok(),
-            "name": vr.try_get::<String, _>("name").ok(),
-            "varietyCode": vr.try_get::<String, _>("variety_code").ok(),
-            "isActive": vr.try_get::<bool, _>("is_active").unwrap_or(true),
-            "labelHistory": vr.try_get::<Vec<String>, _>("label_history").unwrap_or_default(),
-            "requestedUnits": vr.try_get::<i64, _>("requested_units").unwrap_or(0),
-            "confirmedUnits": vr.try_get::<i64, _>("confirmed_units").unwrap_or(0),
-            "unpaidExpiredUnits": vr.try_get::<i64, _>("unpaid_expired_units").unwrap_or(0),
-            "cancelledUnits": vr.try_get::<i64, _>("cancelled_units").unwrap_or(0),
-            "handoverUnits": vr.try_get::<i64, _>("handover_units").unwrap_or(0),
-            "readyStock": ready_stock,
-            "avgAgreedPricePaise": vr.try_get::<i64, _>("avg_agreed_price_paise").unwrap_or(0).to_string(),
-        }));
-    }
-
-    // 3. Stock & Quality rows (preserve negative discrepancies!)
-    let stock_sql = format!(
-        r#"
-        SELECT ib.id, pv.id AS variety_id, pv.name AS variety_name, nl.name AS location_name,
-               ib.physical_qty,
-               ({qc}) AS lot_qc_passed_ready_qty,
-               ({assigned}) AS lot_assigned_open_qty,
-               ib.safety_buffer_qty,
-               ib.reserved_qty, ib.allocated_qty, ib.bookable_future_qty,
-               ib.damaged_qty, ib.rejected_qty, ib.mortality_qty
-        FROM inventory_balances ib
-        JOIN plant_varieties pv ON pv.id = ib.plant_variety_id
-        JOIN nursery_locations nl ON nl.id = ib.nursery_location_id
-        WHERE ($1::uuid IS NULL OR ib.season_id = $1)
-          AND ($2::uuid IS NULL OR ib.plant_variety_id = $2)
-          AND ($3::uuid IS NULL OR ib.nursery_location_id = $3)
-        ORDER BY pv.name ASC
-        "#,
-        qc = crate::stock::LOT_QC_PASSED_READY_SQL,
-        assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL
-    );
-    let stock_rows = sqlx::query(&stock_sql)
-        .bind(params.season_id)
-        .bind(params.variety_id)
-        .bind(params.location_id)
-        .fetch_all(&state.pool)
-        .await?;
-
-    let mut uncommitted_ready_total = 0_i64;
-    let stock_breakdown: Vec<Value> = stock_rows
-        .into_iter()
-        .map(|sr| {
-            let lot_qc_ready = sr.try_get::<i32, _>("lot_qc_passed_ready_qty").unwrap_or(0);
-            let lot_assigned = sr.try_get::<i32, _>("lot_assigned_open_qty").unwrap_or(0);
-            let qa = lot_qc_ready + lot_assigned;
-            let sb = sr.try_get::<i32, _>("safety_buffer_qty").unwrap_or(0);
-            let res = sr.try_get::<i32, _>("reserved_qty").unwrap_or(0);
-            let alloc = sr.try_get::<i32, _>("allocated_qty").unwrap_or(0);
-            let uncommitted = lot_qc_ready - sb - res - (alloc - lot_assigned).max(0);
-            uncommitted_ready_total += i64::from(uncommitted);
-            json!({
-                "id": sr.try_get::<Uuid, _>("id").ok(),
-                "varietyId": sr.try_get::<Uuid, _>("variety_id").ok(),
-                "varietyName": sr.try_get::<String, _>("variety_name").ok(),
-                "locationName": sr.try_get::<String, _>("location_name").ok(),
-                "physicalQty": sr.try_get::<i32, _>("physical_qty").unwrap_or(0),
-                "qcPassedQty": qa,
-                "safetyBufferQty": sb,
-                "activeHoldsQty": res,
-                "allocatedQty": alloc,
-                "uncommittedReadyQty": uncommitted,
-                "hasNegativeDiscrepancy": uncommitted < 0,
-                "bookableFutureQty": sr.try_get::<i32, _>("bookable_future_qty").unwrap_or(0),
-                "lossQty": sr.try_get::<i32, _>("damaged_qty").unwrap_or(0)
-                    + sr.try_get::<i32, _>("rejected_qty").unwrap_or(0)
-                    + sr.try_get::<i32, _>("mortality_qty").unwrap_or(0),
-            })
-        })
-        .collect();
-
-    // 4. Financial Exceptions & Weekly Cash Series (gated by can_view_financials)
-    let mut weekly_cash: Vec<Value> = Vec::new();
-    let mut method_totals: Vec<Value> = Vec::new();
-    let mut exceptions_summary = json!({ "restricted": true });
-
-    if can_view_financials {
-        let wk_rows = sqlx::query(
-            r#"
-            SELECT date_trunc('week', recorded_at AT TIME ZONE 'Asia/Kolkata')::date AS wk,
-                   COALESCE(SUM(CASE WHEN entry_type = 'VERIFIED_RECEIPT' THEN amount_paise ELSE 0 END), 0)::bigint AS cash_in,
-                   COALESCE(SUM(CASE WHEN entry_type = 'REFUND_COMPLETED' THEN amount_paise ELSE 0 END), 0)::bigint AS refunds_out
-            FROM financial_ledger_entries
-            GROUP BY 1
-            ORDER BY 1 ASC
-            LIMIT 26
-            "#,
-        )
-        .fetch_all(&state.pool)
-        .await?;
-
-        weekly_cash = wk_rows
-            .into_iter()
-            .map(|w| {
-                json!({
-                    "weekStart": w.try_get::<chrono::NaiveDate, _>("wk").ok(),
-                    "cashInPaise": w.try_get::<i64, _>("cash_in").unwrap_or(0).to_string(),
-                    "refundsOutPaise": w.try_get::<i64, _>("refunds_out").unwrap_or(0).to_string(),
-                })
-            })
-            .collect();
-
-        let meth_rows = sqlx::query(
-            r#"
-            SELECT payment_method::text, COALESCE(receiving_account_label, 'Default Official Account') AS account_label,
-                   COUNT(*)::bigint AS tx_count,
-                   COALESCE(SUM(verified_amount_paise), 0)::bigint AS total_paise
-            FROM payments
-            WHERE status = 'VERIFIED'
-            GROUP BY 1, 2
-            ORDER BY total_paise DESC
-            "#,
-        )
-        .fetch_all(&state.pool)
-        .await?;
-
-        method_totals = meth_rows
-            .into_iter()
-            .map(|m| {
-                json!({
-                    "paymentMethod": m.try_get::<String, _>("payment_method").ok(),
-                    "accountLabel": m.try_get::<String, _>("account_label").ok(),
-                    "count": m.try_get::<i64, _>("tx_count").unwrap_or(0),
-                    "totalPaise": m.try_get::<i64, _>("total_paise").unwrap_or(0).to_string(),
-                })
-            })
-            .collect();
-
-        let dup_utr: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE is_duplicate_flagged = true AND status != 'REJECTED'")
-            .fetch_one(&state.pool)
-            .await?;
-        let reversed_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE status = 'REVERSED'")
-            .fetch_one(&state.pool)
-            .await?;
-        let approved_unpaid_refunds: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM refund_requests WHERE status = 'APPROVED'")
-            .fetch_one(&state.pool)
-            .await?;
-        let claimed_pending_paise: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(claimed_amount_paise), 0)::bigint FROM payments WHERE status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION')",
-        )
-        .fetch_one(&state.pool)
-        .await?;
-
-        exceptions_summary = json!({
-            "restricted": false,
-            "duplicateReferences": dup_utr,
-            "reversedPayments": reversed_cnt,
-            "approvedUnpaidRefunds": approved_unpaid_refunds,
-            "claimedPendingPaise": claimed_pending_paise.to_string(),
-        });
-    }
-
-    let net_cash_movement = cash_in_paise - refunds_out_paise;
-    let net_credited_paise = calculate_net_verified_paise(cash_in_paise, refunds_out_paise, reversals_paise);
-
-    Ok(Json(json!({
-        "ok": true,
-        "data": {
-            "asOf": now,
-            "canViewFinancials": can_view_financials,
-            "overview": {
-                "cashInPaise": if can_view_financials { Some(cash_in_paise.to_string()) } else { None },
-                "refundsOutPaise": if can_view_financials { Some(refunds_out_paise.to_string()) } else { None },
-                "netCashMovementPaise": if can_view_financials { Some(net_cash_movement.to_string()) } else { None },
-                "netCreditedPaise": if can_view_financials { Some(net_credited_paise.to_string()) } else { None },
-                "reversalsPaise": if can_view_financials { Some(reversals_paise.to_string()) } else { None },
-                "confirmedOrderValuePaise": confirmed_order_value_paise.to_string(),
-                "cancelledOrderValuePaise": cancelled_order_value_paise.to_string(),
-                "balanceStillDuePaise": balance_still_due_paise.to_string(),
-                "plantsConfirmed": plants_confirmed,
-                "uncommittedReadyStock": uncommitted_ready_total,
-                "handoverDue7Days": handover_due_7d
-            },
-            "money": {
-                "weeklyCashSeries": weekly_cash,
-                "methodTotals": method_totals,
-                "exceptions": exceptions_summary,
-                "pipeline": {
-                    "awaitingAdvanceCount": awaiting_advance_count,
-                    "proofUnderReviewCount": proof_under_review_count,
-                    "under10PercentCount": under_10_pct_count
-                },
-                "agingBuckets": {
-                    "notRequestedPaise": aging_not_requested.to_string(),
-                    "requestedNotDuePaise": aging_not_due.to_string(),
-                    "dueTodayPaise": aging_due_today.to_string(),
-                    "overdue1To7Paise": aging_1_7.to_string(),
-                    "overdue8To30Paise": aging_8_30.to_string(),
-                    "overdue31PlusPaise": aging_31_plus.to_string(),
-                    "noDueDatePaise": aging_no_due_date.to_string(),
-                },
-                "overdueRows": overdue_rows.into_iter().take(15).collect::<Vec<_>>()
-            },
-            "demand": {
-                "varieties": variety_demand,
-                "cohortFunnel": {
-                    "reserved": cohort_reserved,
-                    "advanceVerified": cohort_advance_verified,
-                    "fullyPaid": cohort_fully_paid,
-                    "handedOver": cohort_handed_over
-                },
-                "sources": source_map.into_iter().map(|(k, v)| json!({
-                    "source": k,
-                    "validBookings": v.valid_bookings,
-                    "confirmedBookings": v.confirmed_bookings,
-                    "fulfilledPlants": v.fulfilled_plants,
-                })).collect::<Vec<_>>()
-            },
-            "stockAndQuality": {
-                "breakdown": stock_breakdown
-            },
-            "dispatchAndPickup": {
-                "dueThisWeek": due_this_week,
-                "readyButUnpaid": ready_but_unpaid,
-                "paidButNotReady": paid_but_not_ready,
-                "authorizedToLoad": authorized_to_load,
-                "handedOverPickup": handed_over_pickup,
-                "handedOverTransporter": handed_over_transporter,
-                "withoutPromiseDate": without_promise_date,
-                "blockedOrders": blocked_orders.into_iter().take(15).collect::<Vec<_>>()
-            }
-        }
-    })))
+pub async fn customer_profile(
+    State(state): State<AppState>, headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
+    auth.require_permission("customer:view")?;
+    let data: Value = sqlx::query_scalar(include_str!("customer_profile.sql"))
+        .bind(id).bind(auth.has_permission("booking:view"))
+        .bind(auth.has_permission("payment:view") || auth.has_permission("payment:verify"))
+        .bind(auth.has_permission("refund:view")).bind(auth.has_permission("dashboard:view"))
+        .bind(auth.has_permission("inventory:view")).bind(auth.has_permission("booking:create")).bind(auth.has_permission("dispatch:view"))
+        .fetch_optional(&state.pool).await?
+        .ok_or_else(|| AppError::not_found("CUSTOMER_NOT_FOUND", "Customer not found."))?;
+    Ok(Json(json!({"ok":true,"data":data})))
 }
 
 #[derive(Deserialize)]
@@ -6089,4 +5551,25 @@ pub async fn get_dispatch_order_detail(
             }
         }
     })))
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn dates_are_strict_and_ordered() {
+        assert!(report_dates(Some("2024-02-29"), Some("2024-02-29")).is_ok());
+        assert!(report_dates(Some("2026-02-29"), None).is_err());
+        assert!(report_dates(Some("2026-01-02"), Some("2026-01-01")).is_err());
+        assert!(report_dates(None, Some("2026-01-0वरी")).is_err());
+    }
+
+    #[test]
+    fn csv_neutralizes_formulas_after_whitespace() {
+        for value in ["=123", " +123", "\ttext", "  @test", "-123", "＝123"] {
+            assert!(sanitize_csv_cell(value).starts_with("\"'"));
+        }
+        assert_eq!(sanitize_csv_cell("a,b"), "\"a,b\"");
+    }
 }

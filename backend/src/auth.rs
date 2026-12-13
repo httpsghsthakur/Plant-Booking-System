@@ -230,7 +230,7 @@ async fn resolve_supabase_bearer(pool: &PgPool, token: &str) -> Result<Option<Au
     let Ok(supa_uid) = Uuid::parse_str(supa_id_str) else {
         return Ok(None);
     };
-    if email.is_empty() {
+    if email.is_empty() || body["email_confirmed_at"].as_str().is_none_or(str::is_empty) {
         return Ok(None);
     }
 

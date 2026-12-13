@@ -90,7 +90,7 @@ async fn request_timing_and_cache_layer(
     tracing::info!(
         request_id = %request_id,
         method = %method,
-        path = %path,
+        path = %(if path.contains("/verify-document/") { "/verify-document/[redacted]" } else { path.as_str() }),
         status = status,
         dur_ms = format!("{dur_ms:.2}"),
         "http_request"
@@ -357,6 +357,7 @@ async fn main() {
         .route("/admin/inventory/lots/:id/movements", get(routes::admin::list_lot_movements))
         .route("/admin/inventory/:id", axum::routing::patch(routes::admin::update_inventory_balance))
         .route("/admin/inventory/adjustments", post(routes::admin::adjust_inventory))
+        .route("/admin/customers/:id/profile", get(routes::admin::customer_profile))
         .route("/admin/customers", get(routes::admin::list_customers).post(routes::admin_extended::create_customer))
         .route("/admin/refunds", get(routes::admin::list_refunds))
         .route("/admin/refunds/:id/decide", post(routes::admin::decide_refund))
