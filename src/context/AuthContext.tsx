@@ -29,22 +29,13 @@ const AuthContext = createContext<AuthContextValue>({
 
 const USER_CACHE_KEY = 'kgn_user_cache';
 
-function readCachedUser(): SessionUser | null {
-  try {
-    const raw = sessionStorage.getItem(USER_CACHE_KEY);
-    return raw ? (JSON.parse(raw) as SessionUser) : null;
-  } catch {
-    return null;
-  }
-}
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<SessionUser | null>(() => readCachedUser());
-  const [loading, setLoading] = useState<boolean>(() => readCachedUser() === null);
+  const [user, setUser] = useState<SessionUser | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
 
-  const refreshSession = useCallback(async () => {
+  const refreshSession = useCallback(async (initial = false) => {
     try {
-      bumpSessionGeneration();
+      if (!initial) bumpSessionGeneration();
       invalidateApiCache('/auth/session');
       const data = await apiFetch<{ authenticated: boolean; user: SessionUser | null }>('/auth/session');
       const nextUser = data.authenticated ? data.user : null;
@@ -78,14 +69,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    refreshSession();
+    void refreshSession(true);
+    const expire = () => {
+      setUser(null);
+      bumpSessionGeneration();
+      sessionStorage.removeItem(USER_CACHE_KEY);
+    };
+    window.addEventListener('session-expired', expire);
+    return () => window.removeEventListener('session-expired', expire);
   }, [refreshSession]);
 
-  return (
-    <AuthContext.Provider value={{ user, loading, refreshSession, logout }}>
-      {children}
-    </AuthContext.Provider>
-  );
+  return <AuthContext.Provider value={{ user, loading, refreshSession, logout }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

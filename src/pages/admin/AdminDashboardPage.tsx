@@ -1,6 +1,7 @@
+import {Retry} from '../../components/Feedback'
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   Bell,
   Boxes,
@@ -99,6 +100,7 @@ interface InventoryRow {
 }
 
 export function AdminDashboardPage() {
+  const [failed,setFailed]=useState(false)
   const [data, setData] = useState<DashboardData | null>(null);
   const [seasons, setSeasons] = useState<SeasonItem[]>([]);
   const [bookings, setBookings] = useState<BookingRow[]>([]);
@@ -108,7 +110,7 @@ export function AdminDashboardPage() {
   const [searching, setSearching] = useState(false);
 
   const loadAll = () => {
-    apiFetch<DashboardData>('/admin/dashboard').then(setData).catch(() => {});
+    apiFetch<DashboardData>('/admin/dashboard').then(setData).catch(() => setFailed(true));
     apiFetch<SeasonItem[]>('/admin/seasons').then(setSeasons).catch(() => {});
     apiFetch<InventoryRow[]>('/admin/inventory').then((r) => setInventory(r.slice(0, 6))).catch(() => {});
     apiFetch<Array<{ variety: string; totalPlants: number }>>('/admin/analytics/varieties')
@@ -133,6 +135,7 @@ export function AdminDashboardPage() {
 
   const activeSeason = seasons[0];
 
+  if(failed)return <Retry/>
   if (!data) {
     return (
       <div className="space-y-4 animate-pulse">
@@ -148,9 +151,9 @@ export function AdminDashboardPage() {
 
   const wq = data.workQueue;
   const ds = data.dispatchSummary ?? {
-    needsAction: wq?.blockedDispatch.count ?? 0,
-    readyForHandover: wq?.readyToLoad.count ?? 0,
-    handedOverToday: 0,
+    needsAction: wq?.blockedDispatch?.count ?? '—',
+    readyForHandover: wq?.readyToLoad?.count ?? '—',
+    handedOverToday: "—",
   };
   const queueTiles = [
     {
@@ -162,14 +165,14 @@ export function AdminDashboardPage() {
     },
     {
       title: 'Balances due',
-      count: wq?.balancesDue.count ?? 0,
+      count: wq?.balancesDue?.count ?? '—',
       blocker: wq?.balancesDue.topBlocker ?? 'Full payment required before dispatch',
       to: '/admin/bookings?status=CONFIRMED',
       tone: 'bg-stone-50 border-stone-200 text-[#17231C]',
     },
     {
       title: 'Hold expiring',
-      count: wq?.holdExpiring.count ?? 0,
+      count: wq?.holdExpiring?.count ?? '—',
       blocker: wq?.holdExpiring.topBlocker ?? '24h hold expiring within 6h',
       to: '/admin/bookings?status=HOLD_EXPIRING',
       tone: 'bg-amber-50/70 border-amber-200 text-amber-950',
@@ -181,7 +184,7 @@ export function AdminDashboardPage() {
       {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-[#17231C]">Dashboard</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-[#17231C]">Nursery overview</h1>
           <p className="text-xs text-[#17231C]/65">
             Nursery Operations • {activeSeason?.name ?? 'Seasonal Control'}
           </p>
@@ -213,7 +216,7 @@ export function AdminDashboardPage() {
       </div>
 
       {/* 7 KPI Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-4 gap-3">
         {[
           { label: 'Total Bookings', value: data.kpis.totalBookings.toLocaleString() },
           { label: 'Plants Booked', value: data.kpis.plantsBooked.toLocaleString() },
@@ -221,11 +224,12 @@ export function AdminDashboardPage() {
           { label: 'Net Verified Collected', value: formatInrFromPaise(data.kpis.netVerifiedPaymentsPaise) },
           { label: 'Outstanding', value: formatInrFromPaise(data.kpis.outstandingBalancePaise) },
           { label: 'Fully Paid', value: data.kpis.fullyPaidBookings.toLocaleString() },
+          {label:'Plants available',value:data.kpis.plantsAvailable?.toLocaleString()??'—'},
           { label: 'Plants Dispatched', value: data.kpis.plantsDispatched.toLocaleString() },
         ].map((k) => (
           <div key={k.label} className="bg-white rounded-xl border border-[#214B35]/10 p-3.5">
             <p className="text-[11px] text-[#17231C]/65">{k.label}</p>
-            <p className="text-lg font-bold text-[#17231C] mt-1 truncate">{k.value}</p>
+            <p className="text-xl font-bold text-[#183D2B] mt-1 tabular-nums">{k.value}</p>
           </div>
         ))}
       </div>
@@ -351,12 +355,12 @@ export function AdminDashboardPage() {
               <p className="text-xs text-[#17231C]/60">No booking demand data yet.</p>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={demand}>
+                <BarChart data={demand}>
                   <XAxis dataKey="variety" tick={{ fontSize: 10 }} />
-                  <YAxis tick={{ fontSize: 10 }} />
+                  <YAxis allowDecimals={false} width={42} tick={{ fontSize: 10 }} />
                   <Tooltip />
-                  <Area type="monotone" dataKey="totalPlants" stroke="#14452B" fill="#E7F2EA" strokeWidth={2} />
-                </AreaChart>
+                  <Bar dataKey="totalPlants" name="Plants" maxBarSize={56} fill="#35644b" radius={[4,4,0,0]} />
+                </BarChart>
               </ResponsiveContainer>
             )}
           </div>
@@ -462,7 +466,7 @@ export function AdminDashboardPage() {
                         <td className="py-2.5 pr-3 font-semibold text-[#14452B]">{b.publicReference}</td>
                         <td className="py-2.5 pr-3">{b.customer.fullName}</td>
                         <td className="py-2.5 pr-3 font-semibold tabular-nums">
-                          {formatInrFromPaise(b.netVerifiedPaise ?? '0')}
+                          {b.netVerifiedPaise==null?'—':formatInrFromPaise(b.netVerifiedPaise)}
                         </td>
                         <td className="py-2.5 pr-3 tabular-nums">{formatInrFromPaise(b.totalPaise)}</td>
                         <td className="py-2.5 pr-3">{getPaymentStatusDisplay(b.paymentStatus)}</td>

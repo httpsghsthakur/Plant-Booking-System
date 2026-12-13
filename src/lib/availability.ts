@@ -1,11 +1,8 @@
+import { copy } from '../i18n/copy';
 import { formatInrFromPaise } from './api';
 
 export type UnbookableReason =
-  | 'SEASON_PAUSED'
-  | 'SEASON_UPCOMING'
-  | 'SEASON_CLOSED'
-  | 'PRICE_NOT_SET'
-  | 'SOLD_OUT';
+  'SEASON_PAUSED' | 'SEASON_UPCOMING' | 'SEASON_CLOSED' | 'PRICE_NOT_SET' | 'SOLD_OUT';
 
 export interface PlantAvailability {
   unitPricePaise: string | null;
@@ -27,26 +24,26 @@ export function getUnbookableMessage(v: PlantAvailability): string | null {
   if (isVarietyBookable(v)) return null;
   const reason = v.unbookableReason;
   if (reason === 'SEASON_PAUSED' || v.currentSeasonStatus === 'PAUSED') {
-    return 'Pre-booking is currently paused by the nursery.';
+    return copy('Pre-booking is currently paused by the nursery.', 'नर्सरी ने प्री-बुकिंग रोक दी है।');
   }
   if (reason === 'SEASON_UPCOMING' || v.currentSeasonStatus === 'UPCOMING') {
-    return 'Pre-booking for this season has not opened yet.';
+    return copy('Pre-booking for this season has not opened yet.', 'इस सत्र की प्री-बुकिंग अभी शुरू नहीं हुई।');
   }
   if (reason === 'SEASON_CLOSED' || v.currentSeasonStatus === 'CLOSED' || !v.currentSeasonStatus) {
-    return 'Pre-booking is currently closed.';
+    return copy('Pre-booking is currently closed.', 'प्री-बुकिंग अभी बंद है।');
   }
   if (reason === 'PRICE_NOT_SET' || !v.unitPricePaise || BigInt(v.unitPricePaise) <= 0n) {
-    return 'Seasonal price has not been published yet.';
+    return copy('Seasonal price has not been published yet.', 'सत्र की कीमत अभी उपलब्ध नहीं है।');
   }
   if (reason === 'SOLD_OUT' || v.availableQty <= 0) {
-    return 'Sold out — 0 plants remaining for this season.';
+    return copy('Sold out — 0 plants remaining for this season.', 'इस सत्र के सभी पौधे बिक गए हैं।');
   }
-  return 'Currently unavailable for reservation.';
+  return copy('Currently unavailable for reservation.', 'आरक्षण अभी उपलब्ध नहीं है।');
 }
 
 export function formatOfferPrice(unitPricePaise: string | null): string {
   if (!unitPricePaise || BigInt(unitPricePaise) <= 0n) {
-    return 'Price TBD';
+    return copy('Price TBD', 'कीमत तय होना बाकी');
   }
   return formatInrFromPaise(unitPricePaise);
 }
@@ -57,12 +54,12 @@ export function getSeasonBadge(status?: string | null): {
 } {
   switch (status) {
     case 'OPEN':
-      return { label: 'Pre-Booking Open', tone: 'open' };
+      return { label: copy('Pre-Booking Open', 'प्री-बुकिंग खुली'), tone: 'open' };
     case 'PAUSED':
-      return { label: 'Pre-Booking Paused', tone: 'paused' };
+      return { label: copy('Pre-Booking Paused', 'प्री-बुकिंग स्थगित'), tone: 'paused' };
     case 'UPCOMING':
-      return { label: 'Season Upcoming', tone: 'paused' };
+      return { label: copy('Season Upcoming', 'आगामी सत्र'), tone: 'paused' };
     default:
-      return { label: 'Pre-Booking Closed', tone: 'closed' };
+      return { label: copy('Pre-Booking Closed', 'प्री-बुकिंग बंद'), tone: 'closed' };
   }
 }

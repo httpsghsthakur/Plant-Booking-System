@@ -7,6 +7,11 @@ import { formatInrFromPaise } from '../payments/financial-math.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../lib/errors.js';
 
+// Standard PDF Helvetica uses WinAnsi and cannot encode the rupee glyph.
+function pdfAmount(paise: bigint) {
+  return formatInrFromPaise(paise).replace('₹', 'INR ');
+}
+
 export type DocumentType =
   | 'BOOKING_CONFIRMATION'
   | 'ADVANCE_PAYMENT_RECEIPT'
@@ -105,7 +110,7 @@ export async function generateBookingDocument(params: {
   y -= 16;
   for (const item of booking.items) {
     page.drawText(
-      `${item.varietyNameSnapshot}  x ${item.quantity}  @ ${formatInrFromPaise(item.unitPricePaise)}  = ${formatInrFromPaise(item.lineTotalPaise)}`,
+      `${item.varietyNameSnapshot}  x ${item.quantity}  @ ${pdfAmount(item.unitPricePaise)}  = ${pdfAmount(item.lineTotalPaise)}`,
       { x: 50, y, size: 10, font: fontReg, color: darkText }
     );
     y -= 14;
@@ -119,7 +124,7 @@ export async function generateBookingDocument(params: {
   const outstanding = booking.totalPaise > verifiedSum ? booking.totalPaise - verifiedSum : 0n;
 
   y -= 18;
-  page.drawText(`Total Booking Value: ${formatInrFromPaise(booking.totalPaise)}`, {
+  page.drawText(`Total Booking Value: ${pdfAmount(booking.totalPaise)}`, {
     x: 50,
     y,
     size: 11,
@@ -127,7 +132,7 @@ export async function generateBookingDocument(params: {
     color: darkText,
   });
   y -= 15;
-  page.drawText(`Net Verified Payment: ${formatInrFromPaise(verifiedSum)}`, {
+  page.drawText(`Net Verified Payment: ${pdfAmount(verifiedSum)}`, {
     x: 50,
     y,
     size: 10,
@@ -135,7 +140,7 @@ export async function generateBookingDocument(params: {
     color: forestGreen,
   });
   y -= 15;
-  page.drawText(`Outstanding Balance: ${formatInrFromPaise(outstanding)}`, {
+  page.drawText(`Outstanding Balance: ${pdfAmount(outstanding)}`, {
     x: 50,
     y,
     size: 10,

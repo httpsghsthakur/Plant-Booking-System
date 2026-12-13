@@ -1,3 +1,4 @@
+import { RouteInfo } from './components/RouteInfo';
 import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -13,7 +14,9 @@ const PlantDetailPage = lazy(() =>
 );
 const LoginPage = lazy(() => import('./pages/customer/AuthPages').then((m) => ({ default: m.LoginPage })));
 const RegisterPage = lazy(() => import('./pages/customer/AuthPages').then((m) => ({ default: m.RegisterPage })));
-const VerifyEmailPage = lazy(() => import('./pages/customer/AuthPages').then((m) => ({ default: m.VerifyEmailPage })));
+const VerifyEmailPage = lazy(() =>
+  import('./pages/customer/AuthPages').then((m) => ({ default: m.VerifyEmailPage })),
+);
 const ForgotPasswordPage = lazy(() =>
   import('./pages/customer/AuthPages').then((m) => ({ default: m.ForgotPasswordPage })),
 );
@@ -32,8 +35,12 @@ const AccountBookingDetailPage = lazy(() =>
 const AccountProfilePage = lazy(() =>
   import('./pages/customer/AccountPages').then((m) => ({ default: m.AccountProfilePage })),
 );
-const PoliciesPage = lazy(() => import('./pages/customer/PublicInfoPages').then((m) => ({ default: m.PoliciesPage })));
-const ContactPage = lazy(() => import('./pages/customer/PublicInfoPages').then((m) => ({ default: m.ContactPage })));
+const PoliciesPage = lazy(() =>
+  import('./pages/customer/PublicInfoPages').then((m) => ({ default: m.PoliciesPage })),
+);
+const ContactPage = lazy(() =>
+  import('./pages/customer/PublicInfoPages').then((m) => ({ default: m.ContactPage })),
+);
 const VerifyDocumentPage = lazy(() =>
   import('./pages/customer/PublicInfoPages').then((m) => ({ default: m.VerifyDocumentPage })),
 );
@@ -153,7 +160,7 @@ function RequireCustomerAuth({ children }: { children: React.ReactElement }) {
   if (!user) {
     return <Navigate to={`/login?redirect=${encodeURIComponent(location.pathname + location.search)}`} replace />;
   }
-  return children;
+  return <React.Fragment key={location.pathname}>{children}</React.Fragment>;
 }
 
 export function App() {
@@ -161,93 +168,94 @@ export function App() {
     <AppErrorBoundary>
       <AuthProvider>
         <BrowserRouter>
+          <RouteInfo />
           <Suspense fallback={<PageFallback />}>
-          <Routes>
-            <Route element={<CustomerLayout />}>
-              <Route path="/" element={<LandingRoute />} />
-              <Route path="/plants" element={<CataloguePage />} />
-              <Route path="/plants/:slug" element={<PlantDetailPage />} />
-              <Route
-                path="/booking/checkout"
-                element={
-                  <RequireCustomerAuth>
-                    <BookingCheckoutPage />
-                  </RequireCustomerAuth>
-                }
-              />
-              <Route
-                path="/booking/payment/:bookingId"
-                element={
-                  <RequireCustomerAuth>
-                    <BookingPaymentPage />
-                  </RequireCustomerAuth>
-                }
-              />
-              <Route path="/login" element={<LoginPage />} />
-              <Route path="/register" element={<RegisterPage />} />
-              <Route path="/verify-email" element={<VerifyEmailPage />} />
-              <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-              <Route
-                path="/account"
-                element={
-                  <RequireCustomerAuth>
-                    <AccountDashboardPage />
-                  </RequireCustomerAuth>
-                }
-              />
-              <Route
-                path="/account/bookings"
-                element={
-                  <RequireCustomerAuth>
-                    <AccountDashboardPage />
-                  </RequireCustomerAuth>
-                }
-              />
-              <Route
-                path="/account/bookings/:bookingId"
-                element={
-                  <RequireCustomerAuth>
-                    <AccountBookingDetailPage />
-                  </RequireCustomerAuth>
-                }
-              />
-              <Route
-                path="/account/profile"
-                element={
-                  <RequireCustomerAuth>
-                    <AccountProfilePage />
-                  </RequireCustomerAuth>
-                }
-              />
-              <Route path="/policies" element={<PoliciesPage />} />
-              <Route path="/contact" element={<ContactPage />} />
-              <Route path="/verify-document/:token" element={<VerifyDocumentPage />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Route>
+            <Routes>
+              <Route element={<CustomerLayout />}>
+                <Route path="/" element={<LandingRoute />} />
+                <Route path="/plants" element={<CataloguePage />} />
+                <Route path="/plants/:slug" element={<PlantDetailPage />} />
+                <Route
+                  path="/booking/checkout"
+                  element={
+                    <RequireCustomerAuth>
+                      <BookingCheckoutPage />
+                    </RequireCustomerAuth>
+                  }
+                />
+                <Route
+                  path="/booking/payment/:bookingId"
+                  element={
+                    <RequireCustomerAuth>
+                      <BookingPaymentPage />
+                    </RequireCustomerAuth>
+                  }
+                />
+                <Route path="/login" element={<LoginPage />} />
+                <Route path="/register" element={<RegisterPage />} />
+                <Route path="/verify-email" element={<VerifyEmailPage />} />
+                <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+                <Route
+                  path="/account"
+                  element={
+                    <RequireCustomerAuth>
+                      <AccountDashboardPage />
+                    </RequireCustomerAuth>
+                  }
+                />
+                <Route
+                  path="/account/bookings"
+                  element={
+                    <RequireCustomerAuth>
+                      <AccountDashboardPage />
+                    </RequireCustomerAuth>
+                  }
+                />
+                <Route
+                  path="/account/bookings/:bookingId"
+                  element={
+                    <RequireCustomerAuth>
+                      <AccountBookingDetailPage />
+                    </RequireCustomerAuth>
+                  }
+                />
+                <Route
+                  path="/account/profile"
+                  element={
+                    <RequireCustomerAuth>
+                      <AccountProfilePage />
+                    </RequireCustomerAuth>
+                  }
+                />
+                <Route path="/policies" element={<PoliciesPage />} />
+                <Route path="/contact" element={<ContactPage />} />
+                <Route path="/verify-document/:token" element={<VerifyDocumentPage />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Route>
 
-            <Route path="/admin" element={<AdminLayout />}>
-              <Route index element={<AdminDashboardPage />} />
-              <Route path="todays-work" element={<AdminTodaysWorkPage />} />
-              <Route path="bookings" element={<AdminBookingsPage />} />
-              <Route path="varieties" element={<AdminVarietiesPage />} />
-              <Route path="seasons" element={<AdminSeasonsPage />} />
-              <Route path="payments/verification" element={<AdminPaymentsPage />} />
-              <Route path="inventory" element={<AdminInventoryPage />} />
-              <Route path="dispatch" element={<AdminDispatchPage />} />
-              <Route path="dispatch/:bookingId" element={<AdminDispatchOrderPage />} />
-              <Route path="refunds" element={<AdminRefundsPage />} />
-              <Route path="customers" element={<AdminCustomersPage />} />
-              <Route path="inquiries" element={<AdminInquiriesPage />} />
-              <Route path="notifications" element={<AdminNotificationsPage />} />
-              <Route path="languages" element={<AdminLanguagesPage />} />
-              <Route path="team" element={<AdminTeamPage />} />
-              <Route path="imports" element={<AdminImportsPage />} />
-              <Route path="analytics" element={<AdminAnalyticsPage />} />
-              <Route path="audit-logs" element={<AdminAuditLogsPage />} />
-              <Route path="settings" element={<AdminSettingsPage />} />
-              <Route path="*" element={<Navigate to="/admin" replace />} />
-            </Route>
-          </Routes>
+              <Route path="/admin" element={<AdminLayout />}>
+                <Route index element={<AdminDashboardPage />} />
+                <Route path="todays-work" element={<AdminTodaysWorkPage />} />
+                <Route path="bookings" element={<AdminBookingsPage />} />
+                <Route path="varieties" element={<AdminVarietiesPage />} />
+                <Route path="seasons" element={<AdminSeasonsPage />} />
+                <Route path="payments/verification" element={<AdminPaymentsPage />} />
+                <Route path="inventory" element={<AdminInventoryPage />} />
+                <Route path="dispatch" element={<AdminDispatchPage />} />
+                <Route path="dispatch/:bookingId" element={<AdminDispatchOrderPage />} />
+                <Route path="refunds" element={<AdminRefundsPage />} />
+                <Route path="customers" element={<AdminCustomersPage />} />
+                <Route path="inquiries" element={<AdminInquiriesPage />} />
+                <Route path="notifications" element={<AdminNotificationsPage />} />
+                <Route path="languages" element={<AdminLanguagesPage />} />
+                <Route path="team" element={<AdminTeamPage />} />
+                <Route path="imports" element={<AdminImportsPage />} />
+                <Route path="analytics" element={<AdminAnalyticsPage />} />
+                <Route path="audit-logs" element={<AdminAuditLogsPage />} />
+                <Route path="settings" element={<AdminSettingsPage />} />
+                <Route path="*" element={<Navigate to="/admin" replace />} />
+              </Route>
+            </Routes>
           </Suspense>
         </BrowserRouter>
       </AuthProvider>

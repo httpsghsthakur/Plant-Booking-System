@@ -56,7 +56,7 @@
     "faq1Q": "How much advance payment is required to confirm my booking?",
     "faq1A": "A minimum 10% advance payment is required. Once you upload your UPI or bank transfer screenshot and our team verifies receipt, your booking is confirmed.",
     "faq2Q": "How long are plants reserved while I pay the 10% advance?",
-    "faq2A": "Unpaid bookings hold your plants for 24 hours. Submitting payment proof keeps your reservation active while our finance team verifies it.",
+    "faq2A": "The unpaid hold lasts 24 hours. Submit proof promptly and check the status in My Bookings. Only verified payments count toward confirmation.",
     "faq3Q": "When do I pay the remaining 90%?",
     "faq3A": "You can pay the remaining 90% in one or multiple instalments before the seasonal dispatch deadline. Dispatch unlocks only after 100% payment verification."
   },
@@ -200,7 +200,7 @@
     "bookedBanner": "Your plants are successfully booked.",
     "completeBeforeDispatch": "Please complete the remaining payment before dispatch.",
     "fullPaymentVerified": "Full payment verified.",
-    "clearedForDispatch": "Your booking is financially cleared for dispatch. You will receive dispatch details when your plants are ready."
+    "clearedForDispatch": "Full payment verified. Check the handover status for plant readiness and dispatch."
   },
   "footer": {
     "rulesLine": "10% Verified Advance Confirms Booking • 100% Verified Payment Required Before Dispatch",

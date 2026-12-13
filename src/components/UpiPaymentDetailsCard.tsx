@@ -1,3 +1,4 @@
+import { copy } from '../i18n/copy';
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import { Check, Copy, ExternalLink, QrCode, Smartphone } from 'lucide-react';
@@ -39,6 +40,7 @@ export function UpiPaymentDetailsCard({
   title = 'Official Payment Account & UPI QR',
   compact = false,
 }: UpiPaymentDetailsCardProps) {
+  const [qrFailed, setQrFailed] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedField, setCopiedField] = useState<string>('');
 
@@ -50,7 +52,9 @@ export function UpiPaymentDetailsCard({
     return rem === 0n ? `${whole}` : `${whole}.${rem.toString().padStart(2, '0')}`;
   }, [paise]);
 
-  const upiId = account?.upiId?.trim() || '';
+  // Development seed accounts are instructions for staff, never payment destinations.
+  const configured = account?.upiId !== 'kgnuts.configure@upi' && account?.accountNumber !== 'CONFIGURE-IN-ADMIN';
+  const upiId = configured ? account?.upiId?.trim() || '' : '';
   const payeeName = account?.accountName?.trim() || 'Kishtwar Gold Nuts LLP';
   const txNote = bookingReference ? `KG Nuts Booking ${bookingReference}` : 'Kishtwar Gold Nuts Plant Booking';
 
@@ -73,6 +77,7 @@ export function UpiPaymentDetailsCard({
       setQrDataUrl('');
       return;
     }
+    setQrFailed(false);
     QRCode.toDataURL(standardUpiUri, {
       width: compact ? 168 : 210,
       margin: 2,
@@ -82,7 +87,10 @@ export function UpiPaymentDetailsCard({
         if (active) setQrDataUrl(url);
       })
       .catch(() => {
-        if (active) setQrDataUrl('');
+        if (active) {
+          setQrDataUrl('');
+          setQrFailed(true);
+        }
       });
     return () => {
       active = false;
@@ -100,10 +108,13 @@ export function UpiPaymentDetailsCard({
     }
   };
 
-  if (!account) {
+  if (!account || !configured) {
     return (
       <div className="border border-amber-300 bg-amber-50 rounded-xl p-4 text-xs text-amber-900">
-        Official UPI / bank account details have not been configured by the admin yet. Please check Settings → Payment Accounts or contact the nursery.
+        {copy(
+          'Official UPI / bank account details have not been configured by the admin yet. Please check Settings → Payment Accounts or contact the nursery.',
+          'आधिकारिक यूपीआई या बैंक खाता उपलब्ध नहीं है। भुगतान से पहले नर्सरी से संपर्क करें।',
+        )}
       </div>
     );
   }
@@ -130,7 +141,7 @@ export function UpiPaymentDetailsCard({
         </div>
         {paise > 0n && (
           <span className="px-2.5 py-1 rounded-full bg-[#14452B] text-white text-xs font-bold tabular-nums">
-            Pay {formatInrFromPaise(paise)}
+            {copy('Pay', 'भुगतान करें')} {formatInrFromPaise(paise)}
           </span>
         )}
       </div>
@@ -146,16 +157,21 @@ export function UpiPaymentDetailsCard({
               />
             ) : (
               <div className="w-36 h-36 flex items-center justify-center text-xs text-[#17231C]/50">
-                Generating QR...
+                {qrFailed
+                  ? copy('Use the UPI ID below', 'नीचे दी गई यूपीआई आईडी उपयोग करें')
+                  : copy('Generating QR...', 'क्यूआर बन रहा है…')}
               </div>
             )}
             <span className="text-[11px] font-semibold text-[#14452B] mt-1.5">
-              Scan with any UPI App
+              {copy('Scan with any UPI App', 'किसी भी यूपीआई ऐप से स्कैन करें')}
             </span>
           </div>
         ) : (
           <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-            UPI ID not configured yet — use bank transfer details.
+            {copy(
+              'UPI ID not configured yet — use bank transfer details.',
+              'यूपीआई आईडी उपलब्ध नहीं है। बैंक ट्रांसफ़र का उपयोग करें।',
+            )}
           </div>
         )}
 
@@ -163,7 +179,9 @@ export function UpiPaymentDetailsCard({
           {upiId && (
             <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-stone-200 rounded-lg px-3 py-2">
               <div>
-                <p className="text-[10px] uppercase tracking-wider text-[#17231C]/60 font-semibold">Official UPI ID</p>
+                <p className="text-[10px] uppercase tracking-wider text-[#17231C]/60 font-semibold">
+                  {copy('Official UPI ID', 'आधिकारिक यूपीआई आईडी')}
+                </p>
                 <p className="font-mono font-bold text-sm text-[#14452B]">{upiId}</p>
               </div>
               <button
@@ -171,28 +189,36 @@ export function UpiPaymentDetailsCard({
                 onClick={() => copyText('upi', upiId)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F6F4EC] border border-stone-300 font-semibold hover:bg-stone-200"
               >
-                {copiedField === 'upi' ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedField === 'upi' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
                 {copiedField === 'upi' ? 'Copied' : 'Copy'}
               </button>
             </div>
           )}
 
           <div className="bg-white border border-stone-200 rounded-lg p-3 space-y-1">
-            <p className="text-[10px] uppercase tracking-wider text-[#17231C]/60 font-semibold">Bank Transfer Details (NEFT / RTGS / IMPS)</p>
+            <p className="text-[10px] uppercase tracking-wider text-[#17231C]/60 font-semibold">
+              {copy('Bank Transfer Details (NEFT / RTGS / IMPS)', 'बैंक ट्रांसफ़र विवरण (NEFT / RTGS / IMPS)')}
+            </p>
             {account.bankName && (
               <p>
-                Bank: <strong className="text-[#17231C]">{account.bankName}</strong>
+                {copy('Bank:', 'बैंक')} <strong className="text-[#17231C]">{account.bankName}</strong>
               </p>
             )}
             {account.accountName && (
               <p>
-                Account Name: <strong className="text-[#17231C]">{account.accountName}</strong>
+                {copy('Account Name:', 'खाताधारक')}{' '}
+                <strong className="text-[#17231C]">{account.accountName}</strong>
               </p>
             )}
             {account.accountNumber && (
               <div className="flex items-center justify-between gap-2">
                 <p>
-                  Account No: <span className="font-mono font-bold">{account.accountNumber}</span>
+                  {copy('Account No:', 'खाता संख्या')}{' '}
+                  <span className="font-mono font-bold">{account.accountNumber}</span>
                 </p>
                 <button
                   type="button"
@@ -206,7 +232,7 @@ export function UpiPaymentDetailsCard({
             {account.ifscCode && (
               <div className="flex items-center justify-between gap-2">
                 <p>
-                  IFSC: <span className="font-mono font-bold">{account.ifscCode}</span>
+                  {copy('IFSC:', 'IFSC')} <span className="font-mono font-bold">{account.ifscCode}</span>
                 </p>
                 <button
                   type="button"
@@ -225,7 +251,10 @@ export function UpiPaymentDetailsCard({
         <div className="pt-2 border-t border-[#E5DEC9] space-y-2">
           <p className="text-xs font-bold text-[#14452B] flex items-center gap-1.5">
             <Smartphone className="w-3.5 h-3.5" />
-            <span>Open UPI App (Auto-fills UPI ID {upiId}{amountInrStr ? ` & ₹${amountInrStr}` : ''})</span>
+            <span>
+              {copy('Open UPI App (Auto-fills UPI ID', 'यूपीआई ऐप खोलें (आईडी')} {upiId}
+              {amountInrStr ? ` & ₹${amountInrStr}` : ''})
+            </span>
           </p>
           <div className="flex flex-wrap gap-2">
             {upiApps.map((app) => (
@@ -240,7 +269,10 @@ export function UpiPaymentDetailsCard({
             ))}
           </div>
           <p className="text-[11px] text-[#17231C]/65">
-            On mobile, tapping any UPI app opens it with the admin&apos;s UPI ID pre-filled. On desktop, scan the QR code above and save your UTR / Transaction Reference for the next step.
+            {copy(
+              "On mobile, tapping any UPI app opens it with the admin's UPI ID pre-filled. On desktop, scan the QR code above and save your UTR / Transaction Reference for the next step.",
+              'मोबाइल पर ऐप खोलने से नर्सरी की यूपीआई आईडी स्वतः भर जाएगी। कंप्यूटर पर क्यूआर स्कैन करें। अगले चरण के लिए यूटीआर सुरक्षित रखें।',
+            )}
           </p>
         </div>
       )}

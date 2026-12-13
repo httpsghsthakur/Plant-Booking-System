@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 import React, { useState } from 'react';
 import { Link, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { BrandLogo } from './BrandLogo';
@@ -31,6 +32,7 @@ export function AdminLayout() {
   const { user, loading, logout } = useAuth();
   const { t } = useTranslation();
   const location = useLocation();
+  const [menu, setMenu] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   if (loading) return <div className="p-8 text-sm">Loading...</div>;
@@ -43,7 +45,7 @@ export function AdminLayout() {
       title: 'Operations',
       items: [
         { to: '/admin', label: t('admin.dashboard'), icon: LayoutDashboard },
-        { to: '/admin/todays-work', label: "Today's Work (Staging)", icon: CheckSquare },
+        { to: '/admin/todays-work', label: "Today's work", icon: CheckSquare },
         { to: '/admin/seasons', label: t('admin.seasons'), icon: CalendarRange },
         { to: '/admin/bookings', label: t('admin.bookings'), icon: ClipboardList },
         { to: '/admin/payments/verification', label: t('admin.payments'), icon: CheckSquare },
@@ -83,7 +85,25 @@ export function AdminLayout() {
   const currentItem = allItems.find((item) => item.to === location.pathname);
 
   return (
-    <div className="min-h-screen flex bg-[#F4F2EA] text-[#17231C] pb-20 md:pb-0">
+    <div className="console min-h-screen flex bg-[#F4F2EA] text-[#17231C] pb-20 md:pb-0">
+      <Modal open={menu} onClose={() => setMenu(false)} title={t('admin.portal')}>
+        <div className="bg-[#183D2B] rounded-lg p-2">
+          <LanguageSwitcher />
+        </div>
+        {navGroups.map((group) => (
+          <section key={group.title}>
+            <h2 className="kicker">{group.title}</h2>
+            <nav className="menu-list">
+              {group.items.map((item) => (
+                <Link to={item.to} onClick={() => setMenu(false)} key={item.to} className="flex gap-2">
+                  <item.icon size={18} />
+                  {item.label}
+                </Link>
+              ))}
+            </nav>
+          </section>
+        ))}
+      </Modal>
       {/* Desktop Deep Forest Green Sidebar */}
       <aside
         className={`hidden md:flex ${
@@ -127,6 +147,8 @@ export function AdminLayout() {
                   <Link
                     key={item.to}
                     to={item.to}
+                    aria-current={active ? 'page' : undefined}
+                    aria-label={item.label}
                     title={item.label}
                     className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
                       active
@@ -160,6 +182,9 @@ export function AdminLayout() {
         {/* Sticky Admin Workspace Topbar */}
         <header className="sticky top-0 z-20 h-14 bg-[#FDFCF8]/95 backdrop-blur-md border-b border-[#E2DDD0] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2 text-xs">
+            <button className="md:hidden" aria-label="Menu" onClick={() => setMenu(true)}>
+              <Menu size={20} />
+            </button>
             <span className="text-[#17231C]/50 font-medium hidden sm:inline">{t('admin.portal')}</span>
             <span className="text-[#17231C]/35 hidden sm:inline">/</span>
             <span className="font-bold text-sm text-[#123B26] truncate">
@@ -168,6 +193,7 @@ export function AdminLayout() {
           </div>
           <div className="flex items-center gap-2.5 text-xs">
             <Link
+              aria-label="Storefront"
               to="/plants"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4CEC0] bg-white font-semibold text-[#17231C] hover:bg-[#F3EFE4] transition-colors"
             >
@@ -176,6 +202,7 @@ export function AdminLayout() {
             </Link>
             <button
               type="button"
+              aria-label={t('nav.logout')}
               onClick={logout}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#123B26] text-white font-semibold hover:bg-[#0B2618] transition-colors"
             >

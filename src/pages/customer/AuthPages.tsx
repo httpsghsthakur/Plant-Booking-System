@@ -1,3 +1,4 @@
+import { copy } from '../../i18n/copy';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -53,13 +54,19 @@ function OtpVerifyCard({
           <span>{title}</span>
         </p>
         <p className="text-[#17231C]/80">
-          Code sent to <strong>{challenge.maskedEmail}</strong>.{' '}
+          {copy('Code sent to', 'कोड भेजा गया')} <strong>{challenge.maskedEmail}</strong>.{' '}
           {expiresLeft > 0 ? (
             <span>
-              Expires in <strong>{mins}:{String(secs).padStart(2, '0')}</strong>.
+              {copy('Expires in', 'शेष समय')}{' '}
+              <strong>
+                {mins}:{String(secs).padStart(2, '0')}
+              </strong>
+              .
             </span>
           ) : (
-            <span className="text-red-700 font-bold">Code expired — request a new code below.</span>
+            <span className="text-red-700 font-bold">
+              {copy('Code expired — request a new code below.', 'कोड की अवधि समाप्त। नया कोड माँगें।')}
+            </span>
           )}
         </p>
       </div>
@@ -70,16 +77,23 @@ function OtpVerifyCard({
         </div>
       )}
       {error && (
-        <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+        <div
+          role="alert"
+          className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium"
+        >
           {error}
         </div>
       )}
 
       <div>
-        <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-          6-Digit Verification Code
+        <label
+          htmlFor="authpages-1"
+          className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+        >
+          {copy('6-Digit Verification Code', '6 अंकों का सत्यापन कोड')}
         </label>
         <input
+          id="authpages-1"
           type="text"
           inputMode="numeric"
           autoComplete="one-time-code"
@@ -102,12 +116,8 @@ function OtpVerifyCard({
       </button>
 
       <div className="flex items-center justify-between text-xs pt-1">
-        <button
-          type="button"
-          onClick={onBack}
-          className="text-[#17231C]/70 hover:underline font-semibold"
-        >
-          ← Back
+        <button type="button" onClick={onBack} className="text-[#17231C]/70 hover:underline font-semibold">
+          {copy('← Back', '← पीछे')}
         </button>
         <button
           type="button"
@@ -115,11 +125,7 @@ function OtpVerifyCard({
           onClick={onResend}
           className="text-[#14452B] font-bold hover:underline disabled:opacity-50 disabled:no-underline"
         >
-          {resending
-            ? 'Sending...'
-            : resendLeft > 0
-              ? `Resend code in ${resendLeft}s`
-              : 'Resend new code'}
+          {resending ? 'Sending...' : resendLeft > 0 ? `Resend code in ${resendLeft}s` : 'Resend new code'}
         </button>
       </div>
     </form>
@@ -168,7 +174,8 @@ export function LoginPage() {
         await supabaseSignIn(email, password);
         await refreshSession();
         const sessionData = await apiFetch<{ user: { isStaff: boolean } | null }>('/auth/session');
-        const redirect = searchParams.get('redirect');
+        const target = searchParams.get('redirect') || '';
+        const redirect = /^\/(account|booking)(\/|\?|$)/.test(target) ? target : '/account';
         navigate(sessionData.user?.isStaff ? '/admin' : redirect || '/account');
         return;
       }
@@ -227,7 +234,8 @@ export function LoginPage() {
         }),
       });
       await refreshSession();
-      const redirect = searchParams.get('redirect');
+      const target = searchParams.get('redirect') || '';
+      const redirect = /^\/(account|booking)(\/|\?|$)/.test(target) ? target : '/account';
       navigate(redirect || '/account');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Verification failed');
@@ -299,49 +307,64 @@ export function LoginPage() {
             resendLeft={resendLeft}
           />
         ) : (
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {error && (
-            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
-              {error}
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {error && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium"
+              >
+                {error}
+              </div>
+            )}
+            <div>
+              <label
+                htmlFor="authpages-2"
+                className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+              >
+                {t('auth.email')}
+              </label>
+              <input
+                id="authpages-2"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+              />
             </div>
-          )}
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-              {t('auth.email')}
-            </label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-              {t('auth.password')}
-            </label>
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full py-3 rounded-xl bg-[#14452B] text-white font-bold text-sm hover:bg-[#0F3822] disabled:opacity-60 transition-colors"
-          >
-            {submitting ? t('auth.signingIn') : t('auth.signIn')}
-          </button>
-        </form>
+            <div>
+              <label
+                htmlFor="authpages-3"
+                className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+              >
+                {t('auth.password')}
+              </label>
+              <input
+                id="authpages-3"
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14452B]"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-3 rounded-xl bg-[#14452B] text-white font-bold text-sm hover:bg-[#0F3822] disabled:opacity-60 transition-colors"
+            >
+              {submitting ? t('auth.signingIn') : t('auth.signIn')}
+            </button>
+          </form>
         )}
 
         <div className="flex justify-between text-xs font-semibold text-[#14452B] pt-2 border-t border-stone-200">
-          <Link to="/forgot-password" className="hover:underline">{t('auth.forgot')}</Link>
-          <Link to="/register" className="hover:underline">{t('auth.createLink')}</Link>
+          <Link to="/forgot-password" className="hover:underline">
+            {t('auth.forgot')}
+          </Link>
+          <Link to={'/register?' + searchParams.toString()} className="hover:underline">
+            {t('auth.createLink')}
+          </Link>
         </div>
       </div>
     </div>
@@ -349,6 +372,10 @@ export function LoginPage() {
 }
 
 export function RegisterPage() {
+  const [query] = useSearchParams();
+  const target = query.get('redirect') || '';
+  const afterRegister = /^\/(account|booking)(\/|\?|$)/.test(target) ? target : '/account';
+  const loginLink = '/login?redirect=' + encodeURIComponent(afterRegister);
   const navigate = useNavigate();
   const { t, i18n } = useTranslation();
   const { refreshSession } = useAuth();
@@ -389,7 +416,7 @@ export function RegisterPage() {
         const res = await supabaseSignUp(form);
         if (res.hasSession) {
           await refreshSession();
-          navigate('/account');
+          navigate(afterRegister);
         } else {
           setConfirmMessage(`Account created for ${res.email}! Check your email to confirm, then sign in.`);
         }
@@ -436,7 +463,7 @@ export function RegisterPage() {
         }),
       });
       await refreshSession();
-      navigate('/account');
+      navigate(afterRegister);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Verification failed');
     } finally {
@@ -487,7 +514,10 @@ export function RegisterPage() {
         </div>
 
         {error && (
-          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+          <div
+            role="alert"
+            className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium"
+          >
             {error}
           </div>
         )}
@@ -496,7 +526,10 @@ export function RegisterPage() {
           <div className="p-5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm space-y-3 text-center">
             <ShieldCheck className="w-7 h-7 mx-auto text-emerald-700" />
             <p className="text-xs">{confirmMessage}</p>
-            <Link to="/login" className="inline-block px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold">
+            <Link
+              to={loginLink}
+              className="inline-block px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold"
+            >
               {t('auth.signInArrow')}
             </Link>
           </div>
@@ -523,38 +556,86 @@ export function RegisterPage() {
         ) : (
           <form onSubmit={handleSubmit} className="space-y-3.5">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+              <label
+                htmlFor="authpages-4"
+                className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1"
+              >
                 {t('auth.fullName')}
               </label>
-              <input type="text" required value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm" />
+              <input
+                id="authpages-4"
+                type="text"
+                required
+                value={form.fullName}
+                onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
+              />
             </div>
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+              <label
+                htmlFor="authpages-5"
+                className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1"
+              >
                 {t('auth.email')}
               </label>
-              <input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm" />
+              <input
+                id="authpages-5"
+                type="email"
+                required
+                value={form.email}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
+              />
             </div>
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+              <label
+                htmlFor="authpages-6"
+                className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1"
+              >
                 {t('auth.mobile')}
               </label>
-              <input type="tel" required value={form.mobile} onChange={(e) => setForm({ ...form, mobile: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm" />
+              <input
+                id="authpages-6"
+                type="tel"
+                required
+                value={form.mobile}
+                onChange={(e) => setForm({ ...form, mobile: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
+              />
             </div>
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+              <label
+                htmlFor="authpages-7"
+                className="block text-xs font-bold uppercase tracking-wider text-[#17231C]/70 mb-1"
+              >
                 {t('auth.password')}
               </label>
-              <input type="password" required minLength={8} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm" />
+              <input
+                id="authpages-7"
+                type="password"
+                required
+                minLength={8}
+                value={form.password}
+                onChange={(e) => setForm({ ...form, password: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
+              />
               <p className="text-[11px] text-[#17231C]/60 mt-1">{t('auth.passwordHint')}</p>
             </div>
-            <button type="submit" disabled={submitting} className="w-full py-3 rounded-xl bg-[#14452B] text-white font-bold text-sm hover:bg-[#0F3822] disabled:opacity-60">
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-3 rounded-xl bg-[#14452B] text-white font-bold text-sm hover:bg-[#0F3822] disabled:opacity-60"
+            >
               {submitting ? t('auth.creating') : t('auth.createAccount')}
             </button>
           </form>
         )}
 
         <div className="text-center text-xs font-semibold text-[#14452B] pt-2 border-t border-stone-200">
-          {t('auth.alreadyHave')} <Link to="/login" className="hover:underline">{t('auth.signInArrow')}</Link>
+          {t('auth.alreadyHave')}{' '}
+          <Link to={loginLink} className="hover:underline">
+            {t('auth.signInArrow')}
+          </Link>
         </div>
       </div>
     </div>
@@ -581,16 +662,20 @@ export function VerifyEmailPage() {
   return (
     <div className="max-w-md mx-auto px-4 py-14">
       <div className="bg-white rounded-2xl border border-stone-200/90 shadow-sm p-7 space-y-4 text-center">
-        <h1 className="text-xl font-bold text-[#17231C]">Email Verification</h1>
+        <h1 className="text-xl font-bold text-[#17231C]">{copy('Email Verification', 'ईमेल सत्यापन')}</h1>
         {status === 'idle' && (
-          <button type="button" onClick={verify} className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white text-sm font-bold">
-            Confirm Email Verification
+          <button
+            type="button"
+            onClick={verify}
+            className="px-5 py-2.5 rounded-xl bg-[#14452B] text-white text-sm font-bold"
+          >
+            {copy('Confirm Email Verification', 'ईमेल सत्यापित करें')}
           </button>
         )}
         {message && <p className="text-sm">{message}</p>}
         {status === 'done' && (
           <Link to="/login" className="inline-block text-sm font-bold text-[#14452B] underline">
-            Go to Sign In →
+            {copy('Go to Sign In →', 'साइन इन करें →')}
           </Link>
         )}
       </div>
@@ -623,13 +708,29 @@ export function ForgotPasswordPage() {
     <div className="max-w-md mx-auto px-4 py-14">
       <form onSubmit={submit} className="bg-white rounded-2xl border border-stone-200/90 shadow-sm p-7 space-y-4">
         <h1 className="text-xl font-bold text-[#17231C]">{t('auth.forgotTitle')}</h1>
-        {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs">{err}</div>}
+        {err && (
+          <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs">
+            {err}
+          </div>
+        )}
         {done ? (
           <p className="text-sm text-emerald-800">{t('auth.resetSent')}</p>
         ) : (
           <>
-            <input type="email" required aria-label={t('auth.email')} placeholder={t('auth.email')} value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm" />
-            <button type="submit" disabled={submitting} className="w-full py-2.5 rounded-xl bg-[#14452B] text-white font-bold text-sm disabled:opacity-60">
+            <input
+              type="email"
+              required
+              aria-label={t('auth.email')}
+              placeholder={t('auth.email')}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
+            />
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-2.5 rounded-xl bg-[#14452B] text-white font-bold text-sm disabled:opacity-60"
+            >
               {submitting ? 'Sending...' : t('auth.sendReset')}
             </button>
           </>

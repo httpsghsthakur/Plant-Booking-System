@@ -102,7 +102,7 @@ export function AdminVarietiesPage() {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
-  const load = () => apiFetch<VarietyRow[]>('/admin/varieties').then(setVarieties);
+  const load = () => apiFetch<VarietyRow[]>('/admin/varieties').then(setVarieties).catch(e=>setErr(e.message));
   useEffect(() => {
     load();
   }, []);

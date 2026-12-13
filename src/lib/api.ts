@@ -1,3 +1,4 @@
+import { copy } from '../i18n/copy';
 import { getSupabaseAccessToken } from './supabase';
 
 export interface ApiResponse<T> {
@@ -84,9 +85,26 @@ async function rawFetch<T>(path: string, init?: RequestInit, genAtStart?: number
     throw new Error('Session changed');
   }
 
-  const json = (await res.json()) as ApiResponse<T>;
+  const hi = document.documentElement.lang === 'hi';
+  if (res.status === 401 && /^\/(admin|bookings|account|payments)\//.test(path + '/'))
+    window.dispatchEvent(new Event('session-expired'));
+  if (res.status === 403)
+    throw new Error(hi ? 'इस कार्य की अनुमति नहीं है।' : 'You do not have permission for this action.');
+  const json = (await res.json().catch(() => {
+    throw new Error(hi ? 'सेवा उपलब्ध नहीं है। पुनः प्रयास करें।' : 'Service unavailable. Please try again.');
+  })) as ApiResponse<T>;
   if (!res.ok || !json.ok) {
     throw new Error(json.error?.message ?? `Request failed (${res.status})`);
+  }
+  // The Express catalogue exposes a season ID. Rust also returns its status inline.
+  if (path === '/plants' || path.startsWith('/plants/')) {
+    const records = Array.isArray(json.data) ? json.data : [json.data];
+    if (records.some((p) => p?.currentSeasonId && !('currentSeasonStatus' in p))) {
+      const seasons = await apiFetch<Array<{ id: string; status: string }>>('/seasons', { cache: init?.cache });
+      for (const p of records)
+        if (p && !('currentSeasonStatus' in p))
+          p.currentSeasonStatus = seasons.find((s) => s.id === p.currentSeasonId)?.status ?? null;
+    }
   }
   return json.data as T;
 }
@@ -101,7 +119,7 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 
   const gen = sessionGeneration;
   const publicOnly = isPublicCacheable(path);
-  if (!publicOnly) {
+  if (!publicOnly || init?.cache === 'no-store') {
     // Never serve stale cached responses for authenticated/private routes (admin, bookings, payments, account).
     return rawFetch<T>(path, init, gen);
   }
@@ -159,7 +177,7 @@ export function formatInrFromPaise(paiseInput: string | number | bigint | null |
   const abs = negative ? -paise : paise;
   const rupees = abs / 100n;
   const rem = abs % 100n;
-  const formatted = rupees.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const formatted = rupees.toLocaleString('en-IN');
   const suffix = rem === 0n ? '' : `.${rem.toString().padStart(2, '0')}`;
   return `${negative ? '-' : ''}₹${formatted}${suffix}`;
 }
@@ -168,7 +186,7 @@ export function formatIstDateTime(iso: string | Date | null | undefined): string
   if (!iso) return '—';
   const d = typeof iso === 'string' ? new Date(iso) : iso;
   if (Number.isNaN(d.getTime())) return '—';
-  return `${d.toLocaleString('en-IN', {
+  return `${d.toLocaleString(document.documentElement.lang === 'hi' ? 'hi-IN' : 'en-IN', {
     timeZone: 'Asia/Kolkata',
     day: '2-digit',
     month: 'short',
@@ -183,7 +201,7 @@ export function formatIstDate(iso: string | Date | null | undefined): string {
   if (!iso) return '—';
   const d = typeof iso === 'string' ? new Date(iso) : iso;
   if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleDateString('en-IN', {
+  return d.toLocaleDateString(document.documentElement.lang === 'hi' ? 'hi-IN' : 'en-IN', {
     timeZone: 'Asia/Kolkata',
     day: '2-digit',
     month: 'short',
@@ -196,26 +214,26 @@ export function getBookingStatusDisplay(
   operationalHoldReason?: string | null,
 ): { label: string; tone: 'emerald' | 'amber' | 'red' | 'stone' } {
   if (operationalHoldReason === 'PAYMENT_REVERSED_REVIEW_REQUIRED') {
-    return { label: 'Payment reversed / needs review', tone: 'red' };
+    return { label: copy('Payment reversed / needs review', 'भुगतान वापस लिया गया / समीक्षा आवश्यक'), tone: 'red' };
   }
   if (operationalHoldReason === 'PAYMENT_REVERSED_AFTER_HANDOVER') {
-    return { label: 'Payment reversed after handover', tone: 'red' };
+    return { label: copy('Payment reversed after handover', 'सुपुर्दगी के बाद भुगतान वापस लिया गया'), tone: 'red' };
   }
   switch (bookingStatus) {
     case 'CONFIRMED':
-      return { label: 'Confirmed', tone: 'emerald' };
+      return { label: copy('Confirmed', 'पुष्टि हुई'), tone: 'emerald' };
     case 'AWAITING_ADVANCE':
-      return { label: 'Awaiting advance', tone: 'amber' };
+      return { label: copy('Awaiting advance', 'अग्रिम बाकी'), tone: 'amber' };
     case 'ADVANCE_UNDER_REVIEW':
-      return { label: 'Payment under review', tone: 'amber' };
+      return { label: copy('Payment under review', 'भुगतान की जाँच जारी'), tone: 'amber' };
     case 'EXPIRED':
-      return { label: 'Hold expired', tone: 'red' };
+      return { label: copy('Hold expired', 'आरक्षण समाप्त'), tone: 'red' };
     case 'CANCELLATION_REQUESTED':
-      return { label: 'Cancellation requested', tone: 'amber' };
+      return { label: copy('Cancellation requested', 'रद्द करने का अनुरोध'), tone: 'amber' };
     case 'CANCELLED':
-      return { label: 'Cancelled', tone: 'stone' };
+      return { label: copy('Cancelled', 'रद्द'), tone: 'stone' };
     case 'COMPLETED':
-      return { label: 'Completed', tone: 'emerald' };
+      return { label: copy('Completed', 'पूरा हुआ'), tone: 'emerald' };
     default:
       return { label: bookingStatus, tone: 'stone' };
   }
@@ -233,21 +251,21 @@ export function getPaymentStatusDisplay(
     opts?.deliveryPreference === 'TRANSPORTER_DELIVERY' &&
     (opts?.deliveryChargeStatus !== 'QUOTED' || opts?.deliveryChargePaise == null);
   if ((paymentStatus === 'FULLY_PAID' || paymentStatus === 'OVERPAID') && deliveryQuotePending) {
-    return 'Plant amount paid · delivery quote pending';
+    return copy('Plant amount paid · delivery quote pending', 'पौधों की राशि मिली · परिवहन शुल्क तय होना बाकी');
   }
   switch (paymentStatus) {
     case 'UNPAID':
-      return 'Unpaid';
+      return copy('Unpaid', 'भुगतान बाकी');
     case 'ADVANCE_PARTIALLY_PAID':
-      return 'Advance partially verified';
+      return copy('Advance partially verified', 'आंशिक अग्रिम सत्यापित');
     case 'ADVANCE_PAID':
-      return 'Advance verified (balance due)';
+      return copy('Advance verified (balance due)', 'अग्रिम सत्यापित (शेष देय)');
     case 'PARTIALLY_PAID':
-      return 'Partially paid (balance due)';
+      return copy('Partially paid (balance due)', 'आंशिक भुगतान (शेष देय)');
     case 'FULLY_PAID':
-      return 'Paid in full';
+      return copy('Paid in full', 'पूरा भुगतान');
     case 'OVERPAID':
-      return 'Overpaid (excess held)';
+      return copy('Overpaid (excess held)', 'अतिरिक्त राशि जमा');
     default:
       return paymentStatus;
   }
@@ -256,21 +274,21 @@ export function getPaymentStatusDisplay(
 export function getFulfilmentStatusDisplay(fulfilmentStatus: string): string {
   switch (fulfilmentStatus) {
     case 'NOT_STARTED':
-      return 'Not started';
+      return copy('Not started', 'शुरू नहीं हुआ');
     case 'PREPARING':
-      return 'Preparing / QC pending';
+      return copy('Preparing / QC pending', 'तैयारी / गुणवत्ता जाँच बाकी');
     case 'READY':
-      return 'Plants QC ready';
+      return copy('Plants QC ready', 'पौधे जाँच के बाद तैयार');
     case 'PARTIALLY_DISPATCHED':
-      return 'Partially dispatched';
+      return copy('Partially dispatched', 'आंशिक प्रेषण');
     case 'DISPATCHED':
-      return 'Dispatched';
+      return copy('Dispatched', 'भेजा गया');
     case 'DELIVERED':
-      return 'Delivered';
+      return copy('Delivered', 'पहुँचाया गया');
     case 'COLLECTED':
-      return 'Collected (Self-pickup)';
+      return copy('Collected (Self-pickup)', 'स्वयं लिया');
     case 'COMPLETED':
-      return 'Handover completed';
+      return copy('Handover completed', 'सुपुर्दगी पूरी');
     default:
       return fulfilmentStatus;
   }

@@ -1,3 +1,6 @@
+import { copy } from '../../i18n/copy';
+import { Retry } from '../../components/Feedback';
+import { HoldClock } from '../../components/BookingProgress';
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -9,7 +12,6 @@ import {
   FileText,
   Headphones,
   Home,
-  Leaf,
   MapPin,
   Megaphone,
   Plus,
@@ -27,11 +29,13 @@ import {
   getPaymentStatusDisplay,
 } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
-import { StatusBadge } from '../../components/Modal';
+
 import { BookingDocumentModal, BookingDocumentRecord } from '../../components/BookingDocumentModal';
 import { PaymentHelpCard } from '../../components/PaymentHelpCard';
 
 interface CustomerBooking {
+  outstandingPaise?: string;
+  netVerifiedPaise?: string;
   id: string;
   publicReference: string;
   bookingStatus: string;
@@ -64,6 +68,7 @@ export function AccountDashboardPage() {
   const { user } = useAuth();
   const { t, i18n } = useTranslation();
   const location = useLocation();
+  const [failed, setFailed] = useState(false);
   const [bookings, setBookings] = useState<CustomerBooking[]>([]);
   const [seasons, setSeasons] = useState<SeasonInfo[]>([]);
   const [tab, setTab] = useState<'ACTIVE' | 'COMPLETED' | 'CANCELLED'>('ACTIVE');
@@ -71,31 +76,30 @@ export function AccountDashboardPage() {
   const navigate = useNavigate();
 
   useEffect(() => {
-    Promise.all([
-      apiFetch<CustomerBooking[]>('/bookings').catch(() => []),
-      apiFetch<SeasonInfo[]>('/seasons').catch(() => []),
-    ])
+    Promise.all([apiFetch<CustomerBooking[]>('/bookings'), apiFetch<SeasonInfo[]>('/seasons').catch(() => [])])
       .then(([bList, sList]) => {
         setBookings(bList);
         setSeasons(sList);
       })
+      .catch(() => setFailed(true))
       .finally(() => setLoading(false));
   }, []);
 
+  if (failed) return <Retry />;
   const activeSeason = seasons[0];
   const activeBookings = bookings.filter(
-    (b) => b.bookingStatus !== 'COMPLETED' && b.bookingStatus !== 'CANCELLED' && b.bookingStatus !== 'EXPIRED'
+    (b) => b.bookingStatus !== 'COMPLETED' && b.bookingStatus !== 'CANCELLED' && b.bookingStatus !== 'EXPIRED',
   );
   const completedBookings = bookings.filter((b) => b.bookingStatus === 'COMPLETED');
   const cancelledBookings = bookings.filter(
-    (b) => b.bookingStatus === 'CANCELLED' || b.bookingStatus === 'EXPIRED'
+    (b) => b.bookingStatus === 'CANCELLED' || b.bookingStatus === 'EXPIRED',
   );
   const visibleBookings =
     tab === 'ACTIVE' ? activeBookings : tab === 'COMPLETED' ? completedBookings : cancelledBookings;
 
   const totalPlants = bookings.reduce(
     (sum, b) => sum + b.items.reduce((s, i) => s + Number(i.quantity || 0), 0),
-    0
+    0,
   );
   const totalValuePaise = bookings.reduce((sum, b) => sum + BigInt(b.totalPaise || '0'), 0n);
 
@@ -104,7 +108,7 @@ export function AccountDashboardPage() {
   const sidebarItems = [
     { to: '/account', label: t('nav.dashboard'), icon: Home },
     { to: '/account/bookings', label: t('nav.account'), icon: Sprout },
-    { to: '/account/profile', label: 'My Profile', icon: User },
+    { to: '/account/profile', label: copy('My Profile', 'मेरी प्रोफ़ाइल'), icon: User },
     { to: '/booking/checkout', label: t('nav.bookNow'), icon: Plus },
     { to: '/policies', label: t('nav.policies'), icon: FileText },
     { to: '/contact', label: t('nav.contact'), icon: Headphones },
@@ -116,7 +120,9 @@ export function AccountDashboardPage() {
       <aside className="hidden lg:flex w-64 flex-col bg-[#0F3822] text-white shrink-0 justify-between">
         <div className="p-4 space-y-6">
           <div className="px-2 py-1 border-b border-white/10 pb-4">
-            <p className="text-xs text-[#C5A46B] font-semibold uppercase tracking-wider">{t('account.portalTitle')}</p>
+            <p className="text-xs text-[#C5A46B] font-semibold uppercase tracking-wider">
+              {t('account.portalTitle')}
+            </p>
             <p className="text-sm font-bold truncate mt-0.5">{user?.fullName ?? 'Valued Grower'}</p>
           </div>
           <nav className="space-y-1">
@@ -139,8 +145,8 @@ export function AccountDashboardPage() {
           </nav>
         </div>
         <div className="p-4 border-t border-white/10 text-xs text-white/70">
-          <p className="font-semibold text-white">Quality Walnut Plants</p>
-          <p>from Kishtwar, J&amp;K</p>
+          <p className="font-semibold text-white">{copy('Quality Walnut Plants', 'अखरोट के पौधे')}</p>
+          <p>{copy('from Kishtwar, J&K', 'किश्तवाड़, जम्मू और कश्मीर से')}</p>
         </div>
       </aside>
 
@@ -173,12 +179,14 @@ export function AccountDashboardPage() {
                 {activeSeason ? `Pre-booking is ${activeSeason.status}` : 'Seasonal Walnut Pre-Booking'}
               </p>
               <p className="text-xs text-[#17231C]/75">
-                Confirm plants with 10% verified advance.
+                {copy('Confirm plants with 10% verified advance.', '10% अग्रिम के सत्यापन पर बुकिंग पक्की होती है।')}
                 {activeSeason && (
                   <>
                     {' '}
-                    | Booking: {new Date(activeSeason.bookingOpensAt).toLocaleDateString('en-IN')} –{' '}
-                    {new Date(activeSeason.bookingClosesAt).toLocaleDateString('en-IN')} | Dispatch:{' '}
+                    {copy('| Booking:', '· बुकिंग')}{' '}
+                    {new Date(activeSeason.bookingOpensAt).toLocaleDateString('en-IN')} –{' '}
+                    {new Date(activeSeason.bookingClosesAt).toLocaleDateString('en-IN')}{' '}
+                    {copy('| Dispatch:', '· प्रेषण')}{' '}
                     {new Date(activeSeason.expectedDispatchStart).toLocaleDateString('en-IN')} –{' '}
                     {new Date(activeSeason.expectedDispatchEnd).toLocaleDateString('en-IN')}
                   </>
@@ -205,12 +213,16 @@ export function AccountDashboardPage() {
           </div>
           <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
             <p className="text-xs text-[#17231C]/65">{t('account.totalPlants')}</p>
-            <p className="text-2xl font-bold text-[#17231C] mt-1 tabular-nums">{totalPlants.toLocaleString(locale)}</p>
+            <p className="text-2xl font-bold text-[#17231C] mt-1 tabular-nums">
+              {totalPlants.toLocaleString(locale)}
+            </p>
             <p className="text-[11px] text-[#17231C]/60 mt-0.5">{t('account.acrossBookings')}</p>
           </div>
           <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
             <p className="text-xs text-[#17231C]/65">{t('account.totalValue')}</p>
-            <p className="text-2xl font-bold text-[#17231C] mt-1 tabular-nums">{formatInrFromPaise(totalValuePaise)}</p>
+            <p className="text-2xl font-bold text-[#17231C] mt-1 tabular-nums">
+              {formatInrFromPaise(totalValuePaise)}
+            </p>
             <p className="text-[11px] text-[#17231C]/60 mt-0.5">{t('account.fixedPricing')}</p>
           </div>
           <div className="bg-white rounded-xl border border-[#214B35]/10 p-4">
@@ -233,8 +245,8 @@ export function AccountDashboardPage() {
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
           <div className="xl:col-span-8 bg-white rounded-xl border border-[#214B35]/10 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-bold text-base text-[#17231C]">My Bookings</h2>
-              <div className="flex gap-2 text-xs">
+              <h2 className="font-bold text-base text-[#17231C]">{copy('My Bookings', 'मेरी बुकिंग')}</h2>
+              <div className="flex flex-wrap gap-2 text-xs">
                 {(['ACTIVE', 'COMPLETED', 'CANCELLED'] as const).map((tKey) => (
                   <button
                     key={tKey}
@@ -245,25 +257,27 @@ export function AccountDashboardPage() {
                     }`}
                   >
                     {tKey === 'ACTIVE'
-                      ? `Active (${activeBookings.length})`
+                      ? `${copy('Active', 'सक्रिय')} (${activeBookings.length})`
                       : tKey === 'COMPLETED'
-                      ? `Completed (${completedBookings.length})`
-                      : `Cancelled (${cancelledBookings.length})`}
+                        ? `${copy('Completed', 'पूर्ण')} (${completedBookings.length})`
+                        : `${copy('Cancelled / expired', 'रद्द / समाप्त')} (${cancelledBookings.length})`}
                   </button>
                 ))}
               </div>
             </div>
 
             {loading ? (
-              <p className="text-sm text-[#17231C]/60">Loading bookings...</p>
+              <p className="text-sm text-[#17231C]/60">{copy('Loading bookings...', 'बुकिंग लोड हो रही हैं…')}</p>
             ) : visibleBookings.length === 0 ? (
               <div className="p-8 text-center bg-[#F5F7F5] rounded-xl space-y-3">
-                <p className="text-sm text-[#17231C]/70">No bookings in this view.</p>
+                <p className="text-sm text-[#17231C]/70">
+                  {copy('No bookings in this view.', 'यहाँ कोई बुकिंग नहीं है।')}
+                </p>
                 <Link
                   to="/plants"
                   className="inline-block px-4 py-2 rounded-lg bg-[#14452B] text-white text-xs font-semibold"
                 >
-                  Browse Walnut Plants
+                  {copy('Browse Walnut Plants', 'अखरोट के पौधे देखें')}
                 </Link>
               </div>
             ) : (
@@ -272,10 +286,13 @@ export function AccountDashboardPage() {
                   const qty = b.items.reduce((s, i) => s + Number(i.quantity || 0), 0);
                   const plantReadiness =
                     b.fulfilmentStatus === 'READY'
-                      ? 'Plants ready'
-                      : b.fulfilmentStatus === 'DISPATCHED' || b.fulfilmentStatus === 'DELIVERED' || b.fulfilmentStatus === 'COLLECTED' || b.fulfilmentStatus === 'COMPLETED'
+                      ? copy('Plants ready', 'पौधे तैयार')
+                      : b.fulfilmentStatus === 'DISPATCHED' ||
+                          b.fulfilmentStatus === 'DELIVERED' ||
+                          b.fulfilmentStatus === 'COLLECTED' ||
+                          b.fulfilmentStatus === 'COMPLETED'
                         ? b.fulfilmentStatus
-                        : 'Plants not ready';
+                        : copy('Plants not ready', 'पौधे तैयार नहीं हैं');
                   const needsAdvance = b.bookingStatus === 'AWAITING_ADVANCE' && b.paymentStatus === 'UNPAID';
                   const needsBalance =
                     b.bookingStatus === 'CONFIRMED' &&
@@ -300,29 +317,39 @@ export function AccountDashboardPage() {
                         <div>
                           <p className="font-bold text-sm text-[#123B26]">{b.publicReference}</p>
                           <p className="text-[11px] text-[#17231C]/65">
-                            {b.season.name} • {qty.toLocaleString()} plants
+                            {b.season.name} • {qty.toLocaleString()} {copy('plants', 'पौधे')}
                           </p>
                         </div>
                         <div className="text-right">
                           <p className="font-extrabold text-sm text-[#17231C] tabular-nums">
                             {formatInrFromPaise(b.totalPaise)}
                           </p>
-                          <StatusBadge status={b.bookingStatus} />
+                          {b.outstandingPaise != null && (
+                            <p className="text-xs">
+                              {i18n.language === 'hi' ? 'शेष' : 'Outstanding'} ·{' '}
+                              {formatInrFromPaise(b.outstandingPaise)}
+                            </p>
+                          )}
+                          <span className="text-xs font-bold text-[#183D2B]">
+                            {getBookingStatusDisplay(b.bookingStatus).label}
+                          </span>
                         </div>
                       </div>
 
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
                         <div className="bg-[#F6F3EA] rounded-lg px-2.5 py-1.5">
-                          <p className="text-[#17231C]/60">Payment</p>
-                          <p className="font-bold text-[#17231C]">{b.paymentStatus.replace(/_/g, ' ')}</p>
+                          <p className="text-[#17231C]/60">{copy('Payment', 'भुगतान')}</p>
+                          <p className="font-bold text-[#17231C]">{getPaymentStatusDisplay(b.paymentStatus)}</p>
                         </div>
                         <div className="bg-[#F6F3EA] rounded-lg px-2.5 py-1.5">
-                          <p className="text-[#17231C]/60">Plant Readiness</p>
+                          <p className="text-[#17231C]/60">{copy('Plant Readiness', 'पौधों की तैयारी')}</p>
                           <p className="font-bold text-[#17231C]">{plantReadiness}</p>
                         </div>
                         <div className="bg-[#F6F3EA] rounded-lg px-2.5 py-1.5 col-span-2 sm:col-span-1">
-                          <p className="text-[#17231C]/60">Dispatch / Pickup</p>
-                          <p className="font-bold text-[#17231C]">{b.fulfilmentStatus.replace(/_/g, ' ')}</p>
+                          <p className="text-[#17231C]/60">{copy('Dispatch / Pickup', 'प्रेषण / स्वयं लें')}</p>
+                          <p className="font-bold text-[#17231C]">
+                            {getFulfilmentStatusDisplay(b.fulfilmentStatus)}
+                          </p>
                         </div>
                       </div>
 
@@ -331,7 +358,7 @@ export function AccountDashboardPage() {
                           to={`/account/bookings/${b.id}`}
                           className="text-xs font-semibold text-[#123B26] hover:underline"
                         >
-                          View tracker &amp; ledger →
+                          {copy('View tracker & ledger →', 'स्थिति और लेनदेन देखें →')}
                         </Link>
                         {needsAdvance ? (
                           <Link
@@ -339,7 +366,7 @@ export function AccountDashboardPage() {
                             onClick={(e) => e.stopPropagation()}
                             className="px-3.5 py-1.5 rounded-lg bg-[#123B26] text-white text-xs font-bold hover:bg-[#0B2618]"
                           >
-                            Upload advance proof
+                            {copy('Upload advance proof', 'अग्रिम का प्रमाण भेजें')}
                           </Link>
                         ) : needsBalance ? (
                           <Link
@@ -347,7 +374,7 @@ export function AccountDashboardPage() {
                             onClick={(e) => e.stopPropagation()}
                             className="px-3.5 py-1.5 rounded-lg bg-[#C69D58] text-[#0B2618] text-xs font-bold hover:bg-[#d6b273]"
                           >
-                            Pay remaining balance
+                            {copy('Pay remaining balance', 'शेष राशि चुकाएँ')}
                           </Link>
                         ) : null}
                       </div>
@@ -362,34 +389,37 @@ export function AccountDashboardPage() {
             <div className="bg-white rounded-xl border border-[#214B35]/10 p-5 space-y-3">
               <h2 className="font-bold text-sm text-[#17231C] flex items-center gap-2">
                 <Calendar className="w-4 h-4 text-[#14452B]" />
-                Season Progress
+                {copy('Season Progress', 'सत्र की प्रगति')}
               </h2>
               <div className="grid grid-cols-3 gap-2 text-center text-[11px] pt-2">
                 <div className="p-2 rounded-lg bg-[#E7F2EA] text-[#14452B] font-semibold">
-                  1. Pre-Booking
+                  {copy('1. Pre-Booking', '1. प्री-बुकिंग')}
                   <div className="font-normal mt-0.5">{activeSeason?.status ?? '—'}</div>
                 </div>
                 <div className="p-2 rounded-lg bg-[#F5F7F5] text-[#17231C]/75 font-semibold">
-                  2. Preparation
-                  <div className="font-normal mt-0.5">Quality Check</div>
+                  {copy('2. Preparation', '2. तैयारी')}
+                  <div className="font-normal mt-0.5">{copy('Quality Check', 'गुणवत्ता जाँच')}</div>
                 </div>
                 <div className="p-2 rounded-lg bg-[#F5F7F5] text-[#17231C]/75 font-semibold">
-                  3. Dispatch
-                  <div className="font-normal mt-0.5">100% Paid</div>
+                  {copy('3. Dispatch', '3. प्रेषण')}
+                  <div className="font-normal mt-0.5">{copy('100% Paid', 'पूरा भुगतान')}</div>
                 </div>
               </div>
             </div>
 
             <div className="bg-white rounded-xl border border-[#214B35]/10 p-5 space-y-3">
-              <h2 className="font-bold text-sm text-[#17231C]">Need Help?</h2>
+              <h2 className="font-bold text-sm text-[#17231C]">{copy('Need Help?', 'मदद चाहिए?')}</h2>
               <p className="text-xs text-[#17231C]/70">
-                For booking, payment verification, or delivery queries, contact Kishtwar Gold Nuts LLP support.
+                {copy(
+                  'For booking, payment verification, or delivery queries, contact Kishtwar Gold Nuts LLP support.',
+                  'बुकिंग, भुगतान सत्यापन या वितरण के लिए नर्सरी से संपर्क करें।',
+                )}
               </p>
               <Link
                 to="/contact"
                 className="block text-center w-full py-2 rounded-lg border border-[#214B35]/20 text-xs font-semibold text-[#14452B] hover:bg-[#F5F7F5]"
               >
-                Contact Support
+                {copy('Contact Support', 'सहायता लें')}
               </Link>
             </div>
           </div>
@@ -406,6 +436,9 @@ interface BookingDetailResponse {
     bookingStatus: string;
     paymentStatus: string;
     fulfilmentStatus: string;
+    createdAt?: string;
+    confirmedAt?: string;
+    refundStatus?: string;
     operationalHoldReason?: string | null;
     reservationExpiresAt?: string;
     deliveryPreference?: string;
@@ -423,7 +456,19 @@ interface BookingDetailResponse {
       title?: string | null;
       titleHi?: string | null;
     } | null;
-    items: Array<{ id: string; varietyNameSnapshot: string; quantity: number; unitPricePaise: string; lineTotalPaise: string }>;
+    items: Array<{
+      id: string;
+      varietyNameSnapshot: string;
+      quantity: number;
+      unitPricePaise: string;
+      lineTotalPaise: string;
+    }>;
+    paymentAllocations?: Array<{
+      allocatedPaise: string;
+      payment: NonNullable<BookingDetailResponse['booking']['payments']>[number] & {
+        verifiedAmountPaise?: string;
+      };
+    }>;
     payments?: Array<{
       id: string;
       publicReference: string;
@@ -432,13 +477,20 @@ interface BookingDetailResponse {
       status: string;
       claimedAmountPaise: string;
       currentlyCreditedPaise: string;
+      verifiedAt?: string;
       verificationNotes?: string | null;
       clarificationReason?: string | null;
       paymentDate?: string;
       createdAt: string;
     }>;
     documents: BookingDocumentRecord[];
-    dispatches: Array<{ id: string; publicReference: string; trackingReference: string | null; vehicleNumber: string | null }>;
+    dispatches: Array<{
+      dispatchDate?: string;
+      id: string;
+      publicReference: string;
+      trackingReference: string | null;
+      vehicleNumber: string | null;
+    }>;
   };
   paymentSummary: {
     subtotalPaise?: string;
@@ -462,36 +514,113 @@ export function AccountBookingDetailPage() {
   const { t, i18n } = useTranslation();
   const { user } = useAuth();
   const [data, setData] = useState<BookingDetailResponse | null>(null);
+  const hi = i18n.language === 'hi';
+  const [failed, setFailed] = useState(false);
+  const [cancelError, setCancelError] = useState('');
+  const [busy, setBusy] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelMsg, setCancelMsg] = useState('');
   const [activeDoc, setActiveDoc] = useState<BookingDocumentRecord | null>(null);
 
   useEffect(() => {
     if (!bookingId) return;
-    apiFetch<BookingDetailResponse>(`/bookings/${bookingId}`).then(setData);
+    apiFetch<BookingDetailResponse>(`/bookings/${bookingId}`)
+      .then((result) => {
+        const booking = result.booking;
+        if (!booking.payments && booking.paymentAllocations) {
+          booking.payments = booking.paymentAllocations.map(({ payment, allocatedPaise }) => {
+            const verified = BigInt(payment.verifiedAmountPaise ?? 0);
+            const credited =
+              payment.status === 'VERIFIED'
+                ? verified < BigInt(allocatedPaise)
+                  ? verified
+                  : BigInt(allocatedPaise)
+                : 0n;
+            return { ...payment, currentlyCreditedPaise: credited.toString() };
+          });
+        }
+        setData(result);
+      })
+      .catch(() => setFailed(true));
   }, [bookingId]);
 
-  if (!data) return <div className="max-w-5xl mx-auto p-6 text-sm">Loading booking details...</div>;
+  if (failed) return <Retry />;
+  if (!data) return <div className="skeleton" />;
   const { booking, paymentSummary } = data;
   const remainingPct = Math.max(0, 100 - paymentSummary.paidPercent);
   const bStatusDisp = getBookingStatusDisplay(booking.bookingStatus, booking.operationalHoldReason);
-  const needsUpdatePay = booking.payments?.find((p) => p.status === 'NEEDS_CLARIFICATION' || p.status === 'REJECTED');
+  const needsUpdatePay = booking.payments?.find(
+    (p) => p.status === 'NEEDS_CLARIFICATION' || p.status === 'REJECTED',
+  );
 
-  const steps = [
-    { label: 'Booked (Advance Paid)', done: booking.bookingStatus === 'CONFIRMED' || booking.bookingStatus === 'COMPLETED' },
-    { label: 'Preparing Plants', done: ['PREPARING', 'READY', 'PARTIALLY_DISPATCHED', 'DISPATCHED', 'DELIVERED', 'COMPLETED'].includes(booking.fulfilmentStatus) },
-    { label: 'Final Payment', done: paymentSummary.dispatchFinanciallyEligible },
-    { label: 'Ready for Dispatch', done: ['READY', 'PARTIALLY_DISPATCHED', 'DISPATCHED', 'DELIVERED', 'COMPLETED'].includes(booking.fulfilmentStatus) },
-    { label: 'Dispatched', done: ['DISPATCHED', 'DELIVERED', 'COLLECTED', 'COMPLETED'].includes(booking.fulfilmentStatus) },
-  ];
+  const events = (booking.payments || []).flatMap((p) => [
+    {
+      id: p.id,
+      at: p.createdAt,
+      label: hi ? 'भुगतान दर्ज' : 'Transfer reported',
+      value:
+        p.publicReference +
+        ' · ' +
+        formatInrFromPaise(p.claimedAmountPaise) +
+        ' · ' +
+        p.status.replaceAll('_', ' '),
+    },
+    ...(p.verifiedAt
+      ? [
+          {
+            id: p.id + '-verified',
+            at: p.verifiedAt,
+            label: hi ? 'भुगतान की जाँच' : 'Verification',
+            value:
+              p.publicReference +
+              ' · ' +
+              (hi ? 'वर्तमान जमा ' : 'Current credit ') +
+              formatInrFromPaise(p.currentlyCreditedPaise),
+          },
+        ]
+      : []),
+  ]);
+  if (booking.createdAt)
+    events.push({
+      id: 'created',
+      at: booking.createdAt,
+      label: hi ? 'आरक्षण बनाया गया' : 'Reservation created',
+      value: booking.publicReference,
+    });
+  if (booking.confirmedAt)
+    events.push({
+      id: 'confirmed',
+      at: booking.confirmedAt,
+      label: hi ? 'बुकिंग की पुष्टि' : 'Pre-booking confirmed',
+      value: booking.publicReference,
+    });
+  for (const d of booking.dispatches)
+    if (d.dispatchDate)
+      events.push({ id: d.id, at: d.dispatchDate, label: hi ? 'प्रेषण' : 'Dispatch', value: d.publicReference });
+  events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
   const requestCancellation = async () => {
-    if (!cancelReason.trim()) return;
-    await apiFetch(`/bookings/${booking.id}/cancellation-request`, {
-      method: 'POST',
-      body: JSON.stringify({ reason: cancelReason }),
-    });
-    setCancelMsg('Cancellation request submitted for administrative review.');
+    if (
+      !cancelReason.trim() ||
+      busy ||
+      !window.confirm(hi ? 'रद्द करने का अनुरोध भेजें?' : 'Submit this cancellation request for review?')
+    )
+      return;
+    setBusy(true);
+    setCancelError('');
+    try {
+      await apiFetch(`/bookings/${booking.id}/cancellation-request`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: cancelReason }),
+      });
+      setCancelMsg(
+        hi ? 'अनुरोध समीक्षा के लिए भेजा गया।' : 'Cancellation request submitted for administrative review.',
+      );
+    } catch (e) {
+      setCancelError(e instanceof Error ? e.message : 'Request failed');
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -499,8 +628,11 @@ export function AccountBookingDetailPage() {
       <div className="bg-white rounded-2xl border border-[#214B35]/15 p-6 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-bold text-[#17231C]">Booking #{booking.publicReference}</h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl sm:text-2xl font-bold text-[#17231C]">
+                {copy('Booking #', 'बुकिंग #')}
+                {booking.publicReference}
+              </h1>
               <span
                 className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
                   bStatusDisp.tone === 'emerald'
@@ -515,26 +647,28 @@ export function AccountBookingDetailPage() {
             </div>
             <p className="text-xs text-[#17231C]/65 mt-0.5">
               {booking.season.name}
-              {booking.reservationExpiresAt && booking.bookingStatus !== 'CONFIRMED' && (
-                <span className="ml-2 font-semibold text-amber-800">
-                  • Hold expires: {formatIstDateTime(booking.reservationExpiresAt)}
-                </span>
+              {booking.reservationExpiresAt && booking.bookingStatus === 'AWAITING_ADVANCE' && (
+                <HoldClock expires={booking.reservationExpiresAt} />
               )}
             </p>
           </div>
           <Link to="/account" className="text-xs font-semibold text-[#14452B] hover:underline">
-            ← Back to Dashboard
+            {copy('← Back to Dashboard', '← डैशबोर्ड')}
           </Link>
         </div>
 
         {/* Three separate status indicators */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div className="p-3 rounded-xl bg-[#F5F7F5] border border-[#214B35]/10">
-            <p className="text-[#17231C]/60 uppercase font-bold text-[10px]">Booking Status</p>
+            <p className="text-[#17231C]/60 uppercase font-bold text-[10px]">
+              {copy('Booking Status', 'बुकिंग की स्थिति')}
+            </p>
             <p className="font-bold text-sm mt-0.5">{bStatusDisp.label}</p>
           </div>
           <div className="p-3 rounded-xl bg-[#F5F7F5] border border-[#214B35]/10">
-            <p className="text-[#17231C]/60 uppercase font-bold text-[10px]">Payment Status</p>
+            <p className="text-[#17231C]/60 uppercase font-bold text-[10px]">
+              {copy('Payment Status', 'भुगतान की स्थिति')}
+            </p>
             <p className="font-bold text-sm mt-0.5">
               {getPaymentStatusDisplay(booking.paymentStatus, {
                 deliveryPreference: booking.deliveryPreference,
@@ -544,15 +678,21 @@ export function AccountBookingDetailPage() {
             </p>
           </div>
           <div className="p-3 rounded-xl bg-[#F5F7F5] border border-[#214B35]/10">
-            <p className="text-[#17231C]/60 uppercase font-bold text-[10px]">Plant Readiness / Handover</p>
+            <p className="text-[#17231C]/60 uppercase font-bold text-[10px]">
+              {copy('Plant Readiness / Handover', 'पौधों की तैयारी / सुपुर्दगी')}
+            </p>
             <p className="font-bold text-sm mt-0.5">{getFulfilmentStatusDisplay(booking.fulfilmentStatus)}</p>
           </div>
         </div>
 
         {/* Prominent Receipt / Permanent Invoice Banner right after Confirmation */}
         {(() => {
-          const activePerm = booking.documents?.find((d) => d.documentType === 'PERMANENT_INVOICE' && d.status === 'ACTIVE');
-          const activeTemp = booking.documents?.find((d) => d.documentType === 'TEMPORARY_ADVANCE_RECEIPT' && d.status === 'ACTIVE');
+          const activePerm = booking.documents?.find(
+            (d) => d.documentType === 'PERMANENT_INVOICE' && d.status === 'ACTIVE',
+          );
+          const activeTemp = booking.documents?.find(
+            (d) => d.documentType === 'TEMPORARY_ADVANCE_RECEIPT' && d.status === 'ACTIVE',
+          );
           const primaryDoc = activePerm || activeTemp;
           if (!primaryDoc) return null;
           const isPerm = primaryDoc.documentType === 'PERMANENT_INVOICE';
@@ -575,7 +715,8 @@ export function AccountBookingDetailPage() {
                       : 'Booking Confirmed — Temporary 10% Advance Receipt Ready'}
                   </p>
                   <p className="text-xs text-[#17231C]/80 mt-0.5">
-                    Document <span className="font-mono font-bold">{primaryDoc.documentNumber}</span>
+                    {copy('Document', 'दस्तावेज़')}{' '}
+                    <span className="font-mono font-bold">{primaryDoc.documentNumber}</span>
                     {!isPerm && ' • Permanent Invoice will be generated once 100% payment is verified.'}
                   </p>
                 </div>
@@ -596,44 +737,62 @@ export function AccountBookingDetailPage() {
           <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="font-bold">
-                {needsUpdatePay.status === 'NEEDS_CLARIFICATION' ? 'Clarification requested on payment proof' : 'Payment proof rejected'} ({needsUpdatePay.publicReference})
+                {needsUpdatePay.status === 'NEEDS_CLARIFICATION'
+                  ? 'Clarification requested on payment proof'
+                  : 'Payment proof rejected'}{' '}
+                ({needsUpdatePay.publicReference})
               </p>
-              <p>{needsUpdatePay.clarificationReason ?? needsUpdatePay.verificationNotes ?? 'Please upload an updated proof.'}</p>
+              <p>
+                {needsUpdatePay.clarificationReason ??
+                  needsUpdatePay.verificationNotes ??
+                  'Please upload an updated proof.'}
+              </p>
             </div>
-            <Link to={`/booking/payment/${booking.id}`} className="px-3.5 py-2 rounded-lg bg-[#14452B] text-white font-semibold">
-              Update proof
+            <Link
+              to={`/booking/payment/${booking.id}`}
+              className="px-3.5 py-2 rounded-lg bg-[#14452B] text-white font-semibold"
+            >
+              {copy('Update proof', 'प्रमाण बदलें')}
             </Link>
           </div>
         )}
 
-        {/* 5-step horizontal progress stepper */}
-        <div className="grid grid-cols-5 gap-2 text-center text-[11px]">
-          {steps.map((s) => (
-            <div key={s.label} className="flex flex-col items-center gap-1.5">
-              <div
-                className={`w-7 h-7 rounded-full flex items-center justify-center border ${
-                  s.done ? 'bg-[#14452B] border-[#14452B] text-white' : 'bg-white border-[#214B35]/25 text-[#17231C]/40'
-                }`}
-              >
-                <CheckCircle2 className="w-4 h-4" />
-              </div>
-              <span className={s.done ? 'font-semibold text-[#14452B]' : 'text-[#17231C]/60'}>{s.label}</span>
-            </div>
-          ))}
-        </div>
-
+        <section className="space-y-4">
+          <h2 className="font-bold">{hi ? 'बुकिंग का इतिहास' : 'Booking history'}</h2>
+          <ol className="timeline">
+            {events.map((event) => (
+              <li key={event.id}>
+                <small>{formatIstDateTime(event.at)}</small>
+                <strong>{event.label}</strong>
+                {event.value}
+              </li>
+            ))}
+          </ol>
+          {booking.refundStatus && (
+            <p>
+              {hi ? 'धनवापसी' : 'Refund'} · {booking.refundStatus}
+            </p>
+          )}
+          <p className="text-sm">
+            {hi
+              ? 'बुकिंग की पुष्टि और पौधों की तैयारी के बाद भी प्रेषण के लिए पूरे भुगतान का सत्यापन और नर्सरी की अनुमति आवश्यक है।'
+              : 'Dispatch requires verified full payment and nursery authorisation. Booking confirmation and plant readiness are separate checks.'}
+          </p>
+        </section>
         {/* 3-Column Card Row: Payment Summary, Payment Proof, Dispatch & Delivery */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="rounded-xl bg-[#F5F7F5] border border-[#214B35]/10 p-4 space-y-2.5 text-sm">
             <h2 className="font-bold text-[#14452B] flex items-center gap-1.5">
-              <CreditCard className="w-4 h-4" /> Payment Summary
+              <CreditCard className="w-4 h-4" /> {copy('Payment Summary', 'भुगतान का विवरण')}
             </h2>
             <div className="flex justify-between text-xs">
-              <span>Plant Subtotal</span>
-              <span className="font-semibold">{formatInrFromPaise(paymentSummary.subtotalPaise || paymentSummary.totalPaise)}</span>
+              <span>{copy('Plant Subtotal', 'पौधों की कुल राशि')}</span>
+              <span className="font-semibold">
+                {formatInrFromPaise(paymentSummary.subtotalPaise || paymentSummary.totalPaise)}
+              </span>
             </div>
             <div className="flex justify-between text-xs">
-              <span>Delivery Charge</span>
+              <span>{copy('Delivery Charge', 'परिवहन शुल्क')}</span>
               <span className="font-semibold">
                 {booking.deliveryPreference === 'SELF_PICKUP'
                   ? 'Self-Pickup (₹0)'
@@ -650,29 +809,41 @@ export function AccountBookingDetailPage() {
             </div>
             <div className="flex justify-between text-xs">
               <span>{t('booking.advancePaid')}</span>
-              <span className="font-bold text-[#14452B]">{formatInrFromPaise(paymentSummary.netVerifiedPaise)}</span>
+              <span className="font-bold text-[#14452B]">
+                {formatInrFromPaise(paymentSummary.netVerifiedPaise)}
+              </span>
             </div>
             <div className="flex justify-between text-xs">
               <span>{t('booking.remainingPayment')}</span>
-              <span className="font-bold text-amber-800">{formatInrFromPaise(paymentSummary.outstandingPaise)}</span>
+              <span className="font-bold text-amber-800">
+                {formatInrFromPaise(paymentSummary.outstandingPaise)}
+              </span>
             </div>
             <div className="w-full h-2.5 rounded-full bg-white overflow-hidden border border-[#214B35]/15">
               <div className="h-full bg-[#14452B]" style={{ width: `${paymentSummary.paidPercent}%` }} />
             </div>
             <p className="text-[11px] font-semibold text-[#14452B]">
-              {paymentSummary.paidPercent}% paid — {remainingPct}% remaining
+              {paymentSummary.paidPercent}
+              {copy('% paid —', '% भुगतान —')} {remainingPct}
+              {copy('% remaining', '% शेष')}
             </p>
             {BigInt(paymentSummary.outstandingPaise) === 0n &&
               paymentSummary.balancePaymentEligible !== false &&
               booking.fulfilmentStatus !== 'DISPATCHED' &&
               booking.fulfilmentStatus !== 'DELIVERED' && (
-              <p className="text-[11px] text-[#123B26] bg-[#EBF2ED] border border-[#D4E2D8] rounded-lg px-2.5 py-1.5">
-                Full payment verified. We&apos;ll notify you when your plants are ready and dispatch or pickup is authorized.
-              </p>
-            )}
+                <p className="text-[11px] text-[#123B26] bg-[#EBF2ED] border border-[#D4E2D8] rounded-lg px-2.5 py-1.5">
+                  {copy(
+                    "Full payment verified. We'll notify you when your plants are ready and dispatch or pickup is authorized.",
+                    'पूरा भुगतान सत्यापित है। पौधे तैयार होने और प्रेषण या स्वयं लेने की अनुमति मिलने पर सूचना मिलेगी।',
+                  )}
+                </p>
+              )}
             {paymentSummary.balancePaymentEligible === false ? (
               <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] font-semibold text-amber-900">
-                Delivery charge pending — remaining balance payment unlocks once our team quotes shipment weight &amp; destination freight.
+                {copy(
+                  'Delivery charge pending — remaining balance payment unlocks once our team quotes shipment weight & destination freight.',
+                  'परिवहन शुल्क तय होने के बाद शेष भुगतान कर सकेंगे।',
+                )}
               </div>
             ) : BigInt(paymentSummary.outstandingPaise) > 0n ? (
               <Link
@@ -711,7 +882,10 @@ export function AccountBookingDetailPage() {
               </div>
             ) : (
               <p className="text-[11px] text-[#17231C]/70 bg-white border border-stone-200 rounded-lg px-2.5 py-2">
-                Temporary 10% Advance Receipt is generated only after an admin verifies your 10%+ advance payment. Permanent Invoice is issued upon 100% verification.
+                {copy(
+                  'Temporary 10% Advance Receipt is generated only after an admin verifies your 10%+ advance payment. Permanent Invoice is issued upon 100% verification.',
+                  '10% या अधिक अग्रिम के सत्यापन पर अस्थायी रसीद और पूरे भुगतान के सत्यापन पर अंतिम बिल जारी होता है।',
+                )}
               </p>
             )}
           </div>
@@ -719,7 +893,7 @@ export function AccountBookingDetailPage() {
           <div className="rounded-xl bg-[#F5F7F5] border border-[#214B35]/10 p-4 flex flex-col justify-between text-xs space-y-3">
             <div>
               <h2 className="font-bold text-sm text-[#14452B] flex items-center gap-1.5 mb-1">
-                <UploadCloud className="w-4 h-4" /> Payment Proof
+                <UploadCloud className="w-4 h-4" /> {copy('Payment Proof', 'भुगतान का प्रमाण')}
               </h2>
               <p className="text-[#17231C]/70">
                 {BigInt(paymentSummary.outstandingPaise) <= 0n
@@ -737,8 +911,12 @@ export function AccountBookingDetailPage() {
                 className="border-2 border-dashed border-[#214B35]/25 rounded-xl p-5 text-center hover:bg-white transition-colors space-y-1"
               >
                 <UploadCloud className="w-6 h-6 mx-auto text-[#14452B]" />
-                <p className="font-semibold text-[#14452B]">Click to upload payment screenshot</p>
-                <p className="text-[11px] text-[#17231C]/60">JPG, PNG, WEBP, PDF (Max 10 MB)</p>
+                <p className="font-semibold text-[#14452B]">
+                  {copy('Click to upload payment screenshot', 'भुगतान का स्क्रीनशॉट अपलोड करें')}
+                </p>
+                <p className="text-[11px] text-[#17231C]/60">
+                  {copy('JPG, PNG, WEBP, PDF (Max 10 MB)', 'JPG, PNG, WEBP, PDF (अधिकतम 10 MB)')}
+                </p>
               </Link>
             ) : (
               <div className="rounded-xl bg-white border border-[#214B35]/15 p-4 text-center text-[#14452B] font-semibold">
@@ -749,12 +927,12 @@ export function AccountBookingDetailPage() {
 
           <div className="rounded-xl bg-[#F5F7F5] border border-[#214B35]/10 p-4 space-y-2.5 text-xs">
             <h2 className="font-bold text-sm text-[#14452B] flex items-center gap-1.5">
-              <Truck className="w-4 h-4" /> Dispatch &amp; Delivery
+              <Truck className="w-4 h-4" /> {copy('Dispatch & Delivery', 'प्रेषण और वितरण')}
             </h2>
             <div className="flex items-start gap-2">
               <Calendar className="w-4 h-4 text-[#14452B] shrink-0 mt-0.5" />
               <div>
-                <p className="font-semibold">Expected Dispatch Window</p>
+                <p className="font-semibold">{copy('Expected Dispatch Window', 'अनुमानित प्रेषण अवधि')}</p>
                 <p className="text-[#17231C]/75">
                   {new Date(booking.season.expectedDispatchStart).toLocaleDateString('en-IN')} –{' '}
                   {new Date(booking.season.expectedDispatchEnd).toLocaleDateString('en-IN')}
@@ -765,7 +943,7 @@ export function AccountBookingDetailPage() {
               <div className="flex items-start gap-2">
                 <Bell className="w-4 h-4 text-[#14452B] shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-semibold">Final Payment Deadline</p>
+                  <p className="font-semibold">{copy('Final Payment Deadline', 'अंतिम भुगतान की समय सीमा')}</p>
                   <p className="text-[#17231C]/75">
                     {new Date(booking.season.finalPaymentDeadline).toLocaleDateString('en-IN')}
                   </p>
@@ -775,19 +953,23 @@ export function AccountBookingDetailPage() {
             <div className="p-2.5 rounded-lg bg-white border border-[#214B35]/10 text-[11px] text-[#17231C]/75">
               {paymentSummary.dispatchFinanciallyEligible
                 ? t('booking.clearedForDispatch')
-                : 'Dispatch will be initiated after 100% payment verification and plant readiness.'}
+                : copy(
+                    'Dispatch will be initiated after 100% payment verification and plant readiness.',
+                    'पूरा भुगतान सत्यापित होने और पौधे तैयार होने के बाद प्रेषण की अनुमति आवश्यक है।',
+                  )}
             </div>
           </div>
         </div>
 
         {/* Line items */}
         <div>
-          <h2 className="font-bold text-sm text-[#14452B] mb-2">Plants Booked</h2>
+          <h2 className="font-bold text-sm text-[#14452B] mb-2">{copy('Plants Booked', 'बुक किए गए पौधे')}</h2>
           <div className="divide-y divide-[#214B35]/10 text-sm">
             {booking.items.map((item) => (
               <div key={item.id} className="py-2 flex justify-between">
                 <span>
-                  {item.varietyNameSnapshot} × {item.quantity} ({formatInrFromPaise(item.unitPricePaise)}/plant)
+                  {item.varietyNameSnapshot} × {item.quantity} ({formatInrFromPaise(item.unitPricePaise)}
+                  {copy('/plant)', '/पौधा)')}
                 </span>
                 <span className="font-semibold">{formatInrFromPaise(item.lineTotalPaise)}</span>
               </div>
@@ -812,7 +994,7 @@ export function AccountBookingDetailPage() {
                     {i18n.language === 'hi' ? 'पुष्ट बुकिंग अंतिम है' : 'Confirmed Booking Policy'}
                   </h2>
                   <span className="px-2 py-0.5 rounded bg-stone-100 font-mono text-[11px] font-semibold">
-                    Policy Accepted: {pvCode}
+                    {copy('Policy Accepted:', 'स्वीकृत नीति')} {pvCode}
                   </span>
                 </div>
                 <p className="leading-relaxed">
@@ -824,7 +1006,11 @@ export function AccountBookingDetailPage() {
             );
           }
 
-          if (booking.bookingStatus === 'CANCELLED' || booking.bookingStatus === 'COMPLETED' || booking.bookingStatus === 'EXPIRED') {
+          if (
+            booking.bookingStatus === 'CANCELLED' ||
+            booking.bookingStatus === 'COMPLETED' ||
+            booking.bookingStatus === 'EXPIRED'
+          ) {
             return null;
           }
 
@@ -836,10 +1022,10 @@ export function AccountBookingDetailPage() {
                     ? 'Request Cancellation (v1.0 Staff Review)'
                     : isUnknownPolicy
                       ? 'Historical Order Review Request'
-                      : 'Cancel Unconfirmed Hold'}
+                      : copy('Cancel Unconfirmed Hold', 'अपुष्ट आरक्षण रद्द करें')}
                 </h2>
                 <span className="px-2 py-0.5 rounded bg-stone-100 font-mono text-[11px] font-semibold">
-                  Policy: {pvCode ?? 'Not Recorded (Staff Review)'}
+                  {copy('Policy:', 'नीति')} {pvCode ?? 'Not Recorded (Staff Review)'}
                 </span>
               </div>
               <p className="text-xs text-[#17231C]/75">
@@ -849,13 +1035,19 @@ export function AccountBookingDetailPage() {
                     ? 'No online policy acceptance version was recorded for this order. Submitting a request routes it to nursery staff for manual review.'
                     : 'Unconfirmed holds without verified 10% advance can be released below.'}
               </p>
+              {cancelError && (
+                <p role="alert" className="text-red-800">
+                  {cancelError}
+                </p>
+              )}
               {cancelMsg ? (
                 <p className="text-xs text-emerald-800 font-semibold">{cancelMsg}</p>
               ) : (
                 <div className="flex gap-2">
                   <input
                     type="text"
-                    placeholder="Reason for request..."
+                    aria-label={hi ? 'कारण' : 'Request reason'}
+                    placeholder={hi ? 'कारण' : 'Reason for request...'}
                     value={cancelReason}
                     onChange={(e) => setCancelReason(e.target.value)}
                     className="flex-1 px-3 py-1.5 rounded-lg border border-[#214B35]/25 text-sm"
@@ -865,7 +1057,7 @@ export function AccountBookingDetailPage() {
                     onClick={requestCancellation}
                     className="px-4 py-1.5 rounded-lg border border-red-300 text-red-700 text-xs font-semibold hover:bg-red-50"
                   >
-                    Submit Request
+                    {copy('Submit Request', 'अनुरोध भेजें')}
                   </button>
                 </div>
               )}
@@ -1005,7 +1197,7 @@ export function AccountProfilePage() {
   const sidebarItems = [
     { to: '/account', label: t('nav.dashboard'), icon: Home },
     { to: '/account/bookings', label: t('nav.account'), icon: Sprout },
-    { to: '/account/profile', label: 'My Profile', icon: User },
+    { to: '/account/profile', label: copy('My Profile', 'मेरी प्रोफ़ाइल'), icon: User },
     { to: '/booking/checkout', label: t('nav.bookNow'), icon: Plus },
     { to: '/policies', label: t('nav.policies'), icon: FileText },
     { to: '/contact', label: t('nav.contact'), icon: Headphones },
@@ -1016,7 +1208,9 @@ export function AccountProfilePage() {
       <aside className="hidden lg:flex w-64 flex-col bg-[#0B2618] text-white shrink-0 justify-between border-r border-white/10">
         <div className="p-4 space-y-6">
           <div className="px-2 py-1 border-b border-white/10 pb-4">
-            <p className="text-xs text-[#C69D58] font-semibold uppercase tracking-wider">{t('account.portalTitle')}</p>
+            <p className="text-xs text-[#C69D58] font-semibold uppercase tracking-wider">
+              {t('account.portalTitle')}
+            </p>
             <p className="text-sm font-bold truncate mt-0.5">{user?.fullName ?? 'Valued Grower'}</p>
           </div>
           <nav className="space-y-1">
@@ -1028,7 +1222,9 @@ export function AccountProfilePage() {
                   key={item.to}
                   to={item.to}
                   className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                    active ? 'bg-[#17482E] text-[#DFC085] font-semibold' : 'text-white/75 hover:bg-white/10 hover:text-white'
+                    active
+                      ? 'bg-[#17482E] text-[#DFC085] font-semibold'
+                      : 'text-white/75 hover:bg-white/10 hover:text-white'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
@@ -1039,23 +1235,30 @@ export function AccountProfilePage() {
           </nav>
         </div>
         <div className="p-4 border-t border-white/10 text-xs text-white/70">
-          <p className="font-semibold text-white">Quality Walnut Plants</p>
-          <p>from Kishtwar, J&amp;K</p>
+          <p className="font-semibold text-white">{copy('Quality Walnut Plants', 'अखरोट के पौधे')}</p>
+          <p>{copy('from Kishtwar, J&K', 'किश्तवाड़, जम्मू और कश्मीर से')}</p>
         </div>
       </aside>
 
       <div className="flex-1 p-4 sm:p-6 lg:p-8 max-w-4xl mx-auto w-full space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="text-[11px] font-bold uppercase tracking-widest text-[#5C3D24]">Grower Account</p>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#17231C]">My Profile</h1>
+            <p className="text-[11px] font-bold uppercase tracking-widest text-[#5C3D24]">
+              {copy('Grower Account', 'बाग़वान खाता')}
+            </p>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#17231C]">
+              {copy('My Profile', 'मेरी प्रोफ़ाइल')}
+            </h1>
             <p className="text-xs sm:text-sm text-[#17231C]/70">
-              Manage your contact details, orchard location, and preferred language.
+              {copy(
+                'Manage your contact details, orchard location, and preferred language.',
+                'संपर्क विवरण, बाग़ का पता और पसंदीदा भाषा बदलें।',
+              )}
             </p>
           </div>
           {profile?.customer?.publicReference && (
             <span className="px-3.5 py-1.5 rounded-full bg-[#123B26] text-[#DFC085] text-xs font-bold tracking-wide">
-              ID: {profile.customer.publicReference}
+              {copy('ID:', 'आईडी')} {profile.customer.publicReference}
             </span>
           )}
         </div>
@@ -1067,7 +1270,10 @@ export function AccountProfilePage() {
           </div>
         )}
         {err && (
-          <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
+          <div
+            role="alert"
+            className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold"
+          >
             {err}
           </div>
         )}
@@ -1108,8 +1314,11 @@ export function AccountProfilePage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <div>
-                  <label htmlFor="profile-fullname" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                    Full Name
+                  <label
+                    htmlFor="profile-fullname"
+                    className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+                  >
+                    {copy('Full Name', 'पूरा नाम')}
                   </label>
                   <input
                     id="profile-fullname"
@@ -1122,8 +1331,11 @@ export function AccountProfilePage() {
                   />
                 </div>
                 <div>
-                  <label htmlFor="profile-email" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                    Email Address
+                  <label
+                    htmlFor="profile-email"
+                    className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+                  >
+                    {copy('Email Address', 'ईमेल पता')}
                   </label>
                   <input
                     id="profile-email"
@@ -1135,8 +1347,11 @@ export function AccountProfilePage() {
                   />
                 </div>
                 <div>
-                  <label htmlFor="profile-mobile" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                    Mobile Number
+                  <label
+                    htmlFor="profile-mobile"
+                    className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+                  >
+                    {copy('Mobile Number', 'मोबाइल नंबर')}
                   </label>
                   <input
                     id="profile-mobile"
@@ -1150,8 +1365,11 @@ export function AccountProfilePage() {
                   />
                 </div>
                 <div>
-                  <label htmlFor="profile-whatsapp" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                    WhatsApp Number
+                  <label
+                    htmlFor="profile-whatsapp"
+                    className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+                  >
+                    {copy('WhatsApp Number', 'व्हाट्सऐप नंबर')}
                   </label>
                   <input
                     id="profile-whatsapp"
@@ -1164,8 +1382,11 @@ export function AccountProfilePage() {
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label htmlFor="profile-language" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                    Preferred Language
+                  <label
+                    htmlFor="profile-language"
+                    className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+                  >
+                    {copy('Preferred Language', 'पसंदीदा भाषा')}
                   </label>
                   <select
                     id="profile-language"
@@ -1173,8 +1394,8 @@ export function AccountProfilePage() {
                     onChange={(e) => setForm((f) => ({ ...f, preferredLang: e.target.value }))}
                     className="w-full sm:w-64 px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#123B26]"
                   >
-                    <option value="en">English (EN)</option>
-                    <option value="hi">हिन्दी (HI)</option>
+                    <option value="en">{copy('English (EN)', 'अंग्रेज़ी (EN)')}</option>
+                    <option value="hi">{copy('हिन्दी (HI)', 'हिन्दी (HI)')}</option>
                   </select>
                 </div>
               </div>
@@ -1184,13 +1405,18 @@ export function AccountProfilePage() {
             <div className="kgn-card rounded-2xl p-6 space-y-4">
               <div className="flex items-center gap-2 border-b border-[#E5E0D3] pb-3">
                 <MapPin className="w-4 h-4 text-[#123B26]" />
-                <h2 className="font-display font-bold text-lg text-[#17231C]">Orchard &amp; Delivery Address</h2>
+                <h2 className="font-display font-bold text-lg text-[#17231C]">
+                  {copy('Orchard & Delivery Address', 'बाग़ और वितरण का पता')}
+                </h2>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <div className="sm:col-span-2">
-                  <label htmlFor="profile-address-line" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                    Address / Orchard Landmark
+                  <label
+                    htmlFor="profile-address-line"
+                    className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+                  >
+                    {copy('Address / Orchard Landmark', 'पता / बाग़ का स्थान')}
                   </label>
                   <input
                     id="profile-address-line"
@@ -1203,8 +1429,11 @@ export function AccountProfilePage() {
                   />
                 </div>
                 <div>
-                  <label htmlFor="profile-village" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                    Village / Town
+                  <label
+                    htmlFor="profile-village"
+                    className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+                  >
+                    {copy('Village / Town', 'गाँव / शहर')}
                   </label>
                   <input
                     id="profile-village"
@@ -1215,8 +1444,11 @@ export function AccountProfilePage() {
                   />
                 </div>
                 <div>
-                  <label htmlFor="profile-tehsil" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                    Tehsil / Block
+                  <label
+                    htmlFor="profile-tehsil"
+                    className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+                  >
+                    {copy('Tehsil / Block', 'तहसील / ब्लॉक')}
                   </label>
                   <input
                     id="profile-tehsil"
@@ -1227,8 +1459,11 @@ export function AccountProfilePage() {
                   />
                 </div>
                 <div>
-                  <label htmlFor="profile-district" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                    District
+                  <label
+                    htmlFor="profile-district"
+                    className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+                  >
+                    {copy('District', 'ज़िला')}
                   </label>
                   <input
                     id="profile-district"
@@ -1242,8 +1477,11 @@ export function AccountProfilePage() {
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label htmlFor="profile-state" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                      State / UT
+                    <label
+                      htmlFor="profile-state"
+                      className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+                    >
+                      {copy('State / UT', 'राज्य / केंद्रशासित प्रदेश')}
                     </label>
                     <input
                       id="profile-state"
@@ -1255,8 +1493,11 @@ export function AccountProfilePage() {
                     />
                   </div>
                   <div>
-                    <label htmlFor="profile-pincode" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                      PIN Code
+                    <label
+                      htmlFor="profile-pincode"
+                      className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+                    >
+                      {copy('PIN Code', 'पिन कोड')}
                     </label>
                     <input
                       id="profile-pincode"

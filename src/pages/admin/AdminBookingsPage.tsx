@@ -1,3 +1,4 @@
+import { parseRupees, paymentInput } from '../../lib/amount';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Eye, Plus, X } from 'lucide-react';
@@ -36,7 +37,10 @@ interface AdminBookingRow {
   items: Array<{ quantity: number }>;
 }
 
-interface AdminBookingDetail extends Omit<AdminBookingRow, 'customer' | 'items' | 'netVerifiedPaise' | 'outstandingPaise'> {
+interface AdminBookingDetail extends Omit<
+  AdminBookingRow,
+  'customer' | 'items' | 'netVerifiedPaise' | 'outstandingPaise'
+> {
   customer: AdminBookingRow['customer'] & { email: string | null };
   items: Array<{
     varietyNameSnapshot: string;
@@ -159,7 +163,7 @@ export function AdminBookingsPage() {
       packedWeightKg: detail.packedWeightKg ?? '',
       isWeightEstimated: Boolean(detail.isWeightEstimated),
       deliveryChargeInr:
-        detail.deliveryChargePaise != null ? String(Number(detail.deliveryChargePaise) / 100) : '',
+        detail.deliveryChargePaise != null ? paymentInput(BigInt(detail.deliveryChargePaise)) : '',
       reason: detail.deliveryQuoteNotes ?? '',
     });
   }, [detail?.id, detail?.deliveryChargePaise, detail?.packedWeightKg]);
@@ -171,7 +175,10 @@ export function AdminBookingsPage() {
     setActionMsg('');
     setSavingDelivery(true);
     try {
-      const paise = Math.round(Number(deliveryForm.deliveryChargeInr) * 100);
+      const amount = deliveryForm.deliveryChargeInr.trim();
+      const paise = Number(parseRupees(amount));
+      if (!/^\d{1,17}(?:\.\d{1,2})?$/.test(amount) || !Number.isSafeInteger(paise))
+        throw new Error('Provide a valid delivery charge with up to two decimals.');
       await apiFetch(`/admin/bookings/${detail.id}/delivery-charge`, {
         method: 'PUT',
         body: JSON.stringify({
@@ -204,17 +211,54 @@ export function AdminBookingsPage() {
     confirmed: false,
   });
 
+  const request = React.useRef(0);
+  const [page, setPage] = useState(0);
+  const [sort, setSort] = useState('recent');
+  const [compact, setCompact] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const ordered = useMemo(
+    () =>
+      [...items].sort((a, b) => {
+        if (sort === 'name') return a.customer.fullName.localeCompare(b.customer.fullName);
+        if (sort === 'value') {
+          const x = BigInt(a.totalPaise),
+            y = BigInt(b.totalPaise);
+          return x === y ? 0 : x > y ? -1 : 1;
+        }
+        return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+      }),
+    [items, sort],
+  );
   const load = () => {
+    const id = ++request.current;
+    setLoadError(false);
     setLoading(true);
     apiFetch<{ items: AdminBookingRow[] }>(
-      `/admin/bookings?q=${encodeURIComponent(q)}&status=${encodeURIComponent(statusFilter)}`,
+      `/admin/bookings?pageSize=100&q=${encodeURIComponent(q)}${statusFilter === 'ALL' ? '' : '&status=' + encodeURIComponent(statusFilter)}`,
     )
-      .then((res) => setItems(res.items))
-      .finally(() => setLoading(false));
+      .then((res) => {
+        if (id === request.current) {
+          setItems(res.items);
+          setPage(0);
+        }
+      })
+      .catch(() => {
+        if (id === request.current) {
+          setLoadError(true);
+          setItems([]);
+        }
+      })
+      .finally(() => {
+        if (id === request.current) setLoading(false);
+      });
   };
 
   useEffect(() => {
-    load();
+    const timer = setTimeout(load, q ? 250 : 0);
+    return () => {
+      clearTimeout(timer);
+      request.current++;
+    };
   }, [q, statusFilter]);
 
   useEffect(() => {
@@ -228,8 +272,22 @@ export function AdminBookingsPage() {
     setActionMsg('');
     setDetailLoading(true);
     try {
-      const full = await apiFetch<AdminBookingDetail>(`/admin/bookings/${b.id}`);
-      setDetail(full);
+      const full = await apiFetch<
+        | AdminBookingDetail
+        | {
+            booking: AdminBookingDetail;
+            summary: Pick<AdminBookingDetail, 'netVerifiedPaise' | 'outstandingPaise'>;
+          }
+      >(`/admin/bookings/${b.id}`);
+      if ('booking' in full) {
+        setDetail({
+          ...full.booking,
+          ...full.summary,
+          payments: full.booking.payments ?? [],
+          ledgerEntries: full.booking.ledgerEntries ?? [],
+          assignedLots: full.booking.assignedLots ?? [],
+        });
+      } else setDetail(full);
     } catch (err) {
       setActionErr(err instanceof Error ? err.message : 'Failed to load booking details');
     } finally {
@@ -313,8 +371,8 @@ export function AdminBookingsPage() {
     if (!detail) return;
     setActionErr('');
     setActionMsg('');
-    const paise = Math.round(Number(payForm.amountInr) * 100);
-    if (!Number.isFinite(paise) || paise <= 0) {
+    const paise = parseRupees(payForm.amountInr);
+    if (paise <= 0n) {
       setActionErr('Enter a valid positive amount in ₹.');
       return;
     }
@@ -363,6 +421,7 @@ export function AdminBookingsPage() {
         <div className="flex flex-wrap items-center gap-2.5">
           <input
             type="search"
+            aria-label="Search bookings"
             placeholder="Search ref, customer, mobile..."
             value={q}
             onChange={(e) => setQ(e.target.value)}
@@ -399,11 +458,54 @@ export function AdminBookingsPage() {
         ))}
       </div>
 
-      {actionMsg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">{actionMsg}</div>}
-      {actionErr && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs">{actionErr}</div>}
+      {actionMsg && (
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
+          {actionMsg}
+        </div>
+      )}
+      {actionErr && (
+        <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs">{actionErr}</div>
+      )}
 
-      <div className="bg-white rounded-xl border border-stone-200 overflow-x-auto shadow-xs">
-        <table className="w-full text-left text-xs">
+      <div className="pager">
+        <select
+          aria-label="Sort loaded bookings"
+          value={sort}
+          onChange={(e) => {
+            setSort(e.target.value);
+            setPage(0);
+          }}
+        >
+          <option value="recent">Newest first</option>
+          <option value="name">Customer A–Z</option>
+          <option value="value">Highest value</option>
+        </select>
+        <label>
+          <input type="checkbox" checked={compact} onChange={(e) => setCompact(e.target.checked)} /> Compact
+          columns
+        </label>
+        <span role="status">
+          {items.length ? 1 + page * 20 : 0}–{Math.min(items.length, (page + 1) * 20)} of {items.length} loaded{' '}
+          {items.length === 100 ? '· Refine search for more' : ''}
+        </span>
+        <button disabled={!page || loading} onClick={() => setPage(page - 1)}>
+          Previous
+        </button>
+        <button disabled={loading || (page + 1) * 20 >= items.length} onClick={() => setPage(page + 1)}>
+          Next
+        </button>
+      </div>
+      {loadError && (
+        <div role="alert" className="retry">
+          Could not load bookings.<button onClick={load}>Retry</button>
+        </div>
+      )}
+      <div
+        className={
+          (compact ? 'compact ' : '') + 'bg-white rounded-xl border border-stone-200 overflow-x-auto shadow-xs'
+        }
+      >
+        <table className="booking-table w-full text-left text-xs">
           <thead className="bg-[#F6F4EC] text-[#14452B] uppercase">
             <tr>
               <th className="p-3">Reference</th>
@@ -419,14 +521,18 @@ export function AdminBookingsPage() {
           <tbody className="divide-y divide-stone-200">
             {loading ? (
               <tr>
-                <td colSpan={8} className="p-6 text-center text-[#17231C]/60">Loading bookings...</td>
+                <td colSpan={8} className="p-6 text-center text-[#17231C]/60">
+                  Loading bookings...
+                </td>
               </tr>
             ) : items.length === 0 ? (
               <tr>
-                <td colSpan={8} className="p-6 text-center text-[#17231C]/60">No bookings matched this filter.</td>
+                <td colSpan={8} className="p-6 text-center text-[#17231C]/60">
+                  {loadError ? 'Unavailable' : 'No bookings matched this filter.'}
+                </td>
               </tr>
             ) : (
-              items.map((b) => {
+              ordered.slice(page * 20, page * 20 + 20).map((b) => {
                 const disp = getBookingStatusDisplay(b.bookingStatus, b.operationalHoldReason);
                 const badgeClass =
                   disp.tone === 'emerald'
@@ -440,11 +546,12 @@ export function AdminBookingsPage() {
                   <tr key={b.id} className="hover:bg-[#FAF8F2]">
                     <td className="p-3 font-bold text-[#14452B]">
                       {b.publicReference}
-                      {b.reservationExpiresAt && (b.bookingStatus === 'AWAITING_ADVANCE' || b.bookingStatus === 'ADVANCE_UNDER_REVIEW') && (
-                        <p className="text-[10px] font-normal text-amber-800 mt-0.5">
-                          Hold: {formatIstDateTime(b.reservationExpiresAt)}
-                        </p>
-                      )}
+                      {b.reservationExpiresAt &&
+                        (b.bookingStatus === 'AWAITING_ADVANCE' || b.bookingStatus === 'ADVANCE_UNDER_REVIEW') && (
+                          <p className="text-[10px] font-normal text-amber-800 mt-0.5">
+                            Hold: {formatIstDateTime(b.reservationExpiresAt)}
+                          </p>
+                        )}
                     </td>
                     <td className="p-3">
                       <p className="font-semibold">{b.customer.fullName}</p>
@@ -457,7 +564,7 @@ export function AdminBookingsPage() {
                     <td className="p-3 tabular-nums">
                       <p className="font-bold">{formatInrFromPaise(b.totalPaise)}</p>
                       <p className="text-[11px] text-emerald-800">
-                        Credited: {formatInrFromPaise(b.netVerifiedPaise ?? '0')}
+                        Credited: {b.netVerifiedPaise == null ? '—' : formatInrFromPaise(b.netVerifiedPaise)}
                       </p>
                     </td>
                     <td className="p-3">
@@ -499,7 +606,11 @@ export function AdminBookingsPage() {
                   {detail.customer.fullName} ({detail.customer.mobile}) • {detail.season.name}
                 </p>
               </div>
-              <button type="button" onClick={() => setDetail(null)} className="p-1.5 rounded-lg hover:bg-stone-100">
+              <button
+                type="button"
+                onClick={() => setDetail(null)}
+                className="p-1.5 rounded-lg hover:bg-stone-100"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -597,16 +708,22 @@ export function AdminBookingsPage() {
                       ]
                         .filter(Boolean)
                         .join(', ')}
-                      {detail.deliveryAddressSnapshot.pincode ? ` — PIN ${String(detail.deliveryAddressSnapshot.pincode)}` : ''}
+                      {detail.deliveryAddressSnapshot.pincode
+                        ? ` — PIN ${String(detail.deliveryAddressSnapshot.pincode)}`
+                        : ''}
                     </div>
                   )}
 
                   {BigInt(detail.netVerifiedPaise ?? '0') < BigInt(detail.requiredAdvancePaise ?? '0') ? (
                     <p className="text-amber-900 font-semibold">
-                      At least 10% of plant subtotal ({formatInrFromPaise(detail.requiredAdvancePaise ?? '0')}) must be verified before saving a delivery charge.
+                      At least 10% of plant subtotal ({formatInrFromPaise(detail.requiredAdvancePaise ?? '0')})
+                      must be verified before saving a delivery charge.
                     </p>
                   ) : (
-                    <form onSubmit={handleSaveDeliveryCharge} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
+                    <form
+                      onSubmit={handleSaveDeliveryCharge}
+                      className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end"
+                    >
                       <div>
                         <label className="block font-bold mb-1">Total packed weight (kg)</label>
                         <input
@@ -650,7 +767,9 @@ export function AdminBookingsPage() {
                           <input
                             type="checkbox"
                             checked={deliveryForm.isWeightEstimated}
-                            onChange={(e) => setDeliveryForm({ ...deliveryForm, isWeightEstimated: e.target.checked })}
+                            onChange={(e) =>
+                              setDeliveryForm({ ...deliveryForm, isWeightEstimated: e.target.checked })
+                            }
                           />
                           Estimated weight
                         </label>
@@ -670,7 +789,9 @@ export function AdminBookingsPage() {
 
             {/* Action Buttons (only where valid) */}
             <div className="flex flex-wrap gap-2">
-              {detail.payments.some((p) => ['SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION'].includes(p.status)) && (
+              {detail.payments.some((p) =>
+                ['SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION'].includes(p.status),
+              ) && (
                 <Link
                   to="/admin/payments/verification"
                   className="px-3.5 py-2 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700"
@@ -695,7 +816,7 @@ export function AdminBookingsPage() {
                   Record received payment
                 </button>
               )}
-              {detail.bookingStatus === 'CONFIRMED' && Number(detail.outstandingPaise ?? 0) > 0 && (
+              {detail.bookingStatus === 'CONFIRMED' && BigInt(detail.outstandingPaise ?? 0) > 0n && (
                 <Link
                   to="/admin/seasons"
                   className="px-3.5 py-2 rounded-lg border border-[#14452B]/30 text-[#14452B] font-semibold"
@@ -703,14 +824,16 @@ export function AdminBookingsPage() {
                   Request balance
                 </Link>
               )}
-              {detail.bookingStatus !== 'CANCELLED' && detail.bookingStatus !== 'COMPLETED' && detail.bookingStatus !== 'EXPIRED' && (
-                <Link
-                  to="/admin/refunds"
-                  className="px-3.5 py-2 rounded-lg border border-red-300 text-red-700 font-semibold"
-                >
-                  Start cancellation / refund
-                </Link>
-              )}
+              {detail.bookingStatus !== 'CANCELLED' &&
+                detail.bookingStatus !== 'COMPLETED' &&
+                detail.bookingStatus !== 'EXPIRED' && (
+                  <Link
+                    to="/admin/refunds"
+                    className="px-3.5 py-2 rounded-lg border border-red-300 text-red-700 font-semibold"
+                  >
+                    Start cancellation / refund
+                  </Link>
+                )}
             </div>
 
             {/* Issued Receipts & Invoices */}
@@ -718,7 +841,8 @@ export function AdminBookingsPage() {
               <h3 className="font-bold text-sm text-[#14452B]">Receipts &amp; Permanent Invoice</h3>
               {!detail.documents || detail.documents.length === 0 ? (
                 <p className="text-[#17231C]/60 bg-stone-50 p-3 rounded-lg">
-                  No receipt or invoice issued yet. Temporary 10% Advance Receipt is generated when 10%+ payment is verified; Permanent Invoice is generated at 100% payment.
+                  No receipt or invoice issued yet. Temporary 10% Advance Receipt is generated when 10%+ payment is
+                  verified; Permanent Invoice is generated at 100% payment.
                 </p>
               ) : (
                 <div className="flex flex-wrap gap-2">
@@ -754,7 +878,9 @@ export function AdminBookingsPage() {
             <div className="space-y-2">
               <h3 className="font-bold text-sm text-[#14452B]">Payment History &amp; Ledger</h3>
               {detail.ledgerEntries.length === 0 && detail.payments.length === 0 ? (
-                <p className="text-[#17231C]/60 bg-stone-50 p-3 rounded-lg">No payment submissions or ledger entries yet.</p>
+                <p className="text-[#17231C]/60 bg-stone-50 p-3 rounded-lg">
+                  No payment submissions or ledger entries yet.
+                </p>
               ) : (
                 <div className="border border-stone-200 rounded-xl overflow-hidden">
                   <table className="w-full text-left">
@@ -774,8 +900,12 @@ export function AdminBookingsPage() {
                             {le.entryType} {le.sourceReference ? `(${le.sourceReference})` : ''}
                           </td>
                           <td className="p-2.5">Posted to ledger</td>
-                          <td className={`p-2.5 font-bold tabular-nums ${le.entryType === 'PAYMENT_REVERSAL' || le.entryType === 'REFUND_COMPLETED' ? 'text-red-700' : 'text-emerald-800'}`}>
-                            {le.entryType === 'PAYMENT_REVERSAL' || le.entryType === 'REFUND_COMPLETED' ? '-' : '+'}
+                          <td
+                            className={`p-2.5 font-bold tabular-nums ${le.entryType === 'PAYMENT_REVERSAL' || le.entryType === 'REFUND_COMPLETED' ? 'text-red-700' : 'text-emerald-800'}`}
+                          >
+                            {le.entryType === 'PAYMENT_REVERSAL' || le.entryType === 'REFUND_COMPLETED'
+                              ? '-'
+                              : '+'}
                             {formatInrFromPaise(le.amountPaise)}
                           </td>
                         </tr>
@@ -790,7 +920,8 @@ export function AdminBookingsPage() {
                             </td>
                             <td className="p-2.5 font-semibold">{p.status}</td>
                             <td className="p-2.5 tabular-nums">
-                              Claimed {formatInrFromPaise(p.claimedAmountPaise)} • Credited {formatInrFromPaise(p.currentlyCreditedPaise)}
+                              Claimed {formatInrFromPaise(p.claimedAmountPaise)} • Credited{' '}
+                              {formatInrFromPaise(p.currentlyCreditedPaise)}
                             </td>
                           </tr>
                         ))}
@@ -819,16 +950,26 @@ export function AdminBookingsPage() {
                     const badgeCls =
                       em.status === 'ACCEPTED_BY_GMAIL'
                         ? 'bg-emerald-100 text-emerald-800'
-                        : em.status === 'FAILED' || em.status === 'NEEDS_REVIEW' || em.status === 'NO_VERIFIED_EMAIL'
+                        : em.status === 'FAILED' ||
+                            em.status === 'NEEDS_REVIEW' ||
+                            em.status === 'NO_VERIFIED_EMAIL'
                           ? 'bg-red-100 text-red-800'
                           : 'bg-amber-100 text-amber-900';
                     return (
-                      <div key={em.id} className="p-3 rounded-xl border border-stone-200 bg-stone-50/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div
+                        key={em.id}
+                        className="p-3 rounded-xl border border-stone-200 bg-stone-50/80 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
                         <div>
                           <p className="font-bold text-[#17231C]">{em.subject}</p>
                           <p className="text-[11px] text-[#17231C]/65">
-                            {em.recipientEmail ? `To: ${em.recipientEmail}` : 'No verified customer email on account'} •{' '}
-                            {em.sentAt ? `Sent ${formatIstDateTime(em.sentAt)}` : `Queued ${formatIstDateTime(em.createdAt)}`}
+                            {em.recipientEmail
+                              ? `To: ${em.recipientEmail}`
+                              : 'No verified customer email on account'}{' '}
+                            •{' '}
+                            {em.sentAt
+                              ? `Sent ${formatIstDateTime(em.sentAt)}`
+                              : `Queued ${formatIstDateTime(em.createdAt)}`}
                           </p>
                           {em.lastError && em.status !== 'ACCEPTED_BY_GMAIL' && (
                             <p className="text-[11px] text-red-700 mt-0.5">{em.lastError}</p>
@@ -857,69 +998,103 @@ export function AdminBookingsPage() {
         subtitle="Uses the exact same bank verification & ledger rules."
       >
         <form onSubmit={submitDirectPayment} className="space-y-3 text-xs">
-          {detail?.payments.some((p) => ['SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION'].includes(p.status)) && (
+          {detail?.payments.some((p) =>
+            ['SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION'].includes(p.status),
+          ) && (
             <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 font-semibold">
-              This booking has a pending customer payment proof. If you are verifying that transfer, use the Payment Verification Queue instead of recording a duplicate manual receipt.
+              This booking has a pending customer payment proof. If you are verifying that transfer, use the
+              Payment Verification Queue instead of recording a duplicate manual receipt.
             </div>
           )}
-          {detail && (() => {
-            const reqAdvPaise = Number(detail.requiredAdvancePaise ?? Math.round(Number(detail.subtotalPaise ?? detail.totalPaise ?? 0) * 0.1));
-            const netCredPaise = Number(detail.netVerifiedPaise ?? 0);
-            const advRemainingPaise = Math.max(0, reqAdvPaise - netCredPaise);
-            const outPaise = Math.max(0, Number(detail.outstandingPaise ?? 0));
-            const formatInputInr = (paise: number) => (paise % 100 === 0 ? String(paise / 100) : (paise / 100).toFixed(2));
-            const advTargetPaise = advRemainingPaise > 0 ? advRemainingPaise : reqAdvPaise;
-            const advInr = formatInputInr(advTargetPaise);
-            const remInr = formatInputInr(outPaise);
-            return (
-              <div className="p-3 rounded-xl bg-[#F6F4EC] border border-stone-200 space-y-2">
-                <div className="flex flex-wrap justify-between gap-2 text-[11px] text-[#17231C]/75">
-                  <span>10% Advance: <strong className="text-[#17231C]">{formatInrFromPaise(reqAdvPaise)}</strong></span>
-                  <span>Credited: <strong className="text-emerald-800">{formatInrFromPaise(netCredPaise)}</strong></span>
-                  <span>Remaining: <strong className="text-amber-900">{formatInrFromPaise(outPaise)}</strong></span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {advTargetPaise > 0 && (
+          {detail &&
+            (() => {
+              const reqAdvPaise =
+                detail.requiredAdvancePaise != null
+                  ? BigInt(detail.requiredAdvancePaise)
+                  : (BigInt(detail.subtotalPaise ?? detail.totalPaise) + 9n) / 10n;
+              const netCredPaise = BigInt(detail.netVerifiedPaise);
+              const advRemainingPaise = reqAdvPaise - netCredPaise;
+              const outPaise = BigInt(detail.outstandingPaise);
+              const advTargetPaise = advRemainingPaise;
+              const advInr = paymentInput(advTargetPaise);
+              const remInr = paymentInput(outPaise);
+              return (
+                <div className="p-3 rounded-xl bg-[#F6F4EC] border border-stone-200 space-y-2">
+                  <div className="flex flex-wrap justify-between gap-2 text-[11px] text-[#17231C]/75">
+                    <span>
+                      10% Advance: <strong className="text-[#17231C]">{formatInrFromPaise(reqAdvPaise)}</strong>
+                    </span>
+                    <span>
+                      Credited: <strong className="text-emerald-800">{formatInrFromPaise(netCredPaise)}</strong>
+                    </span>
+                    <span>
+                      Remaining: <strong className="text-amber-900">{formatInrFromPaise(outPaise)}</strong>
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {advTargetPaise > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPayForm((p) => ({
+                            ...p,
+                            amountInr: advInr,
+                            notes: '10% advance received at nursery / over call',
+                            confirmed: false,
+                          }))
+                        }
+                        className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
+                          payForm.amountInr === advInr
+                            ? 'bg-[#14452B] text-white border-[#14452B]'
+                            : 'bg-white text-[#14452B] border-[#14452B]/30 hover:bg-[#E7F2EA]'
+                        }`}
+                      >
+                        {advRemainingPaise > 0 && netCredPaise > 0 ? 'Remaining 10% Advance' : '10% Advance'} (
+                        {formatInrFromPaise(advTargetPaise)})
+                      </button>
+                    )}
+                    {outPaise > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPayForm((p) => ({
+                            ...p,
+                            amountInr: remInr,
+                            notes: 'Remaining balance received at nursery / over call',
+                            confirmed: false,
+                          }))
+                        }
+                        className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
+                          payForm.amountInr === remInr
+                            ? 'bg-[#14452B] text-white border-[#14452B]'
+                            : 'bg-white text-[#14452B] border-[#14452B]/30 hover:bg-[#E7F2EA]'
+                        }`}
+                      >
+                        Remaining Payment ({formatInrFromPaise(outPaise)})
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setPayForm((p) => ({ ...p, amountInr: advInr, notes: '10% advance received at nursery / over call', confirmed: false }))}
+                      onClick={() =>
+                        setPayForm((p) => ({
+                          ...p,
+                          amountInr: '',
+                          notes: 'Recorded at nursery / over call',
+                          confirmed: false,
+                        }))
+                      }
                       className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
-                        payForm.amountInr === advInr
+                        payForm.amountInr !== advInr && payForm.amountInr !== remInr
                           ? 'bg-[#14452B] text-white border-[#14452B]'
-                          : 'bg-white text-[#14452B] border-[#14452B]/30 hover:bg-[#E7F2EA]'
+                          : 'bg-white text-[#17231C] border-stone-300 hover:bg-stone-50'
                       }`}
                     >
-                      {advRemainingPaise > 0 && netCredPaise > 0 ? 'Remaining 10% Advance' : '10% Advance'} ({formatInrFromPaise(advTargetPaise)})
+                      Custom Amount
                     </button>
-                  )}
-                  {outPaise > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setPayForm((p) => ({ ...p, amountInr: remInr, notes: 'Remaining balance received at nursery / over call', confirmed: false }))}
-                      className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
-                        payForm.amountInr === remInr
-                          ? 'bg-[#14452B] text-white border-[#14452B]'
-                          : 'bg-white text-[#14452B] border-[#14452B]/30 hover:bg-[#E7F2EA]'
-                      }`}
-                    >
-                      Remaining Payment ({formatInrFromPaise(outPaise)})
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setPayForm((p) => ({ ...p, amountInr: '', notes: 'Recorded at nursery / over call', confirmed: false }))}
-                    className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
-                      payForm.amountInr !== advInr && payForm.amountInr !== remInr
-                        ? 'bg-[#14452B] text-white border-[#14452B]'
-                        : 'bg-white text-[#17231C] border-stone-300 hover:bg-stone-50'
-                    }`}
-                  >
-                    Custom Amount
-                  </button>
+                  </div>
                 </div>
-              </div>
-            );
-          })()}
+              );
+            })()}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-semibold mb-1">Method</label>
@@ -987,18 +1162,24 @@ export function AdminBookingsPage() {
             <span>
               I confirm I verified{' '}
               <strong>
-                {Number(payForm.amountInr) > 0 ? `₹${Number(payForm.amountInr).toLocaleString('en-IN')}` : 'the exact amount'}
+                {parseRupees(payForm.amountInr) > 0n
+                  ? formatInrFromPaise(parseRupees(payForm.amountInr))
+                  : 'the exact amount'}
               </strong>{' '}
               actually credited in the bank/cash ledger for <strong>{detail?.publicReference}</strong>.
             </span>
           </label>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setShowRecordPay(false)} className="px-4 py-2 rounded-lg border border-stone-300 font-semibold">
+            <button
+              type="button"
+              onClick={() => setShowRecordPay(false)}
+              className="px-4 py-2 rounded-lg border border-stone-300 font-semibold"
+            >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={!payForm.confirmed || !(Number(payForm.amountInr) > 0) || recordingPay}
+              disabled={!payForm.confirmed || !(parseRupees(payForm.amountInr) > 0n) || recordingPay}
               className="px-4 py-2 rounded-lg bg-[#14452B] text-white font-bold disabled:opacity-50"
             >
               {recordingPay ? 'Posting...' : 'Verify & Post to Ledger'}
@@ -1015,7 +1196,9 @@ export function AdminBookingsPage() {
         subtitle="Creates an atomic 24-hour reservation with a 10% advance requirement."
       >
         <form onSubmit={submitManual} className="space-y-4 text-xs">
-          {manualErr && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800">{manualErr}</div>}
+          {manualErr && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800">{manualErr}</div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="sm:col-span-2">
@@ -1100,7 +1283,9 @@ export function AdminBookingsPage() {
             </div>
 
             <div>
-              <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">Plant Variety</label>
+              <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                Plant Variety
+              </label>
               <select
                 required
                 value={manualForm.plantVarietyId}
@@ -1142,7 +1327,9 @@ export function AdminBookingsPage() {
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">Delivery Method</label>
+              <label className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1">
+                Delivery Method
+              </label>
               <select
                 value={manualForm.deliveryPreference}
                 onChange={(e) => setManualForm({ ...manualForm, deliveryPreference: e.target.value })}
@@ -1158,7 +1345,9 @@ export function AdminBookingsPage() {
           <div className="bg-[#F6F4EC] border border-[#14452B]/20 rounded-xl p-3.5 grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div>
               <p className="text-[#17231C]/60">Variety Price</p>
-              <p className="font-bold">{unitPricePaise > 0n ? `${formatInrFromPaise(unitPricePaise)} / plant` : 'Not set'}</p>
+              <p className="font-bold">
+                {unitPricePaise > 0n ? `${formatInrFromPaise(unitPricePaise)} / plant` : 'Not set'}
+              </p>
             </div>
             <div>
               <p className="text-[#17231C]/60">Current Sellable Stock</p>
@@ -1178,12 +1367,18 @@ export function AdminBookingsPage() {
             </div>
             <div>
               <p className="text-[#17231C]/60">Delivery Method</p>
-              <p className="font-semibold">{manualForm.deliveryPreference === 'SELF_PICKUP' ? 'Self-Pickup' : 'Transporter'}</p>
+              <p className="font-semibold">
+                {manualForm.deliveryPreference === 'SELF_PICKUP' ? 'Self-Pickup' : 'Transporter'}
+              </p>
             </div>
           </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-stone-200">
-            <button type="button" onClick={() => setShowManual(false)} className="px-4 py-2 rounded-xl border border-stone-300 font-semibold">
+            <button
+              type="button"
+              onClick={() => setShowManual(false)}
+              className="px-4 py-2 rounded-xl border border-stone-300 font-semibold"
+            >
               Cancel
             </button>
             <button type="submit" className="px-5 py-2 rounded-xl bg-[#14452B] text-white font-bold">

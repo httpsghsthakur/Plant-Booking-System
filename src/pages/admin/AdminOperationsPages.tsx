@@ -1,7 +1,8 @@
+import {ImportPreview} from '../../components/ImportPreview'
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, Boxes, CheckCircle2, Clock, FileSpreadsheet, PackagePlus, Pencil, Printer, Search, ShieldAlert, SlidersHorizontal, Truck, Users } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, FileSpreadsheet, PackagePlus, Pencil, Search, ShieldAlert, SlidersHorizontal, Truck, Users } from 'lucide-react';
 import { apiFetch, formatInrFromPaise, formatIstDate, formatIstDateTime } from '../../lib/api';
 import { Modal, StatusBadge } from '../../components/Modal';
 
@@ -1914,9 +1915,11 @@ export function AdminImportsPage() {
     setMsg('');
     setReceipt(null);
     setReviewedErrors(false);
+    setJob(null)
     try {
-      const base64Data = await new Promise<string>((resolve) => {
+      const base64Data = await new Promise<string>((resolve,reject) => {
         const r = new FileReader();
+        r.onerror=()=>reject(new Error("Unable to read CSV file."))
         r.onload = () => resolve(String(r.result ?? '').split(',')[1] ?? '');
         r.readAsDataURL(file);
       });
@@ -1933,7 +1936,7 @@ export function AdminImportsPage() {
   };
 
   const handleConfirm = async () => {
-    if (!job) return;
+    if (!job||busy||!canConfirm||!window.confirm('Commit '+job.validRows+' validated records from '+file?.name+'? Check the preview before importing.'))return;
     setBusy(true);
     setErr('');
     try {
@@ -1971,10 +1974,10 @@ export function AdminImportsPage() {
             ] as const
           ).map(([mode, label]) => (
             <button
-              key={mode}
+              disabled={busy} key={mode}
               type="button"
               onClick={() => {
-                setImportMode(mode);
+                setFile(null);setReviewedErrors(false);setImportMode(mode);
                 setJob(null);
                 setReceipt(null);
                 setErr('');
@@ -1993,6 +1996,11 @@ export function AdminImportsPage() {
       {msg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-semibold">{msg}</div>}
       {err && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm font-semibold">{err}</div>}
 
+      <ol className="steps">{['Choose CSV','Validate','Review & commit','Receipt'].map((label,i)=>{
+      const stage=receipt?3:job?2:file?1:0
+      return <li key={label} data-active={i<=stage} aria-current={i===stage?'step':undefined}>{i+1} <span>{label}</span></li>
+      })}</ol>
+      {file&&<ImportPreview file={file}/>}
       {receipt && importMode === 'NOTEBOOK_ORDERS' && (
         <div className="bg-white rounded-2xl border border-emerald-300 p-5 space-y-2 text-xs">
           <p className="font-bold text-sm text-[#14452B]">Notebook Import Receipt</p>
@@ -2046,7 +2054,7 @@ export function AdminImportsPage() {
                 onClick={() =>
                   downloadCsv(
                     'kgn-historical-import-template.csv',
-                    'customer_name,mobile,season,variety,quantity,amount\nSample Grower,9876543210,Autumn 2025,Chandler,50,22500\n',
+                    'customer_name,mobile,season,variety,quantity,amount,plant_variety,unit_price\nSample Grower,9876543210,Autumn 2025,Chandler,50,22500,Chandler,450\n',
                   )
                 }
                 className="px-3 py-1.5 rounded-lg border border-[#14452B]/30 text-[#14452B] text-xs font-semibold hover:bg-[#E7F2EA]"
@@ -2057,7 +2065,7 @@ export function AdminImportsPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <input type="file" accept=".csv" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="text-sm" />
+          <input key={importMode} aria-label="CSV file" disabled={busy} type="file" accept=".csv" onChange={e=>{setFile(e.target.files?.[0]??null);setJob(null);setReviewedErrors(false);setReceipt(null);setMsg('');setErr('')}} className="text-sm" />
           <button
             type="submit"
             disabled={busy}

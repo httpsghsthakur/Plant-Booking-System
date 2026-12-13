@@ -7,6 +7,7 @@ export interface CompanyProfileData {
   email?: string | null;
   phone?: string | null;
   address?: string | null;
+  addressHi?:string|null;
   gstin?: string | null;
   llpin?: string | null;
   logoUrl?: string | null;

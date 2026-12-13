@@ -1,3 +1,5 @@
+import { copy } from '../../i18n/copy';
+import { Retry } from '../../components/Feedback';
 import React, { useEffect, useState } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -6,6 +8,7 @@ import { PaymentHelpCard } from '../../components/PaymentHelpCard';
 
 export function PoliciesPage() {
   const { i18n } = useTranslation();
+  const [failed, setFailed] = useState(false);
   const [policy, setPolicy] = useState<{
     versionCode: string;
     title: string;
@@ -15,18 +18,27 @@ export function PoliciesPage() {
   } | null>(null);
 
   useEffect(() => {
-    apiFetch<typeof policy>('/policies/current').then(setPolicy);
+    apiFetch<typeof policy>('/policies/current')
+      .then(setPolicy)
+      .catch(() => setFailed(true));
   }, []);
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 space-y-6">
       <div className="kgn-card rounded-2xl p-6 sm:p-8 space-y-4">
         <h1 className="font-display text-2xl font-bold text-[#123B26]">
-          {policy ? (i18n.language === 'hi' ? policy.titleHi : policy.title) : 'Company Policies'}
+          {policy
+            ? i18n.language === 'hi'
+              ? policy.titleHi
+              : policy.title
+            : copy('Company Policies', 'कंपनी की नीतियाँ')}
         </h1>
+        {failed && <Retry />}
         {policy && (
           <>
-            <p className="text-xs font-semibold text-[#5C3D24]">Policy Version: {policy.versionCode}</p>
+            <p className="text-xs font-semibold text-[#5C3D24]">
+              {copy('Policy Version:', 'नीति संस्करण')} {policy.versionCode}
+            </p>
             <div className="whitespace-pre-line text-sm leading-relaxed text-[#17231C]/85">
               {i18n.language === 'hi' ? policy.contentHi : policy.contentEn}
             </div>
@@ -45,13 +57,30 @@ export function PoliciesPage() {
         </p>
         <ol className="list-decimal pl-5 space-y-2 text-sm text-[#17231C]/85 leading-relaxed">
           <li>
-            <strong>Unpaid 24-Hour Hold Expiry:</strong> Reservations without verified 10% advance expire after 24 hours and release stock. Late credits go to manual review without guaranteeing stock.
+            <strong>{copy('Unpaid 24-Hour Hold Expiry:', '24 घंटे के आरक्षण की समाप्ति')}</strong>{' '}
+            {copy(
+              'Reservations without verified 10% advance expire after 24 hours and release stock. Late credits go to manual review without guaranteeing stock.',
+              '10% अग्रिम सत्यापित न होने पर 24 घंटे बाद आरक्षण समाप्त होता है। देर से मिले भुगतान की समीक्षा होगी। पौधों की उपलब्धता की गारंटी नहीं है।',
+            )}
           </li>
           <li>
-            <strong>Nursery Non-Fulfilment or Wrong / Damaged Plants:</strong> Contact Payment &amp; Order Support. Verified non-fulfilment or nonconforming plant cases are reviewed separately; damaged plants are never auto-restocked as sellable inventory.
+            <strong>
+              {copy(
+                'Nursery Non-Fulfilment or Wrong / Damaged Plants:',
+                'आपूर्ति न होने या गलत या क्षतिग्रस्त पौधे मिलने पर',
+              )}
+            </strong>{' '}
+            {copy(
+              'Contact Payment & Order Support. Verified non-fulfilment or nonconforming plant cases are reviewed separately; damaged plants are never auto-restocked as sellable inventory.',
+              'भुगतान और ऑर्डर सहायता से संपर्क करें। इन मामलों की अलग समीक्षा होती है। क्षतिग्रस्त पौधे स्वतः बिक्री के लिए वापस नहीं रखे जाते।',
+            )}
           </li>
           <li>
-            <strong>Duplicate, Excess, or Unmatched Payment:</strong> Submit a support exception with your UTR and payment date so our team can reconcile bank/UPI records.
+            <strong>{copy('Duplicate, Excess, or Unmatched Payment:', 'दोहरा, अतिरिक्त या बेमेल भुगतान')}</strong>{' '}
+            {copy(
+              'Submit a support exception with your UTR and payment date so our team can reconcile bank/UPI records.',
+              'बैंक या यूपीआई से मिलान के लिए यूटीआर और भुगतान की तारीख के साथ अनुरोध भेजें।',
+            )}
           </li>
         </ol>
       </div>
@@ -61,6 +90,7 @@ export function PoliciesPage() {
 }
 
 export function ContactPage() {
+  useTranslation();
   const location = useLocation();
   const routeState = (location.state as { topic?: string; bookingReference?: string } | null) ?? null;
   const [company, setCompany] = useState<{
@@ -98,7 +128,9 @@ export function ContactPage() {
   const [err, setErr] = useState('');
 
   useEffect(() => {
-    apiFetch<typeof company>('/company').then(setCompany);
+    apiFetch<typeof company>('/company')
+      .then(setCompany)
+      .catch(() => setCompany(null));
   }, []);
 
   const rawEmail = (company?.profile?.supportEmail || company?.profile?.email || '').trim();
@@ -139,51 +171,65 @@ export function ContactPage() {
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       <div className="lg:col-span-5 kgn-card rounded-2xl p-6 sm:p-8 space-y-4">
-        <h1 className="font-display text-2xl font-bold text-[#123B26]">Contact Kishtwar Gold Nuts LLP</h1>
+        <h1 className="font-display text-2xl font-bold text-[#123B26]">
+          {copy('Contact Kishtwar Gold Nuts LLP', 'किश्तवाड़ गोल्ड नट्स एलएलपी से संपर्क करें')}
+        </h1>
         <p className="text-xs text-[#17231C]/70 leading-relaxed">
-          Reach out for walnut plant availability, bulk orchard orders, rootstock guidance, or existing booking support.
+          {copy(
+            'Reach out for walnut plant availability, bulk orchard orders, rootstock guidance, or existing booking support.',
+            'पौधों की उपलब्धता, थोक ऑर्डर, मूलवृंत या मौजूदा बुकिंग के बारे में पूछें।',
+          )}
         </p>
         <div className="space-y-3 text-sm text-[#17231C]/85 pt-2 border-t border-[#E5E0D3]">
           <p>
-            <strong>Entity:</strong> {company?.profile?.legalName ?? 'Kishtwar Gold Nuts LLP'}
+            <strong>{copy('Entity:', 'संस्था')}</strong> {company?.profile?.legalName ?? 'Kishtwar Gold Nuts LLP'}
           </p>
           <p>
-            <strong>Nursery Address:</strong>{' '}
+            <strong>{copy('Nursery Address:', 'नर्सरी का पता')}</strong>{' '}
             {company?.profile?.address ?? 'Kishtwar, Jammu & Kashmir 182204, India'}
           </p>
           <p>
-            <strong>Email:</strong>{' '}
+            <strong>{copy('Email:', 'ईमेल')}</strong>{' '}
             {hasRealEmail ? (
               <a href={`mailto:${rawEmail}`} className="text-[#123B26] font-semibold underline">
                 {rawEmail}
               </a>
             ) : (
               <span className="text-[#17231C]/65">
-                Official email support is being updated — use the inquiry form or your Booking Portal.
+                {copy(
+                  'Official email support is being updated — use the inquiry form or your Booking Portal.',
+                  'ईमेल उपलब्ध नहीं है। फ़ॉर्म या बुकिंग पोर्टल का उपयोग करें।',
+                )}
               </span>
             )}
           </p>
           <p>
-            <strong>Phone:</strong>{' '}
+            <strong>{copy('Phone:', 'फ़ोन')}</strong>{' '}
             {hasRealPhone ? (
               <a href={`tel:${rawPhone}`} className="text-[#123B26] font-semibold underline tabular-nums">
                 {rawPhone}
               </a>
             ) : (
               <span className="text-[#17231C]/65">
-                Official phone support is being updated — use the inquiry form or your Booking Portal.
+                {copy(
+                  'Official phone support is being updated — use the inquiry form or your Booking Portal.',
+                  'फ़ोन उपलब्ध नहीं है। फ़ॉर्म या बुकिंग पोर्टल का उपयोग करें।',
+                )}
               </span>
             )}
           </p>
           {company?.profile?.supportHoursIst && (
             <p>
-              <strong>Support Hours (IST):</strong> {company.profile.supportHoursIst}
+              <strong>{copy('Support Hours (IST):', 'सहायता का समय (भारतीय समय)')}</strong>{' '}
+              {company.profile.supportHoursIst}
             </p>
           )}
           {(company?.profile?.grievanceOfficerName || company?.profile?.grievanceContact) && (
             <p>
-              <strong>Grievance Contact:</strong>{' '}
-              {[company.profile.grievanceOfficerName, company.profile.grievanceContact].filter(Boolean).join(' · ')}
+              <strong>{copy('Grievance Contact:', 'शिकायत संपर्क')}</strong>{' '}
+              {[company.profile.grievanceOfficerName, company.profile.grievanceContact]
+                .filter(Boolean)
+                .join(' · ')}
             </p>
           )}
         </div>
@@ -192,19 +238,26 @@ export function ContactPage() {
 
       <div className="lg:col-span-7 kgn-card rounded-2xl p-6 sm:p-8 space-y-4">
         <div>
-          <h2 className="font-display text-xl font-bold text-[#123B26]">Send an Inquiry</h2>
+          <h2 className="font-display text-xl font-bold text-[#123B26]">{copy('Send an Inquiry', 'पूछताछ भेजें')}</h2>
           <p className="text-xs text-[#17231C]/70 mt-0.5">
-            Our nursery team in Kishtwar will review your message and respond on your phone or email.
+            {copy(
+              'Our nursery team in Kishtwar will review your message and respond on your phone or email.',
+              'हमारी टीम आपके संदेश की समीक्षा करके फ़ोन या ईमेल से जवाब देगी।',
+            )}
           </p>
         </div>
 
         {submittedRef && (
           <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold">
-            Inquiry received! Reference: <span className="font-mono font-bold">{submittedRef}</span>
+            {copy('Inquiry received! Reference:', 'अनुरोध मिला। संदर्भ')}{' '}
+            <span className="font-mono font-bold">{submittedRef}</span>
           </div>
         )}
         {err && (
-          <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
+          <div
+            role="alert"
+            className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold"
+          >
             {err}
           </div>
         )}
@@ -212,8 +265,11 @@ export function ContactPage() {
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="contact-name" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                Full Name
+              <label
+                htmlFor="contact-name"
+                className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+              >
+                {copy('Full Name', 'पूरा नाम')}
               </label>
               <input
                 id="contact-name"
@@ -226,8 +282,11 @@ export function ContactPage() {
               />
             </div>
             <div>
-              <label htmlFor="contact-mobile" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                Mobile Number
+              <label
+                htmlFor="contact-mobile"
+                className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+              >
+                {copy('Mobile Number', 'मोबाइल नंबर')}
               </label>
               <input
                 id="contact-mobile"
@@ -244,8 +303,11 @@ export function ContactPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="contact-email" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                Email (Optional)
+              <label
+                htmlFor="contact-email"
+                className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+              >
+                {copy('Email (Optional)', 'ईमेल (वैकल्पिक)')}
               </label>
               <input
                 id="contact-email"
@@ -257,8 +319,11 @@ export function ContactPage() {
               />
             </div>
             <div>
-              <label htmlFor="contact-subject" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-                Support Category
+              <label
+                htmlFor="contact-subject"
+                className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+              >
+                {copy('Support Category', 'सहायता का विषय')}
               </label>
               <select
                 id="contact-subject"
@@ -276,11 +341,19 @@ export function ContactPage() {
                 }}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0] text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#123B26]"
               >
-                <option value="GENERAL">General / Pre-Booking Inquiry</option>
-                <option value="UNMATCHED_PAYMENT">Paid But Don&apos;t Have a Booking</option>
-                <option value="PAYMENT_EXCEPTION">Payment / Duplicate / Reversal Issue</option>
-                <option value="DAMAGED_PLANTS">Wrong or Damaged Plants Received</option>
-                <option value="NON_FULFILMENT">Nursery Supply / Fulfilment Issue</option>
+                <option value="GENERAL">{copy('General / Pre-Booking Inquiry', 'सामान्य / प्री-बुकिंग')}</option>
+                <option value="UNMATCHED_PAYMENT">
+                  {copy("Paid But Don't Have a Booking", 'भुगतान किया लेकिन बुकिंग नहीं मिली')}
+                </option>
+                <option value="PAYMENT_EXCEPTION">
+                  {copy('Payment / Duplicate / Reversal Issue', 'भुगतान, दोहरी राशि या वापसी')}
+                </option>
+                <option value="DAMAGED_PLANTS">
+                  {copy('Wrong or Damaged Plants Received', 'गलत या क्षतिग्रस्त पौधे')}
+                </option>
+                <option value="NON_FULFILMENT">
+                  {copy('Nursery Supply / Fulfilment Issue', 'नर्सरी से आपूर्ति में समस्या')}
+                </option>
               </select>
             </div>
           </div>
@@ -288,8 +361,11 @@ export function ContactPage() {
           {form.inquiryCategory !== 'GENERAL' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-[#F6F3EA] border border-[#D4CEC0]">
               <div>
-                <label className="block font-bold text-[#17231C]/70 mb-1">Booking Reference (Optional)</label>
+                <label htmlFor="publicinfopages-1" className="block font-bold text-[#17231C]/70 mb-1">
+                  {copy('Booking Reference (Optional)', 'बुकिंग संदर्भ (वैकल्पिक)')}
+                </label>
                 <input
+                  id="publicinfopages-1"
                   type="text"
                   placeholder="KGN-BK-..."
                   value={form.bookingReference}
@@ -298,8 +374,11 @@ export function ContactPage() {
                 />
               </div>
               <div>
-                <label className="block font-bold text-[#17231C]/70 mb-1">Payment Ref / UTR (Optional)</label>
+                <label htmlFor="publicinfopages-2" className="block font-bold text-[#17231C]/70 mb-1">
+                  {copy('Payment Ref / UTR (Optional)', 'भुगतान संदर्भ / यूटीआर (वैकल्पिक)')}
+                </label>
                 <input
+                  id="publicinfopages-2"
                   type="text"
                   placeholder="UTR / Bank Reference"
                   value={form.paymentReference}
@@ -308,8 +387,11 @@ export function ContactPage() {
                 />
               </div>
               <div>
-                <label className="block font-bold text-[#17231C]/70 mb-1">Amount Paid ₹ (Optional)</label>
+                <label htmlFor="publicinfopages-3" className="block font-bold text-[#17231C]/70 mb-1">
+                  {copy('Amount Paid ₹ (Optional)', 'भुगतान राशि ₹ (वैकल्पिक)')}
+                </label>
                 <input
+                  id="publicinfopages-3"
                   type="text"
                   placeholder="e.g. 2000"
                   value={form.amountInr}
@@ -318,8 +400,11 @@ export function ContactPage() {
                 />
               </div>
               <div>
-                <label className="block font-bold text-[#17231C]/70 mb-1">Payment Date (Optional)</label>
+                <label htmlFor="publicinfopages-4" className="block font-bold text-[#17231C]/70 mb-1">
+                  {copy('Payment Date (Optional)', 'भुगतान की तारीख (वैकल्पिक)')}
+                </label>
                 <input
+                  id="publicinfopages-4"
                   type="date"
                   value={form.paymentDate}
                   onChange={(e) => setForm((f) => ({ ...f, paymentDate: e.target.value }))}
@@ -330,8 +415,11 @@ export function ContactPage() {
           )}
 
           <div>
-            <label htmlFor="contact-message" className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5">
-              Message
+            <label
+              htmlFor="contact-message"
+              className="block font-bold uppercase tracking-wider text-[#17231C]/70 mb-1.5"
+            >
+              {copy('Message', 'संदेश')}
             </label>
             <textarea
               id="contact-message"
@@ -350,7 +438,7 @@ export function ContactPage() {
               disabled={submitting}
               className="px-6 py-2.5 rounded-xl bg-[#123B26] text-white text-xs sm:text-sm font-bold hover:bg-[#0B2618] disabled:opacity-60 transition-colors"
             >
-              {submitting ? 'Sending...' : 'Send Inquiry'}
+              {submitting ? copy('Sending...', 'भेज रहे हैं…') : copy('Send Inquiry', 'पूछताछ भेजें')}
             </button>
           </div>
         </form>
@@ -360,9 +448,10 @@ export function ContactPage() {
 }
 
 export function VerifyDocumentPage() {
+  useTranslation();
   const { token } = useParams<{ token: string }>();
   const [info, setInfo] = useState<{
-    authentic: boolean;
+    authentic?: boolean;
     documentNumber: string;
     documentType: string;
     issuedAt: string;
@@ -381,16 +470,35 @@ export function VerifyDocumentPage() {
   return (
     <div className="max-w-lg mx-auto px-4 py-14">
       <div className="bg-white rounded-2xl border border-[#214B35]/15 p-6 space-y-3">
-        <h1 className="text-xl font-bold text-[#214B35]">Document Authenticity Verification</h1>
+        <h1 className="text-xl font-bold text-[#214B35]">
+          {copy('Document Authenticity Verification', 'दस्तावेज़ सत्यापन')}
+        </h1>
         {error && <p className="text-sm text-red-700">{error}</p>}
-        {info && (
+        {info && (info.authentic === false || !info.documentNumber) && (
+          <p role="alert">{copy('Document could not be verified.', 'दस्तावेज़ सत्यापित नहीं हुआ।')}</p>
+        )}
+        {info?.documentNumber && info.authentic !== false && (
           <div className="text-sm space-y-1.5">
-            <p className="text-emerald-800 font-semibold">Authentic Document Verified</p>
-            <p>Document No: <span className="font-mono">{info.documentNumber}</span></p>
-            <p>Type: {info.documentType}</p>
-            <p>Version: {info.version}</p>
-            {info.bookingReference && <p>Booking Ref: {info.bookingReference}</p>}
-            <p>Issued At: {new Date(info.issuedAt).toLocaleDateString('en-IN')}</p>
+            <p className="text-emerald-800 font-semibold">
+              {copy('Authentic Document Verified', 'दस्तावेज़ की प्रामाणिकता सत्यापित है')}
+            </p>
+            <p>
+              {copy('Document No:', 'दस्तावेज़ संख्या')} <span className="font-mono">{info.documentNumber}</span>
+            </p>
+            <p>
+              {copy('Type:', 'प्रकार')} {info.documentType}
+            </p>
+            <p>
+              {copy('Version:', 'संस्करण')} {info.version}
+            </p>
+            {info.bookingReference && (
+              <p>
+                {copy('Booking Ref:', 'बुकिंग संदर्भ')} {info.bookingReference}
+              </p>
+            )}
+            <p>
+              {copy('Issued At:', 'जारी करने की तारीख')} {new Date(info.issuedAt).toLocaleDateString('en-IN')}
+            </p>
           </div>
         )}
       </div>

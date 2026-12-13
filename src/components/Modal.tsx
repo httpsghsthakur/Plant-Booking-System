@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -10,28 +10,27 @@ interface ModalProps {
   maxWidthClass?: string;
 }
 
-export function Modal({
-  open,
-  onClose,
-  title,
-  subtitle,
-  children,
-  maxWidthClass = 'max-w-lg',
-}: ModalProps) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+export function Modal({ open, onClose, title, subtitle, children, maxWidthClass = 'max-w-lg' }: ModalProps) {
+  const dialog = React.useRef<HTMLDialogElement>(null);
+  const heading = React.useId();
+  React.useLayoutEffect(() => {
+    const node = dialog.current;
+    if (!open || !node) return;
+    const opener = document.activeElement;
+    node.showModal();
+    return () => {
+      node.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
-
+  }, [open]);
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+    <dialog
+      ref={dialog}
+      aria-labelledby={heading}
+      onCancel={onClose}
+      className={'modal ' + maxWidthClass}
       onClick={onClose}
     >
       <div
@@ -40,7 +39,9 @@ export function Modal({
       >
         <div className="flex items-start justify-between gap-4 border-b border-stone-200 pb-3.5">
           <div>
-            <h2 className="text-lg font-bold text-[#17231C]">{title}</h2>
+            <h2 id={heading} className="text-lg font-bold text-[#17231C]">
+              {title}
+            </h2>
             {subtitle && <p className="text-xs text-[#17231C]/65 mt-0.5">{subtitle}</p>}
           </div>
           <button
@@ -54,7 +55,7 @@ export function Modal({
         </div>
         {children}
       </div>
-    </div>
+    </dialog>
   );
 }
 
@@ -84,7 +85,9 @@ const STATUS_STYLES: Record<string, string> = {
 export function StatusBadge({ status }: { status: string }) {
   const cls = STATUS_STYLES[status] ?? 'bg-[#F6F4EC] text-[#17231C] border-stone-200';
   return (
-    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${cls}`}>
+    <span
+      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${cls}`}
+    >
       {status.replace(/_/g, ' ')}
     </span>
   );
