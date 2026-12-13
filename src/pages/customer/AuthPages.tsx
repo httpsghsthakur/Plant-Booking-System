@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Lock, Mail, ShieldCheck, Sprout } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { supabaseSignIn, supabaseSignUp } from '../../lib/supabase';
+import { supabaseRecoverPassword, supabaseSignIn, supabaseSignUp } from '../../lib/supabase';
 import { useAuth } from '../../context/AuthContext';
 
 interface OtpChallengeState {

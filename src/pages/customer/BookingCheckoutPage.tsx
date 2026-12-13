@@ -27,6 +27,7 @@ interface Variety {
 }
 
 interface PolicyMeta {
+  id: string;
   versionCode: string;
   title: string;
 }
