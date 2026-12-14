@@ -1,202 +1,140 @@
-# Kishtwar Gold Nuts LLP — Walnut Plant Booking & Nursery Operations Platform
+# Walnut Plant Booking & Nursery Operations
 
-An independent, production-grade **agricultural pre-booking, financial ledger reconciliation, lot-level inventory & QC, and nursery dispatch platform** built for **Kishtwar Gold Nuts LLP** (Kishtwar, Jammu & Kashmir).
+**Kishtwar Gold Nuts LLP · Kishtwar, Jammu & Kashmir, India**
 
-Designed to handle seasonal pre-bookings with **zero payment-gateway dependency** (UPI / QR / NEFT / RTGS / bank transfer + private proof verification), **strict integer-paise accounting**, **row-locked 24-hour inventory holds**, and **bilingual English & Hindi** customer workflows.
+[Ghanshyam Thakur](https://github.com/httpsghsthakur) · Rust · PostgreSQL · React · TypeScript
 
----
+A grower can pay in full weeks before a nursery has enough healthy plants ready to ship. This platform lets growers reserve grafted walnut plants, submit payment evidence and track delivery. Nursery staff verify transfers, allocate plants from inspected batches and decide when an order can leave the nursery.
 
-## Why This Platform Stands Out (Engineering Highlights)
+The design separates three questions. **Is the booking confirmed? How much has the nursery received? Can these plants leave today?**
 
-Most booking apps treat "order status" as a single flag. In real nursery operations, **booking confirmation**, **cash collected**, and **plant readiness** are three independent state machines:
+[Order walkthrough](#one-order-from-reservation-to-dispatch) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Evaluation](#evaluation) · [Run locally](#run-locally)
 
-1. **Is this booking confirmed?** (`BookingStatus`: `AWAITING_ADVANCE` → `ADVANCE_UNDER_REVIEW` → `CONFIRMED` / `EXPIRED` / `CANCELLED`)
-2. **How much has actually been collected?** (`PaymentStatus` + append-only `financial_ledger_entries` in `i64`/`BigInt` paise)
-3. **Are these plants cleared for handover?** (`FulfilmentStatus` + lot-level QC + `100%` verified payment + open season dispatch)
+<p align="center">
+  <img src="screenshots/app-home-390.png" width="29%" alt="Mobile storefront with plant catalogue and booking shortcuts">
+  <img src="screenshots/app-verify-390.png" width="29%" alt="Email verification step for a new grower using a test mailbox">
+  <img src="screenshots/app-bookings-390.png" width="29%" alt="Customer booking history with active, completed and expired orders">
+</p>
 
-Every screen—from the customer portal to **Today’s Work**, **Payments**, **Dispatch Gate**, and **Nursery Analytics**—reads from this single source of truth.
+The mobile interface supports English and Hindi. These [screenshots](screenshots/README.md) use local test data.
 
----
+## One order from reservation to dispatch
 
-For Hostinger VPS deployment, see [VPS setup and migration checks](HOSTINGER.md).
+Consider a grower ordering **100 plants at ₹700 each**. With no additional charges, the order totals ₹70,000. This example comes from the [financial calculation tests](backend/src/financial.rs).
 
-## Architecture Overview
+| Event | Verified amount | Balance | What the nursery can do |
+| --- | ---: | ---: | --- |
+| The grower reserves 100 plants | ₹0 | ₹70,000 | Hold the stock for 24 hours while awaiting the advance. |
+| The grower uploads a ₹7,000 transfer receipt | ₹0 | ₹70,000 | Review the evidence against the bank record. |
+| Staff verify the 10% advance | ₹7,000 | ₹63,000 | Confirm the booking and plan fulfilment. |
+| Staff verify the remaining payment | ₹70,000 | ₹0 | Check batch quality, assigned quantity and dispatch authorization. |
+| Staff release the plants | ₹70,000 | ₹0 | Record dispatch or pickup. For shipments, add the carrier and tracking number. |
 
-| Layer | Technology | Location |
-| --- | --- | --- |
-| **Frontend SPA** | React 19, TypeScript (strict), Vite (chunk-split), Tailwind CSS, React Router v7, i18next, Lucide Icons | `src/` |
-| **Backend API & SPA Host** | Rust (`axum`, `sqlx`, `tokio`, `argon2`, `hmac`, `sha2`, `tower-http` with gzip/brotli) | `backend/` |
-| **Database & Auth** | PostgreSQL (Supabase) with Row-Level Security (RLS) on all public tables + Supabase Auth | `backend/src/db_init.rs` |
-| **Multilingual Support** | English (`en`), Hindi (`hi`), and regional translation overrides (`ur`, `ks`) | `src/i18n/`, `backend/src/routes/translation.rs` |
-| **Deployment** | Multi-stage Docker build serving `/api/v1/*` and `dist/client` | `Dockerfile`, `render.yaml` |
+The two final rows have identical balances. The difference is physical readiness. Separate [booking, payment and fulfilment transitions](backend/src/state_machines.rs) let the system represent that difference and explain a blocked handover to staff.
 
-```text
-┌───────────────────────────┐        HTTPS / JSON + Bearer JWT / Cookie        ┌─────────────────────────────┐
-│   React 19 + Vite SPA     │ ───────────────────────────────────────────────▶ │   Rust / Axum API Server    │
-│  (Storefront + Admin UI)  │ ◀─────────────────────────────────────────────── │  • Server-Timing & Req IDs  │
-└───────────────────────────┘   Cache-Control: public 30s (catalogue)          │  • CSRF + RBAC + MFA Gates  │
-                                Cache-Control: no-store, private (auth/admin)  │  • Background Hold Expiry   │
-                                                                               └──────────────┬──────────────┘
-                                                                                              │ sqlx PgPool (FOR UPDATE)
-                                                                                              ▼
-                                                                               ┌─────────────────────────────┐
-                                                                               │   PostgreSQL (Supabase)     │
-                                                                               │  • Append-only Ledger       │
-                                                                               │  • Lot & Movement History   │
-                                                                               │  • Immutable Audit Logs     │
-                                                                               └─────────────────────────────┘
+## Architecture
+
+```mermaid
+flowchart LR
+    G[Grower portal] -->|HTTPS| API[Rust / Axum API]
+    A[Nursery administration] -->|HTTPS| API
+    API -->|SQLx transactions| DB[(PostgreSQL)]
+    API -->|Authorized access| F[Private payment proofs]
+    API -->|Verification codes| M[SMTP provider]
+    W[Reservation expiry task] --> DB
 ```
 
----
+The [root Dockerfile](Dockerfile) builds the React application with Vite. The [Rust service](backend/src/main.rs) serves the frontend and the versioned API from one origin. PostgreSQL stores operational records and ledger entries. A private volume holds uploaded payment files.
 
-## Core Business & Financial Invariants
+The repository also contains an [Express and Prisma implementation](server/src). Its endpoint coverage differs from the Rust service. Use the Rust application for the analytics, customer history and shipment workflows described here.
 
-1. **Integer Paise Arithmetic & Append-Only Ledger**
-   - Every monetary calculation uses `i64` (Rust) and `BigInt` (TypeScript) integer paise (`₹1 = 100 paise`). Floating-point arithmetic is never used in ledger math.
-   - Verified receipts (`VERIFIED_RECEIPT`), payment reversals (`PAYMENT_REVERSAL`), and completed refund payouts (`REFUND_COMPLETED`) are stored as immutable rows in `financial_ledger_entries`.
-   - **No silent deletions**: Confirmed bookings, verified payments, and dispatches are never deleted. Reversing a payment appends a `PAYMENT_REVERSAL` entry, drops `currentlyCreditedPaise` to `₹0`, recomputes booking/payment eligibility, and flags `PAYMENT_REVERSED_REVIEW_REQUIRED` (or `PAYMENT_REVERSED_AFTER_HANDOVER` if plants already left).
+## Design decisions
 
-2. **24-Hour Unpaid Hold & 10% Verified Advance Rule**
-   - Checkout places an atomic 24-hour `ACTIVE` reservation using `SELECT ... FOR UPDATE` on `inventory_balances`.
-   - Uploading a payment screenshot transitions the booking to `ADVANCE_UNDER_REVIEW`—**never `CONFIRMED`**—and never silently extends the 24-hour hold.
-   - A background Tokio worker (`FOR UPDATE SKIP LOCKED`) atomically expires overdue `AWAITING_ADVANCE` holds and releases `reserved_qty` once, while flagging `ADVANCE_UNDER_REVIEW` bookings past expiry (`HOLD_EXPIRED_UNDER_REVIEW`) for stock recheck before confirmation or refund routing.
-   - Only an authorized reviewer verifying bank/UPI credit (`net_verified_paise >= required_advance_paise`) transitions the booking to `CONFIRMED`.
-   - **One transfer, one credit**: Normalized transaction references (`UTR`) are guarded against duplicate verification and concurrent review; multi-booking transfers require explicit split allocations.
+| Problem | Implementation | Trade-off |
+| --- | --- | --- |
+| Two growers request the last available plants | [Booking transactions](backend/src/routes/bookings.rs) lock inventory rows before recording reservations. [Stock calculations](backend/src/stock.rs) account for holds, safety buffers and plants already assigned to lots. | Concurrent requests for the same stock may wait for one another. |
+| A payment is disputed or reversed | [Financial functions](backend/src/financial.rs) use integer paise, with 100 paise per rupee. Net credit deducts completed refunds and reversals from verified receipts. | Every balance calculation must use the same ledger rules. |
+| A paid order has no suitable batch | The [dispatch evaluator](backend/src/dispatch_eligibility.rs) combines payment, stock, readiness, scheduling and staff permissions. The [dispatch handler](backend/src/routes/admin.rs) checks the order again when recording handover. | The interface must explain which condition is still unmet. |
+| A family shares a phone number | The [customer history query](backend/src/routes/customer_profile.sql) uses customer IDs and explicit links. It returns only the history allowed by the staff member’s permissions. | Staff must link an ambiguous inquiry before it appears in the profile. |
+| Staff receive a tracking number after shipment | The [shipment editor](src/pages/admin/AdminDispatchOrderPage.tsx) sends the current record version. The server records the change and rejects conflicting edits. | A staff member reviewing an older version must reload before editing. |
 
-3. **Lot-Level Inventory, QC & Idempotent Dispatch Gate**
-   - **Ready vs. Future Stock**: `Sellable Now` (`quality_approved_qty - safety_buffer_qty - reserved_qty - allocated_qty`) is strictly separated from `Bookable for Later` (`bookable_future_qty`).
-   - **Lot Traceability**: Staff receive lots (`inventory_lots`), record QC inspections (`PENDING_QC`, `QC_PASSED`, `QC_HOLD`, `REJECTED`), transfer between nursery locations, and audit every count delta in `lot_movements`.
-   - **Handover Gate**: Dispatch (`DISPATCHED`) or self-pickup (`COLLECTED`) requires: `CONFIRMED` booking + `100%` verified payment (`outstanding_paise == 0`) + `READY` plant status + no operational hold + `OPEN` season dispatch + quantity verification + `idempotency_key` protection so retries or double-clicks never decrement stock twice.
+### Reporting across different time periods
 
-4. **Canonical Catalogue Identity**
-   - Variety slug changes record historical URLs in `plant_variety_slug_redirects` so legacy product links automatically redirect to the canonical variety URL.
+The [analytics dashboard](src/pages/admin/AdminAnalyticsPage.tsx) covers bookings, customers, demand, finance, inventory and dispatch. Its [PostgreSQL query](backend/src/routes/analysis.sql) calculates related metrics in one database snapshot.
 
----
+For example, a grower might book in September and pay the balance in December. Selecting September includes the September order and its subsequent receipts. The cash chart places the balance in its December posting week. Inventory shows current stock. This distinction matters when comparing seasonal demand with cash flow.
 
-## Security & Access Control
+### Privacy and access
 
-- **Server-Side RBAC & Staff MFA**: Every `/api/v1/admin/*` endpoint enforces session authentication, granular permissions (`dashboard:view`, `booking:view`, `payment:verify`, `payment:reverse`, `payment_account:manage`, `inventory:manage`, `dispatch:create`, `refund:approve`, `reports:export`, `team:manage`, `audit:view`), and MFA (`mfa_verified` / `aal2` when `REQUIRE_STAFF_MFA=true`).
-- **Private Payment Proofs**: Proofs are stored privately, authorized via `require_payment_proof_viewer` (booking owner or finance staff only), served through short-lived HMAC-signed URLs with explicit `Content-Type` and `Cache-Control: no-store, private`, and fetched via authenticated `Bearer` blob requests in the admin UI.
-- **Masked Payout & Audit Trails**: Updating official UPI/bank accounts requires `payment_account:manage`, prompts for confirmation with masked account numbers (`****1234`), and writes masked before/after values to `audit_logs`.
-- **HTTP & Session Hardening**: CSRF origin guard, `CompressionLayer` (gzip/brotli), `RequestBodyLimitLayer`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Strict-Transport-Security`, `Content-Security-Policy`, and session-generation abort/cache isolation on logout.
+- [Authentication and authorization](backend/src/auth.rs) check sessions, staff permissions and customer ownership on the server.
+- [Payment proof storage](backend/src/storage.rs) uses private files and signed, time-limited download links.
+- [Database initialization](backend/src/db_init.rs) enables row-level security and restricts direct browser-role access to application tables.
+- The [security review](SECURITY-REVIEW.md) records local findings, remediation and checks that still require a hosted environment.
 
----
+## Evaluation
 
-## Platform Features
+The **14 December 2026** local verification run passed 60 automated checks. The counts below are test results. The run did not measure production traffic, latency or business outcomes.
 
-### Customer Storefront & Grower Portal
-- **Home (`/`) & Catalogue (`/plants`, `/plants/:slug`)**: Variety cards with real photos (`PlantImage` fallback), botanical/rootstock specs, seasonal pricing, separated ready vs. future availability, canonical slug redirects, and opt-in reopen alerts (`/alerts/subscribe`).
-- **Checkout (`/booking/checkout`) & Payment (`/booking/payment/:bookingId`)**: 24-hour hold with exact IST expiry, transporter vs. self-pickup selection, 10% advance calculation, official QR/UPI/bank details, private proof upload, and clarification/rejection resubmission (`Update proof`).
-- **Grower Portal (`/account`, `/account/bookings/:id`, `/account/profile`)**: Separate Booking, Payment, and Plant Readiness/Handover cards, net verified credit & remaining balance, downloadable receipt, cancellation requests, and orchard profile management.
-- **Public Info (`/policies`, `/contact`, `/verify-document/:token`)**: Published booking/refund policy, persistent inquiry submissions (`KGN-INQ-...`), and document verification.
+| Suite | Passed | Examples |
+| --- | ---: | --- |
+| [Rust](backend/src) | 18 | Advance calculations, overflow handling, invalid transitions, dispatch conditions and database protection |
+| [Vitest](tests) | 26 | Financial arithmetic, role checks, spreadsheet imports and report calculations |
+| [Playwright](tests/e2e) | 16 | Desktop and mobile navigation, bilingual pages, checkout consent and cross-tab sign-out |
 
-### Admin & Nursery Operations Portal (`/admin/*`)
-- **Dashboard (`/admin`) & Today’s Work (`/admin/todays-work`)**: Prioritized work queue (`Urgent`, `Payments to review`, `Balances to request`, `Plant prep`, `Ready for handover`, `Exceptions`) with role-aware actions, shift-persisted filters, and mobile full-screen action sheet.
-- **Seasons & Booking (`/admin/seasons`)**: State-gated transitions (`Resume booking` on paused seasons), `Preview storefront`, `Check launch readiness` (prices, stock, policy, payment account), IST deadline extension, and `Request Final Payments` recipient/copy preview.
-- **Bookings (`/admin/bookings`)**: Saved filter tabs (`Unpaid`, `Proof pending`, `Confirmed`, `Blocked`, `Hold expiring`), manual booking creation with inline `+ Add New Customer` (no customer preselected), 3-status detail modal, payment ledger, and `Record received payment` for phone/farm-visit orders.
-- **Payments (`/admin/payments/verification`)**: Queue tabs sorted by hold expiry, `Currently Credited` vs. historical/reversed display, side-by-side proof & ledger panel, `Verify received payment` impact summary, `Request clarification`, `Reject proof`, and `Reverse Payment` impact preview.
-- **Dispatch & Delivery (`/admin/dispatch`)**: Unmet-requirement blocker tags, `Assign lot`, `Mark QC ready`, printable lot-level pick list (`Print pick list`), final variety & quantity check, and idempotent `Record pickup` / `Record dispatch`.
-- **Cancellations & Refunds (`/admin/refunds`)**: Separate `Requested`, `Approved`, and `Paid out` workflows—approval never counts as bank payout; `Record payout` captures UTR & reason and posts `REFUND_COMPLETED`.
-- **Plant Varieties (`/admin/varieties`) & Inventory (`/admin/inventory`)**: Variety editing with slug-mismatch & missing-price warnings, side-by-side photo preview, archival instead of destructive delete, plus `Receive lot`, `Inspect lot`, `Transfer`, and `View movements`.
-- **CRM, Inquiries, Comms, Analytics & Access**:
-  - **Customer CRM (`/admin/customers`)**: Grower profile modal with bookings, balances, inquiry history, preferred language, and prefilled `+ Create booking`.
-  - **Contact Inquiries (`/admin/inquiries`)**: `Assign to me`, internal staff notes vs. outgoing replies (Resend email + WhatsApp/mailto), customer linking, and `Reopen`.
-  - **Notifications (`/admin/notifications`)**: `Preview recipients` → `Send test to myself` → `Confirm send`, with `Retry failed` only on failed deliveries.
-  - **Nursery Analytics (`/admin/analytics`)**: 5-tab decision suite (`Overview`, `Money`, `Demand & Customers`, `Stock & Quality`, `Dispatch & Pickup`) with `Unavailable`-safe formatting, `AppErrorBoundary`, and filter-aware CSV export.
-  - **CSV Imports, Languages, Team & Roles, Audit Logs, Settings**: Dry-run CSV validation with row-level errors, locale/review translation filters, role permission previews & access revocation, masked read-only audit logs, and tabbed Business Profile / Payment Accounts / Policies / Nursery Locations settings.
+### Further investigation
 
----
+Two experiments would help evaluate the design under nursery workloads.
 
-## Performance & Caching Engineering
+1. **Reservation contention.** Start with a fixed stock of 100 plants. Increase concurrent requests for the same variety and compare them with requests spread across varieties. Measure lock wait time, the 95th percentile of response time and the number of units reserved beyond available stock. The correctness target is zero excess units.
+2. **Historical reporting.** Compare the current booking-date report with a reconstruction using only ledger events posted before a cutoff. Introduce late receipts, refunds and reversals. Reconcile each difference to an event and measure the additional query cost.
 
-- **`Server-Timing` & `X-Request-Id`**: Every API response includes `Server-Timing: app;dur=...` and `X-Request-Id` with aggregate-safe structured logging (`tracing`).
-- **Strict Cache Boundaries**: Immutable caching for hashed `/assets/*`, `no-cache` for HTML, 30s `public, max-age=30, stale-while-revalidate=30` for allowlisted public catalogue reads, and `no-store, private` for all authenticated/admin endpoints.
-- **Bundle Splitting & Safe Timeouts**: `vite.config.ts` splits `recharts` (`admin-charts`) and React core (`vendor-react`) out of the storefront bundle; `src/lib/api.ts` enforces a 15-second `AbortController` timeout with clean retry errors.
+The [performance checklist](PERFORMANCE_BASELINE_CHECKLIST.md) and [staging checklist](STAGING_SIGNOFF_CHECKLIST.md) describe how to record results and verify release conditions.
 
----
+## Run locally
 
-## Project Structure
+Use Docker with Compose v2 for the combined application. Start with an isolated development database. The Rust service initializes the schema and runs reconciliation on startup.
 
-```text
-├── backend/
-│   ├── Cargo.toml
-│   └── src/
-│       ├── main.rs                # Axum router, Server-Timing/Cache middleware, hold-expiry worker
-│       ├── config.rs              # Environment configuration
-│       ├── db_init.rs             # Idempotent PostgreSQL schema, migrations & RLS setup
-│       ├── auth.rs                # Session/Bearer auth, RBAC, MFA & proof ownership checks
-│       ├── state_machines.rs      # Booking, payment & fulfilment transition guards
-│       ├── financial.rs           # Checked integer-paise financial calculations
-│       └── routes/
-│           ├── auth.rs            # Register, login, logout, verify-email, session, profile
-│           ├── catalogue.rs       # Plants, canonical slug redirects, seasons, company, policies
-│           ├── bookings.rs        # Customer bookings, checkout, payment proof upload/download
-│           ├── admin.rs           # Today's Work, Analytics, Dashboard, Bookings, Payments, Lots, Dispatch, Refunds, Audit
-│           ├── admin_extended.rs  # Varieties, manual bookings, CRM, inquiries, team, imports, settings
-│           └── translation.rs     # Multilingual dictionary & translation cache
-├── src/
-│   ├── App.tsx                    # Lazy-loaded customer & admin routes + AppErrorBoundary
-│   ├── lib/
-│   │   ├── api.ts                 # Session-scoped SWR fetch client, 15s timeout, IST & status helpers
-│   │   ├── availability.ts        # Shared sellable-availability & season badge helpers
-│   │   └── supabase.ts            # Supabase Auth client helpers
-│   ├── context/AuthContext.tsx    # Session hydration & generation bump on auth changes
-│   ├── components/                # CustomerLayout, AdminLayout, LanguageSwitcher, Modal, PlantImage
-│   └── pages/
-│       ├── customer/              # Home, Catalogue, Checkout, Payment, Account, Auth, PublicInfo
-│       └── admin/                 # TodaysWork, Dashboard, Bookings, Payments, Seasons, Varieties, Operations, Control
-├── STAGING_SIGNOFF_CHECKLIST.md   # Launch-blocker & nursery shift rehearsal sign-off log
-├── PERFORMANCE_BASELINE_CHECKLIST.md # Warm/idle p50/p75/p95 benchmark & rollback template
-├── Dockerfile                     # Multi-stage build (Node frontend + Rust backend)
-└── package.json
+1. Copy [`.env.example`](.env.example) to `.env` in the repository root. Keep it out of version control.
+2. Set `APP_URL=http://localhost:3000` and generate a unique `AUTH_SECRET` of at least 32 characters. The [development Compose file](docker-compose.yml) supplies the local PostgreSQL connection.
+3. Start the application and its database.
+
+```sh
+docker compose up --build app
 ```
 
----
+Open [the storefront](http://localhost:3000) and check [API readiness](http://localhost:3000/api/v1/ready). A fresh database may have no active sales season. For customer registration and email verification, follow the [OTP setup guide](OTP_SETUP.md) and use a test mailbox. The screenshots above show a separate local run.
 
-## Environment Variables
+<details>
+<summary>Configuration and verification commands</summary>
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `DATABASE_URL` | Yes | PostgreSQL connection string (Supabase) |
-| `AUTH_SECRET` | Yes | HMAC secret for session cookies & signed proof download URLs |
-| `SESSION_COOKIE_NAME` | No | Session cookie name (defaults in `backend/src/config.rs`) |
-| `SUPABASE_URL` | Yes | Supabase project URL |
-| `SUPABASE_ANON_KEY` | Yes | Supabase anon key for auth verification |
-| `REQUIRE_STAFF_MFA` | Recommended (`true` in prod) | Enforces MFA (`mfa_verified` / `aal2`) for all staff permissions |
-| `RESEND_API_KEY` | Optional | Enables live email replies from `/admin/inquiries` |
-| `MAIL_FROM` | Optional | Sender address used with Resend |
-| `HF_API_TOKEN` | Optional | Hugging Face Inference token for cloud multilingual translations |
-| `PORT` | No | HTTP listen port (default `3000` / Render `$PORT`) |
+### Configuration
 
----
+| Setting | Purpose |
+| --- | --- |
+| `DATABASE_URL`, `APP_URL`, `PORT` | PostgreSQL connection, allowed browser origin and API port |
+| `AUTH_SECRET`, `SESSION_COOKIE_NAME`, `SESSION_TTL_HOURS` | Signing secret, session cookie name and lifetime |
+| `CUSTOMER_EMAIL_OTP_ENABLED`, `OTP_HMAC_SECRET` | Customer email verification and its independent signing secret |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL` | Mail delivery for enabled email workflows |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Provider-managed authentication when configured. Use only the public client key in frontend builds. |
+| `REQUIRE_STAFF_MFA`, `TRUSTED_PROXY_HOPS` | Staff authentication policy and trusted reverse proxy configuration |
 
-## Local Development & Build
+### Run the checks
 
-### Frontend
-```bash
+Use Node.js 22 or newer, npm and stable Rust. Run the commands from the repository root. Prisma generation supports the TypeScript tests. Keep development seeds and Prisma migrations separate from the Rust application database.
+
+```sh
 npm ci
+npm run db:generate
 npm run typecheck
-npm run build:web
+npm run lint -- --max-warnings=0
 npm test
+npm audit
+cargo test --locked --manifest-path backend/Cargo.toml
+npm run build
+npx playwright install chromium
+npm run test:e2e -- --workers=1
 ```
 
-### Rust Backend
-```bash
-cd backend
-cargo test
-cargo run --release
-```
+</details>
 
-### Production Docker Build
-```bash
-docker build -t kgnuts-platform .
-docker run -p 3000:3000 --env-file .env kgnuts-platform
-```
-
----
-
-## Staging Sign-Off & Release Gates
-
-Before reopening public bookings or promoting **Today’s Work** as the default admin landing page, execute and record all checks in:
-- [STAGING_SIGNOFF_CHECKLIST.md](file:///e:/Downloads/KG%20Nuts%20Plants%20Booking/STAGING_SIGNOFF_CHECKLIST.md) — Payment verification, reversals, 24h hold concurrency, lot/QC/handover gates, refund payout separation, RBAC/MFA, and backup restore tests.
-- [PERFORMANCE_BASELINE_CHECKLIST.md](file:///e:/Downloads/KG%20Nuts%20Plants%20Booking/PERFORMANCE_BASELINE_CHECKLIST.md) — 30-run warm `p50`/`p75`/`p95` measurements, 20-minute & 2-hour idle trials, cache header verification, hosting decision, and rollback target.
+For deployment prerequisites, private upload migration and rollback checks, see the [Hostinger VPS guide](HOSTINGER.md).
