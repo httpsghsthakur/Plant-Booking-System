@@ -104,7 +104,11 @@ async function rawFetch<T>(path: string, init?: RequestInit, genAtStart?: number
   if (res.status === 403)
     throw new Error(hi ? 'इस कार्य की अनुमति नहीं है।' : 'You do not have permission for this action.');
   const json = (await res.json().catch(() => {
-    throw new Error(hi ? 'सेवा उपलब्ध नहीं है। पुनः प्रयास करें।' : 'Service unavailable. Please try again.');
+    throw new Error(
+      hi
+        ? `सेवा उपलब्ध नहीं है (HTTP ${res.status})। पुनः प्रयास करें।`
+        : `Backend API unavailable (HTTP ${res.status}, non-JSON response). Ensure /api/v1 is routed to the backend server.`,
+    );
   })) as ApiResponse<T>;
   if (genAtStart !== undefined && genAtStart !== sessionGeneration) {
     throw new Error('Session changed');

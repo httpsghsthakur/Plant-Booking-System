@@ -29,9 +29,19 @@ async function confirmSession(refresh: ReturnType<typeof useAuth>['refreshSessio
 }
 
 async function otpEnabled() {
-  const result = await apiFetch<{ enabled: boolean }>('/auth/otp/config', { cache: 'no-store' }).catch(
-    () => null,
-  );
+  let result: { enabled: boolean } | null = null;
+  try {
+    result = await apiFetch<{ enabled: boolean }>('/auth/otp/config', { cache: 'no-store' });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : '';
+    throw new Error(
+      detail ||
+        copy(
+          'Cannot confirm sign-in settings. Check your connection and retry.',
+          'लॉगिन सेटिंग की पुष्टि नहीं हुई। पुनः प्रयास करें।',
+        ),
+    );
+  }
   if (typeof result?.enabled !== 'boolean') {
     throw new Error(
       copy(
