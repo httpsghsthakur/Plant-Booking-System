@@ -1,3 +1,6 @@
+import {apiFetch} from '../lib/api';
+import {SeasonYear,seasonLabel} from '../lib/seasonYear';
+import {PastDispatches} from '../pages/admin/PastDispatches';
 import { Suspense } from 'react';
 import { MobileNav, PageFallback } from './MobileNav';
 import { Modal } from './Modal';
@@ -37,6 +40,20 @@ export function AdminLayout() {
   const [menu, setMenu] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
+  const [year,setYear]=useState('');
+  const [years,setYears]=useState<number[]>([]);
+  const page=location.pathname.slice('/admin'.length).replace(/\/$/,'');
+  const showYear=['','/bookings','/dispatch','/analytics','/imports','/todays-work','/customers','/inventory','/seasons','/payments/verification','/refunds','/audit-logs','/notifications','/inquiries'].includes(page);
+  const audit=['/audit-logs','/inquiries','/notifications'].includes(page);
+  const imports=page==='/imports';
+  React.useEffect(()=>{
+    if(!user?.isStaff)return;
+    const refresh=()=>apiFetch<number[]>('/admin/season-years').then(setYears).catch(()=>setYears([]));
+    void refresh();
+    window.addEventListener('past-dispatch-imported',refresh);
+    return ()=>window.removeEventListener('past-dispatch-imported',refresh);
+  },[user?.isStaff]);
+  const options=Array.from(new Set([...years,...Array.from({length:10},(_,i)=>new Date().getFullYear()-i)])).sort((a,b)=>b-a);
   if (loading) return <PageFallback />;
   if (!user || !user.isStaff) {
     return <Navigate to="/login" replace />;
@@ -215,7 +232,21 @@ export function AdminLayout() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-x-auto max-w-[1440px] mx-auto w-full">
-          <Suspense fallback={<PageFallback />}><Outlet /></Suspense>
+          <SeasonYear.Provider value={showYear?year:''}>
+            {showYear && <div className="mb-4 flex flex-wrap items-center gap-3 text-sm">
+              <label className="flex items-center gap-3 font-semibold text-[#14452B]">
+                {audit?'Calendar year (IST)':imports?'Archive season':'Season year'}
+                <select aria-label={audit?'Calendar year (IST)':imports?'Archive season':'Season year'} value={year} onChange={e=>setYear(e.target.value)} className="rounded-xl bg-white border border-stone-300 px-3 py-2">
+                  <option value="">All years</option>
+                  {options.map(y=><option key={y} value={y}>{audit?y:seasonLabel(y)}</option>)}
+                </select>
+              </label>
+              {imports && <span className="text-xs text-stone-600">Uploads use the season in each CSV row.</span>}
+            </div>}
+            {['','/analytics','/bookings','/dispatch','/imports','/customers'].includes(page)&&
+              <PastDispatches key={page+year} expanded={page==='/analytics'||imports}/>}
+            <Suspense fallback={<PageFallback />}><Outlet key={imports?'imports':year} /></Suspense>
+          </SeasonYear.Provider>
         </main>
       </div>
 

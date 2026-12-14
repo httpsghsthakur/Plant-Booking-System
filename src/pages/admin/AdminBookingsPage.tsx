@@ -1,3 +1,4 @@
+import { useYearUrl } from '../../lib/seasonYear';
 import { parseRupees, paymentInput } from '../../lib/amount';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -122,6 +123,7 @@ const FILTER_TABS = [
 ] as const;
 
 export function AdminBookingsPage() {
+  const yearUrl = useYearUrl();
   const [searchParams, setSearchParams] = useSearchParams();
   const [items, setItems] = useState<AdminBookingRow[]>([]);
   const [detail, setDetail] = useState<AdminBookingDetail | null>(null);
@@ -235,7 +237,7 @@ export function AdminBookingsPage() {
     setLoadError(false);
     setLoading(true);
     apiFetch<{ items: AdminBookingRow[] }>(
-      `/admin/bookings?pageSize=100&q=${encodeURIComponent(q)}${statusFilter === 'ALL' ? '' : '&status=' + encodeURIComponent(statusFilter)}`,
+      yearUrl(`/admin/bookings?pageSize=100&q=${encodeURIComponent(q)}${statusFilter === 'ALL' ? '' : '&status=' + encodeURIComponent(statusFilter)}`),
     )
       .then((res) => {
         if (id === request.current) {
@@ -252,7 +254,7 @@ export function AdminBookingsPage() {
       .finally(() => {
         if (id === request.current) setLoading(false);
       });
-  }, [q, statusFilter]);
+  }, [yearUrl, q, statusFilter]);
 
   useEffect(() => {
     const timer = setTimeout(load, q ? 250 : 0);

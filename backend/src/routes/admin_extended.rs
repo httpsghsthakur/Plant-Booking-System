@@ -602,10 +602,11 @@ pub async fn create_customer(
 // NOTIFICATIONS, LANGUAGE MANAGEMENT, TEAM & PAYMENT ACCOUNT SETTINGS
 // ============================================================================
 
-pub async fn list_notifications(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+pub async fn list_notifications(State(state): State<AppState>, headers: HeaderMap, axum::extract::Query(params): axum::extract::Query<super::past_dispatches::YearFilter>) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("dashboard:view")?;
-    let rows = sqlx::query("SELECT id, recipient_id, event_key, channel, language, title, body, status, created_at FROM notifications ORDER BY created_at DESC LIMIT 100")
+    let rows = sqlx::query("SELECT id, recipient_id, event_key, channel, language, title, body, status, created_at FROM notifications WHERE ($1::int IS NULL OR EXTRACT(YEAR FROM created_at AT TIME ZONE 'Asia/Kolkata')=$1) ORDER BY created_at DESC LIMIT 100")
+        .bind(params.year)
         .fetch_all(&state.pool)
         .await?;
     let list: Vec<Value> = rows
@@ -924,6 +925,11 @@ pub async fn stage_import(
         .decode(req.base64_data.trim())
         .map_err(|_| AppError::bad_request("INVALID_FILE", "Could not decode uploaded file."))?;
 
+    if req.import_type == "PAST_DISPATCHES" {
+        let data = super::past_dispatches::stage(&state.pool, &req.filename, &bytes, auth.user_id).await?;
+        return Ok(Json(json!({"ok":true,"data":data})));
+    }
+
     if req.import_type == "NOTEBOOK_ORDERS" {
         let data = crate::routes::notebook_import::stage_notebook_orders(
             &state.pool,
@@ -1040,6 +1046,11 @@ pub async fn confirm_import(
     }
 
     let payload: Value = job.try_get("payload_json")?;
+    if import_type == "PAST_DISPATCHES" {
+        let receipt = super::past_dispatches::confirm(&mut tx, job_id, payload, auth.user_id, auth.roles.join(",")).await?;
+        tx.commit().await?;
+        return Ok(Json(json!({"ok":true,"data":receipt})));
+    }
     if import_type == "NOTEBOOK_ORDERS" {
         let receipt = crate::routes::notebook_import::confirm_notebook_orders(
             &mut tx,
@@ -1130,6 +1141,7 @@ pub async fn confirm_import(
 }
 
 pub async fn list_contact_inquiries(
+    axum::extract::Query(params): axum::extract::Query<super::past_dispatches::YearFilter>,
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, AppError> {
@@ -1144,11 +1156,12 @@ pub async fn list_contact_inquiries(
                admin_reply, replied_by, replied_at, delivery_status,
                assigned_to_id, assigned_to_name, internal_notes, linked_customer_id, linked_booking_id,
                created_at
-        FROM contact_inquiries
+        FROM contact_inquiries WHERE ($1::int IS NULL OR EXTRACT(YEAR FROM created_at AT TIME ZONE 'Asia/Kolkata')=$1)
         ORDER BY created_at DESC
         LIMIT 200
         "#,
     )
+    .bind(params.year)
     .fetch_all(&state.pool)
     .await?;
 

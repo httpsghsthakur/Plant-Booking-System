@@ -1,3 +1,4 @@
+import { useYearUrl } from '../../lib/seasonYear';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Download, RefreshCw } from 'lucide-react';
@@ -249,6 +250,7 @@ function Table({
 const blank = { seasonId: '', varietyId: '', locationId: '', source: '', from: '', to: '' };
 const two = 'grid gap-4 md:grid-cols-2';
 export function AdminAnalyticsPage() {
+  const yearUrl = useYearUrl();
   const [draft, setDraft] = useState(blank);
   const [params, setParams] = useState(blank);
   const [tab, setTab] = useState('Overview');
@@ -260,7 +262,7 @@ export function AdminAnalyticsPage() {
     setLoading(true);
     setError('');
     const query = new URLSearchParams(Object.entries(params).filter(([, v]) => v));
-    apiFetch<Report>('/admin/analytics/summary?' + query, { signal: ctl.signal, cache: 'no-store' })
+    apiFetch<Report>(yearUrl('/admin/analytics/summary?' + query), { signal: ctl.signal, cache: 'no-store' })
       .then((d) => {
         if (!ctl.signal.aborted) setData(d);
       })
@@ -271,7 +273,7 @@ export function AdminAnalyticsPage() {
         if (!ctl.signal.aborted) setLoading(false);
       });
     return () => ctl.abort();
-  }, [params]);
+  }, [yearUrl, params]);
   const select = (key: keyof typeof draft, label: string, options: Option[] = []) => (
     <label className="space-y-1">
       {label}

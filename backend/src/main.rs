@@ -376,6 +376,8 @@ async fn main() {
         .route("/admin/settings/company", put(routes::admin::update_company_settings))
         .route("/admin/settings/payment-account", put(routes::admin_extended::upsert_payment_account))
         .route("/admin/reports/export", get(routes::admin::export_reports_csv))
+        .route("/admin/past-dispatches", get(routes::past_dispatches::list))
+        .route("/admin/season-years", get(routes::past_dispatches::years))
         .route("/admin/imports/stage", post(routes::admin_extended::stage_import))
         .route("/admin/imports/:id/confirm", post(routes::admin_extended::confirm_import))
         .route("/admin/dispatch/orders", get(routes::admin::list_dispatch_orders))

@@ -10,7 +10,7 @@ WITH cohort AS MATERIALIZED (
    b.booking_status NOT IN ('CANCELLED','EXPIRED') AS valid,
    b.fulfilment_status IN ('DISPATCHED','DELIVERED','COLLECTED','COMPLETED') AS handed
  FROM bookings b JOIN seasons s ON s.id=b.season_id JOIN customers c ON c.id=b.customer_id
- WHERE NOT b.is_archived AND ($1::uuid IS NULL OR b.season_id=$1)
+ WHERE ($11::int IS NULL OR substring(s.financial_year from '[0-9]{4}')::int=$11) AND NOT b.is_archived AND ($1::uuid IS NULL OR b.season_id=$1)
  AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM booking_items i WHERE i.booking_id=b.id AND i.plant_variety_id=$2))
  AND ($3::text IS NULL OR b.booking_source::text=$3)
  AND ($4::date IS NULL OR b.created_at >= ($4::date::timestamp AT TIME ZONE 'Asia/Kolkata'))
@@ -118,16 +118,16 @@ WITH cohort AS MATERIALIZED (
  ({qc})::bigint-ib.safety_buffer_qty-ib.reserved_qty-greatest(0,ib.allocated_qty-({assigned})) available
  FROM inventory_balances ib JOIN plant_varieties v ON v.id=ib.plant_variety_id
  JOIN nursery_locations n ON n.id=ib.nursery_location_id JOIN seasons s ON s.id=ib.season_id
- WHERE $9 AND ($1 IS NULL OR ib.season_id=$1) AND ($2 IS NULL OR v.id=$2) AND ($6::uuid IS NULL OR n.id=$6)
+ WHERE $9 AND ($11::int IS NULL OR substring(s.financial_year from '[0-9]{4}')::int=$11) AND ($1 IS NULL OR ib.season_id=$1) AND ($2 IS NULL OR v.id=$2) AND ($6::uuid IS NULL OR n.id=$6)
 ), lots AS (
  SELECT l.lot_code code,v.name label,n.name location,s.name season,l.qc_status qc,l.readiness_type readiness,
  l.initial_qty initial,l.available_qty remaining,l.expected_ready_date expected
  FROM inventory_lots l JOIN plant_varieties v ON v.id=l.plant_variety_id JOIN nursery_locations n ON n.id=l.nursery_location_id
- JOIN seasons s ON s.id=l.season_id WHERE $9 AND ($1 IS NULL OR l.season_id=$1) AND ($2 IS NULL OR v.id=$2) AND ($6 IS NULL OR n.id=$6)
+ JOIN seasons s ON s.id=l.season_id WHERE $9 AND ($11::int IS NULL OR substring(s.financial_year from '[0-9]{4}')::int=$11) AND ($1 IS NULL OR l.season_id=$1) AND ($2 IS NULL OR v.id=$2) AND ($6 IS NULL OR n.id=$6)
 )
 SELECT jsonb_build_object(
  'asOf',now(),'canExport',$10::boolean,'canDrill',$8::boolean,'canStock',$9::boolean,
- 'seasons',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY booking_opens_at DESC) FROM seasons),'[]'),
+ 'seasons',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY booking_opens_at DESC) FROM seasons WHERE ($11::int IS NULL OR substring(financial_year from '[0-9]{4}')::int=$11)),'[]'),
  'plants',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY name) FROM plant_varieties),'[]'),
  'locations',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY name) FROM nursery_locations),'[]'),
  'summary',(SELECT to_jsonb(t) FROM summary t),

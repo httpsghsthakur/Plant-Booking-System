@@ -1,3 +1,5 @@
+import { useCallback } from 'react';
+import { useYearUrl } from '../../lib/seasonYear';
 import {Retry} from '../../components/Feedback'
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -100,6 +102,7 @@ interface InventoryRow {
 }
 
 export function AdminDashboardPage() {
+  const yearUrl = useYearUrl();
   const [failed,setFailed]=useState(false)
   const [data, setData] = useState<DashboardData | null>(null);
   const [seasons, setSeasons] = useState<SeasonItem[]>([]);
@@ -109,29 +112,29 @@ export function AdminDashboardPage() {
   const [search, setSearch] = useState('');
   const [searching, setSearching] = useState(false);
 
-  const loadAll = () => {
-    apiFetch<DashboardData>('/admin/dashboard').then(setData).catch(() => setFailed(true));
-    apiFetch<SeasonItem[]>('/admin/seasons').then(setSeasons).catch(() => {});
-    apiFetch<InventoryRow[]>('/admin/inventory').then((r) => setInventory(r.slice(0, 6))).catch(() => {});
-    apiFetch<Array<{ variety: string; totalPlants: number }>>('/admin/analytics/varieties')
+  const loadAll = useCallback(() => {
+    apiFetch<DashboardData>(yearUrl('/admin/dashboard')).then(setData).catch(() => setFailed(true));
+    apiFetch<SeasonItem[]>(yearUrl('/admin/seasons')).then(setSeasons).catch(() => {});
+    apiFetch<InventoryRow[]>(yearUrl('/admin/inventory')).then((r) => setInventory(r.slice(0, 6))).catch(() => {});
+    apiFetch<Array<{ variety: string; totalPlants: number }>>(yearUrl('/admin/analytics/varieties'))
       .then(setDemand)
       .catch(() => {});
-  };
+  }, [yearUrl]);
 
   useEffect(() => {
     loadAll();
-  }, []);
+  }, [loadAll]);
 
   useEffect(() => {
     setSearching(true);
     const timer = window.setTimeout(() => {
-      apiFetch<{ items: BookingRow[] }>(`/admin/bookings?q=${encodeURIComponent(search)}`)
+      apiFetch<{ items: BookingRow[] }>(yearUrl(`/admin/bookings?q=${encodeURIComponent(search)}`))
         .then((r) => setBookings(r.items.slice(0, 8)))
         .catch(() => {})
         .finally(() => setSearching(false));
     }, search ? 180 : 0);
     return () => window.clearTimeout(timer);
-  }, [search]);
+  }, [yearUrl, search]);
 
   const activeSeason = seasons[0];
 

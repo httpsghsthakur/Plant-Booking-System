@@ -1,3 +1,5 @@
+import { PastDispatches } from './PastDispatches';
+import { useYearUrl } from '../../lib/seasonYear';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiFetch, formatInrFromPaise as money, formatIstDateTime } from '../../lib/api';
@@ -33,6 +35,7 @@ function Fields({ record, skip = [] }: { record: Details; skip?: string[] }) {
 }
 const button = 'px-3 py-2 rounded-lg border border-stone-200 font-semibold';
 export function CustomerProfile({ id }: { id: string }) {
+  const yearUrl = useYearUrl();
   const [profile, set] = useState<Profile>();
   const [error, fail] = useState('');
   const [attempt, retry] = useState(0);
@@ -41,7 +44,7 @@ export function CustomerProfile({ id }: { id: string }) {
   const [limit, more] = useState(30);
   useEffect(() => {
     const ctl = new AbortController();
-    apiFetch<Profile>('/admin/customers/' + id + '/profile', { signal: ctl.signal, cache: 'no-store' })
+    apiFetch<Profile>(yearUrl('/admin/customers/' + id + '/profile'), { signal: ctl.signal, cache: 'no-store' })
       .then((p) => {
         if (!ctl.signal.aborted) set(p);
       })
@@ -49,7 +52,7 @@ export function CustomerProfile({ id }: { id: string }) {
         if (!ctl.signal.aborted) fail(e.message || 'Unable to load history');
       });
     return () => ctl.abort();
-  }, [id, attempt]);
+  }, [yearUrl, id, attempt]);
   if (error)
     return (
       <div role="alert">
@@ -85,10 +88,11 @@ export function CustomerProfile({ id }: { id: string }) {
   const finance = sections.includes('Ledger');
   return (
     <section className="space-y-4 text-xs">
+      {sections.includes('Order') && <PastDispatches key={id} customerId={id} />}
       <div className="flex flex-wrap gap-3 items-center">
         {sections.includes('Order') && (
           <strong>
-            {orders.length} lifetime orders · {current.length} valid, unarchived
+            {orders.length} orders in view · {current.length} valid, unarchived
           </strong>
         )}
         {finance && (

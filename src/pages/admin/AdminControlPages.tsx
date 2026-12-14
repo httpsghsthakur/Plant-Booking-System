@@ -1,3 +1,5 @@
+import { useCallback } from 'react';
+import { useYearUrl } from '../../lib/seasonYear';
 import { Link } from 'react-router-dom';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Bell, ExternalLink, Eye, Globe, MessageSquare, Send, Shield, UserPlus, Users } from 'lucide-react';
@@ -15,6 +17,7 @@ const ROLE_PERMISSIONS_MAP: Record<string, string[]> = {
 };
 
 export function AdminNotificationsPage() {
+  const yearUrl = useYearUrl();
   const [items, setItems] = useState<
     Array<{ id: string; title: string; body: string; channel: string; language: string; status: string; createdAt: string }>
   >([]);
@@ -28,7 +31,7 @@ export function AdminNotificationsPage() {
   const [recipientCount, setRecipientCount] = useState(0);
   const [msg, setMsg] = useState('');
 
-  const load = React.useCallback(() => apiFetch<typeof items>('/admin/notifications').then(setItems), []);
+  const load = React.useCallback(() => apiFetch<typeof items>(yearUrl('/admin/notifications')).then(setItems), [yearUrl]);
   useEffect(() => {
     load();
     apiFetch<Array<{ id: string }>>('/admin/customers')
@@ -480,6 +483,7 @@ interface ContactInquiryRow {
 }
 
 export function AdminInquiriesPage() {
+  const yearUrl = useYearUrl();
   const [items, setItems] = useState<ContactInquiryRow[]>([]);
   const [customers, setCustomers] = useState<Array<{ id: string; fullName: string; mobile: string }>>([]);
   const [loading, setLoading] = useState(true);
@@ -494,17 +498,17 @@ export function AdminInquiriesPage() {
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
 
-  const load = () => {
+  const load = useCallback(() => {
     setLoading(true);
     Promise.all([
-      apiFetch<ContactInquiryRow[]>('/admin/inquiries').then(setItems).catch(() => {}),
+      apiFetch<ContactInquiryRow[]>(yearUrl('/admin/inquiries')).then(setItems).catch(() => {}),
       apiFetch<Array<{ id: string; fullName: string; mobile: string }>>('/admin/customers').then(setCustomers).catch(() => {}),
     ]).finally(() => setLoading(false));
-  };
+  }, [yearUrl]);
 
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
   const updateInquiry = async (id: string, payload: Record<string, unknown>, toast: string) => {
     await apiFetch(`/admin/inquiries/${id}`, {

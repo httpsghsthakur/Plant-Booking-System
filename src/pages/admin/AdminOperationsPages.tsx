@@ -1,3 +1,6 @@
+import { useCallback } from 'react';
+import { NotebookReport, type PastLine } from './PastDispatches';
+import { useYearUrl } from '../../lib/seasonYear';
 import { CustomerProfile } from './CustomerProfile';
 import {ImportPreview} from '../../components/ImportPreview'
 import React, { useEffect, useState } from 'react';
@@ -64,6 +67,7 @@ interface LotMovementRow {
 }
 
 export function AdminInventoryPage() {
+  const yearUrl = useYearUrl();
   const [searchParams] = useSearchParams();
   const [balances, setBalances] = useState<InventoryBalanceRow[]>([]);
   const [lots, setLots] = useState<InventoryLotRow[]>([]);
@@ -120,20 +124,20 @@ export function AdminInventoryPage() {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
-  const load = () => {
+  const load = useCallback(() => {
     setLoading(true);
     Promise.all([
-      apiFetch<InventoryBalanceRow[]>('/admin/inventory').then(setBalances),
-      apiFetch<InventoryLotRow[]>('/admin/inventory/lots').then(setLots).catch(() => {}),
+      apiFetch<InventoryBalanceRow[]>(yearUrl('/admin/inventory')).then(setBalances),
+      apiFetch<InventoryLotRow[]>(yearUrl('/admin/inventory/lots')).then(setLots).catch(() => {}),
       apiFetch<Array<{ id: string; name: string }>>('/admin/inventory/locations').then(setLocations).catch(() => {}),
-      apiFetch<Array<{ id: string; name: string }>>('/admin/seasons').then(setSeasons).catch(() => {}),
+      apiFetch<Array<{ id: string; name: string }>>(yearUrl('/admin/seasons')).then(setSeasons).catch(() => {}),
       apiFetch<Array<{ id: string; name: string }>>('/admin/varieties').then(setVarieties).catch(() => {}),
     ]).finally(() => setLoading(false));
-  };
+  }, [yearUrl]);
 
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
   const openReceiveLot = () => {
     setErr('');
@@ -1040,6 +1044,7 @@ interface DispatchOrderRow {
 }
 
 export function AdminDispatchPage() {
+  const yearUrl = useYearUrl();
   const [searchParams, setSearchParams] = useSearchParams();
   const { i18n } = useTranslation();
   const isHi = i18n.language === 'hi';
@@ -1076,7 +1081,7 @@ export function AdminDispatchPage() {
       seasonDispatchStatus: string;
       counts: typeof counts;
       orders: DispatchOrderRow[];
-    }>(`/admin/dispatch/orders?${params.toString()}`)
+    }>(yearUrl(`/admin/dispatch/orders?${params.toString()}`))
       .then((res) => {
         setOrders(res.orders);
         setCounts(res.counts);
@@ -1084,7 +1089,7 @@ export function AdminDispatchPage() {
       })
       .catch((e) => setErr(e instanceof Error ? e.message : 'Failed to load dispatch orders'))
       .finally(() => setLoading(false));
-  }, [search, methodFilter, todayOnly, tab]);
+  }, [yearUrl, search, methodFilter, todayOnly, tab]);
 
   useEffect(() => {
     const timer = window.setTimeout(load, search ? 180 : 0);
@@ -1410,6 +1415,7 @@ interface RefundRow {
 }
 
 export function AdminRefundsPage() {
+  const yearUrl = useYearUrl();
   const [refunds, setRefunds] = useState<RefundRow[]>([]);
   const [tab, setTab] = useState<'REQUESTED' | 'APPROVED' | 'COMPLETED' | 'ALL'>('REQUESTED');
   const [reviewRow, setReviewRow] = useState<RefundRow | null>(null);
@@ -1419,10 +1425,10 @@ export function AdminRefundsPage() {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
-  const load = () => apiFetch<RefundRow[]>('/admin/refunds').then(setRefunds);
+  const load = useCallback(() => apiFetch<RefundRow[]>(yearUrl('/admin/refunds')).then(setRefunds), [yearUrl]);
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
   const filtered = refunds.filter((r) => {
     if (tab === 'ALL') return true;
@@ -1617,6 +1623,7 @@ export function AdminRefundsPage() {
 }
 
 export function AdminCustomersPage() {
+  const yearUrl = useYearUrl();
   const [customers, setCustomers] = useState<
     Array<{ id: string; publicReference: string; fullName: string; mobile: string; email?: string | null; category: string; district?: string | null; _count: { bookings: number } }>
   >([]);
@@ -1630,11 +1637,11 @@ export function AdminCustomersPage() {
   const [shown, setShown] = useState(50);
   const load = React.useCallback(() => {
     setLoading(true);
-    apiFetch<typeof customers>('/admin/customers')
+    apiFetch<typeof customers>(yearUrl('/admin/customers'))
       .then(items => { setCustomers(items); setLoadError(''); })
       .catch(() => setLoadError('Could not load customers.'))
       .finally(() => setLoading(false));
-  }, []);
+  }, [yearUrl]);
 
   useEffect(() => {
     load();
@@ -1811,7 +1818,7 @@ const NOTEBOOK_STAGING_FIXTURES_CSV = [
 ].join('\n');
 
 export function AdminImportsPage() {
-  const [importMode, setImportMode] = useState<'NOTEBOOK_ORDERS' | 'HISTORICAL_BOOKINGS'>('NOTEBOOK_ORDERS');
+  const [importMode, setImportMode] = useState<'NOTEBOOK_ORDERS' | 'HISTORICAL_BOOKINGS' | 'PAST_DISPATCHES'>('NOTEBOOK_ORDERS');
   const [file, setFile] = useState<File | null>(null);
   const [job, setJob] = useState<{
     id: string;
@@ -1821,6 +1828,7 @@ export function AdminImportsPage() {
     errorRows: number;
     duplicateSkips?: number;
     totalReportedPaise?: string;
+    pastPreview?: PastLine[];
     ordersPreview?: NotebookOrderPreview[];
     errors: Array<{ rowNumber: number; orderRef?: string; field: string; message: string }>;
   } | null>(null);
@@ -1878,7 +1886,10 @@ export function AdminImportsPage() {
     try {
       const res = await apiFetch<ImportReceipt>(`/admin/imports/${job.id}/confirm`, { method: 'POST' });
       setReceipt(res);
-      if (importMode === 'NOTEBOOK_ORDERS') {
+      if (importMode === 'PAST_DISPATCHES') {
+        setMsg('Saved '+res.processedRows+' notebook lines as dispatched. Stock and payments are unchanged.');
+        window.dispatchEvent(new Event('past-dispatch-imported'));
+      } else if (importMode === 'NOTEBOOK_ORDERS') {
         setMsg(
           `Committed ${res.importedOrders ?? res.processedRows} notebook orders (${res.reportedPaymentsCount ?? 0} reported payments queued for verification). No automatic emails sent.`,
         );
@@ -1894,7 +1905,7 @@ export function AdminImportsPage() {
     }
   };
 
-  const canConfirm = Boolean(job && job.validRows > 0 && (job.errorRows === 0 || reviewedErrors));
+  const canConfirm = Boolean(job && job.validRows > 0 && (importMode === 'PAST_DISPATCHES' ? job.errorRows === 0 && reviewedErrors : job.errorRows === 0 || reviewedErrors));
 
   return (
     <div className="space-y-5 max-w-5xl">
@@ -1906,6 +1917,7 @@ export function AdminImportsPage() {
           {(
             [
               ['NOTEBOOK_ORDERS', 'Notebook Orders'],
+              ['PAST_DISPATCHES', 'Past dispatches'],
               ['HISTORICAL_BOOKINGS', 'Historical Archive'],
             ] as const
           ).map(([mode, label]) => (
@@ -1954,7 +1966,14 @@ export function AdminImportsPage() {
 
       <form onSubmit={handleStage} className="bg-white rounded-2xl border border-stone-200 p-6 space-y-4 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          {importMode === 'NOTEBOOK_ORDERS' ? (
+          {importMode === 'PAST_DISPATCHES' ? (
+            <div className="max-w-2xl space-y-2 text-sm">
+              <h3 className="font-bold text-[#14452B]">Already dispatched notebook orders</h3>
+              <p>Replace the sample rows. Enter a season such as 2024–25 and a unique order reference such as P12-01. Repeat that reference and the same customer details for each variety in the order.</p>
+              <p>Enter the total rupees for each line in <code>amount_inr</code>. Mobile, notes and CRM customer reference are optional. Only an exact customer reference links to a profile.</p>
+              <p className="text-xs">UTF-8 CSV · Up to 5,000 lines · No dates, payments, emails or stock changes.</p>
+            </div>
+          ) : importMode === 'NOTEBOOK_ORDERS' ? (
             <div className="space-y-1 text-xs text-[#17231C]/75 max-w-2xl">
               <p className="font-bold text-sm text-[#14452B]">Notebook Orders CSV (ORDER, ITEM, PAYMENT rows grouped by NotebookOrderRef)</p>
               <p>
@@ -1967,7 +1986,9 @@ export function AdminImportsPage() {
             </p>
           )}
           <div className="flex flex-wrap gap-2">
-            {importMode === 'NOTEBOOK_ORDERS' ? (
+            {importMode === 'PAST_DISPATCHES' ? (
+              <a download className="rounded-lg bg-[#14452B] px-4 py-2 text-sm font-semibold text-white" href="/templates/past-dispatches.csv">Download sample CSV</a>
+            ) : importMode === 'NOTEBOOK_ORDERS' ? (
               <>
                 <button
                   type="button"
@@ -2083,13 +2104,20 @@ export function AdminImportsPage() {
                   </li>
                 ))}
               </ul>
-              <label className="flex items-center gap-2 font-semibold text-[#17231C] pt-1">
+              {importMode === 'PAST_DISPATCHES' ? <p>Fix all errors and validate again. Nothing has been saved.</p> : <label className="flex items-center gap-2 font-semibold text-[#17231C] pt-1">
                 <input type="checkbox" checked={reviewedErrors} onChange={(e) => setReviewedErrors(e.target.checked)} />
                 I have reviewed the row errors above and want to commit only the {job.validRows} valid records.
-              </label>
+              </label>}
             </div>
           )}
 
+          {job.pastPreview && !job.errorRows && <>
+            <NotebookReport rows={job.pastPreview} finance personal/>
+            <label className="flex items-center gap-3 py-3 text-sm font-semibold">
+              <input className="size-5 shrink-0" type="checkbox" checked={reviewedErrors} onChange={e=>setReviewedErrors(e.target.checked)}/>
+              I confirm these {job.pastPreview.filter(r=>r.line===1).length} orders were already dispatched.
+            </label>
+          </>}
           <button
             type="button"
             disabled={!canConfirm || busy}
@@ -2115,6 +2143,7 @@ function maskSensitiveJson(val: unknown): string {
 }
 
 export function AdminAuditLogsPage() {
+  const yearUrl = useYearUrl();
   const [logs, setLogs] = useState<
     Array<{
       id: string;
@@ -2137,9 +2166,9 @@ export function AdminAuditLogsPage() {
 
   useEffect(() => {
     apiFetch<typeof logs>(
-      `/admin/audit-logs?actor=${encodeURIComponent(actorFilter)}&action=${encodeURIComponent(actionFilter)}&q=${encodeURIComponent(refFilter)}`,
+      yearUrl(`/admin/audit-logs?actor=${encodeURIComponent(actorFilter)}&action=${encodeURIComponent(actionFilter)}&q=${encodeURIComponent(refFilter)}`),
     ).then(setLogs);
-  }, [actorFilter, actionFilter, refFilter]);
+  }, [yearUrl, actorFilter, actionFilter, refFilter]);
 
   const visibleLogs = dateFilter ? logs.filter((l) => l.createdAt.slice(0, 10) === dateFilter) : logs;
 

@@ -1,3 +1,5 @@
+import { useCallback } from 'react';
+import { useYearUrl } from '../../lib/seasonYear';
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, ExternalLink, AlertTriangle } from 'lucide-react';
@@ -45,6 +47,7 @@ interface FinalPaymentPreview {
 }
 
 export function AdminSeasonsPage() {
+  const yearUrl = useYearUrl();
   const [seasons, setSeasons] = useState<SeasonRow[]>([]);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -69,10 +72,10 @@ export function AdminSeasonsPage() {
     publicAnnouncementEn: '',
   });
 
-  const load = () => apiFetch<SeasonRow[]>('/admin/seasons').then(setSeasons);
+  const load = useCallback(() => apiFetch<SeasonRow[]>(yearUrl('/admin/seasons')).then(setSeasons), [yearUrl]);
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();

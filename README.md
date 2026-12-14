@@ -64,6 +64,14 @@ The [analytics dashboard](src/pages/admin/AdminAnalyticsPage.tsx) covers booking
 
 For example, a grower might book in September and pay the balance in December. Selecting September includes the September order and its subsequent receipts. The cash chart places the balance in its December posting week. Inventory shows current stock. This distinction matters when comparing seasonal demand with cash flow.
 
+### Importing previous seasons
+
+In **Admin → CSV Imports → Past dispatches**, download the [sample CSV](public/templates/past-dispatches.csv) and replace the examples. Use a stable notebook reference such as a page and entry number. Give each variety its own row with the **line total** in rupees. Keep the reference and customer details identical across lines for one order. The optional customer reference links an existing CRM profile. A matching name or mobile alone never creates a link.
+
+The preview groups orders by season start year and reference. Correct every error before confirming. A duplicate reference within a season blocks the whole batch. Only confirm orders already dispatched. The [importer](backend/src/routes/past_dispatches.rs) records their status without inventing dates, reserving stock, posting payments or sending messages.
+
+Choose **2024–25** for a season starting in 2024. Select **All years → Season totals** in the notebook report to compare plant counts and recorded values. These figures stay separate from verified receipts and live bookings. Inquiries, notifications and audit logs use calendar years in India.
+
 ### Privacy and access
 
 - [Authentication and authorization](backend/src/auth.rs) check sessions, staff permissions and customer ownership on the server.

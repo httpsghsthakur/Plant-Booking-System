@@ -1,5 +1,5 @@
 -- Only explicitly linked records. Use allowlists so new sensitive columns stay private.
-WITH orders AS MATERIALIZED (SELECT * FROM bookings WHERE customer_id=$1 AND $2),
+WITH orders AS MATERIALIZED (SELECT * FROM bookings WHERE customer_id=$1 AND $2 AND ($9::int IS NULL OR season_id IN (SELECT id FROM seasons WHERE substring(financial_year from '[0-9]{4}')::int=$9))),
 events AS (
  SELECT 'Order' kind,t.created_at,to_jsonb(t) details FROM (
    SELECT b.created_at,b.id,b.public_reference,b.external_reference,s.name season,b.booking_source,b.booking_status,b.payment_status,b.fulfilment_status,b.delivery_preference,b.delivery_address_snapshot,b.delivery_charge_status,b.delivery_quote_notes,b.scheduled_handover_date,b.remarks,b.operational_hold_reason,b.is_historical,b.is_archived,b.reservation_expires_at,b.confirmed_at,b.completed_at,b.cancelled_at,b.assigned_staff_id,b.created_by,b.updated_at,
@@ -26,15 +26,15 @@ events AS (
  ) t WHERE $2 AND $6
  UNION ALL
  SELECT 'Payment' kind,t.created_at,to_jsonb(t) details FROM (
-   SELECT p.created_at,p.public_reference,p.status,p.payment_method,p.receiving_account_label,p.claimed_amount_paise::text,p.verified_amount_paise::text,p.payment_date,p.transaction_reference,p.is_duplicate_flagged,p.clarification_reason,p.submitted_by,p.verified_by,p.verified_at,p.verification_notes FROM payments p WHERE p.customer_id=$1
+   SELECT p.created_at,p.public_reference,p.status,p.payment_method,p.receiving_account_label,p.claimed_amount_paise::text,p.verified_amount_paise::text,p.payment_date,p.transaction_reference,p.is_duplicate_flagged,p.clarification_reason,p.submitted_by,p.verified_by,p.verified_at,p.verification_notes FROM payments p WHERE p.customer_id=$1 AND ($9 IS NULL OR EXISTS (SELECT 1 FROM payment_allocations pa JOIN orders bo ON bo.id=pa.booking_id WHERE pa.payment_id=p.id))
  ) t WHERE $3
  UNION ALL
  SELECT 'Proof' kind,t.created_at,to_jsonb(t) details FROM (
-   SELECT f.created_at,p.public_reference,f.original_filename,f.content_type,f.file_size,f.upload_status,f.scan_status FROM payment_proofs f JOIN payments p ON p.id=f.payment_id WHERE p.customer_id=$1
+   SELECT f.created_at,p.public_reference,f.original_filename,f.content_type,f.file_size,f.upload_status,f.scan_status FROM payment_proofs f JOIN payments p ON p.id=f.payment_id WHERE p.customer_id=$1 AND ($9 IS NULL OR EXISTS (SELECT 1 FROM payment_allocations pa JOIN orders bo ON bo.id=pa.booking_id WHERE pa.payment_id=p.id))
  ) t WHERE $3
  UNION ALL
  SELECT 'Allocation' kind,t.created_at,to_jsonb(t) details FROM (
-   SELECT a.created_at,b.public_reference,p.public_reference payment,a.allocated_paise::text FROM payment_allocations a JOIN payments p ON p.id=a.payment_id JOIN orders b ON b.id=a.booking_id WHERE p.customer_id=$1
+   SELECT a.created_at,b.public_reference,p.public_reference payment,a.allocated_paise::text FROM payment_allocations a JOIN payments p ON p.id=a.payment_id JOIN orders b ON b.id=a.booking_id WHERE p.customer_id=$1 AND ($9 IS NULL OR EXISTS (SELECT 1 FROM payment_allocations pa JOIN orders bo ON bo.id=pa.booking_id WHERE pa.payment_id=p.id))
  ) t WHERE $2 AND $3
  UNION ALL
  SELECT 'Ledger' kind,t.created_at,to_jsonb(t) details FROM (
@@ -54,15 +54,15 @@ events AS (
  ) t WHERE $2 AND $3
  UNION ALL
  SELECT 'Inquiry' kind,t.created_at,to_jsonb(t) details FROM (
-   SELECT i.created_at,i.public_reference,b.public_reference booking,i.inquiry_category,i.subject,i.message,i.status,i.admin_reply,i.replied_by,i.replied_at,i.delivery_status,i.assigned_to_name,i.internal_notes FROM contact_inquiries i LEFT JOIN orders b ON b.id=i.linked_booking_id AND $2 WHERE (i.linked_customer_id=$1 AND i.linked_booking_id IS NULL) OR (b.id IS NOT NULL AND (i.linked_customer_id IS NULL OR i.linked_customer_id=$1))
+   SELECT i.created_at,i.public_reference,b.public_reference booking,i.inquiry_category,i.subject,i.message,i.status,i.admin_reply,i.replied_by,i.replied_at,i.delivery_status,i.assigned_to_name,i.internal_notes FROM contact_inquiries i LEFT JOIN orders b ON b.id=i.linked_booking_id AND $2 WHERE ($9 IS NULL AND i.linked_customer_id=$1 AND i.linked_booking_id IS NULL) OR (b.id IS NOT NULL AND (i.linked_customer_id IS NULL OR i.linked_customer_id=$1))
  ) t WHERE $5
  UNION ALL
  SELECT 'Notification' kind,t.created_at,to_jsonb(t) details FROM (
-   SELECT n.created_at,n.event_key,n.title,n.channel,n.language,n.status,n.is_read FROM notifications n WHERE n.recipient_id=$1::uuid::text
+   SELECT n.created_at,n.event_key,n.title,n.channel,n.language,n.status,n.is_read FROM notifications n WHERE $9 IS NULL AND n.recipient_id=$1::uuid::text
  ) t WHERE $5
  UNION ALL
  SELECT 'Email' kind,t.created_at,to_jsonb(t) details FROM (
-   SELECT e.created_at,b.public_reference,p.public_reference payment,e.email_kind,e.subject,e.status,e.attempts,e.sent_at FROM payment_verification_emails e JOIN payments p ON p.id=e.payment_id JOIN orders b ON b.id=e.booking_id WHERE p.customer_id=$1
+   SELECT e.created_at,b.public_reference,p.public_reference payment,e.email_kind,e.subject,e.status,e.attempts,e.sent_at FROM payment_verification_emails e JOIN payments p ON p.id=e.payment_id JOIN orders b ON b.id=e.booking_id WHERE p.customer_id=$1 AND ($9 IS NULL OR EXISTS (SELECT 1 FROM payment_allocations pa JOIN orders bo ON bo.id=pa.booking_id WHERE pa.payment_id=p.id))
  ) t WHERE $2 AND $3
  UNION ALL
  SELECT 'Account' kind,t.created_at,to_jsonb(t) details FROM (

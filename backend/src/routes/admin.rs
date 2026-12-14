@@ -21,14 +21,16 @@ use crate::state_machines::{
     assert_booking_transition, assert_fulfilment_transition, assert_individual_payment_transition,
 };
 
-pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap, axum::extract::Query(params): axum::extract::Query<super::past_dispatches::YearFilter>) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("dashboard:view")?;
 
     // One snapshot for every dashboard counter, with one round trip to PostgreSQL.
     let summary_sql = format!(
         r#"
-        WITH booking_counts AS (
+        WITH bookings AS (SELECT b.* FROM bookings b JOIN seasons s ON s.id=b.season_id WHERE ($1::int IS NULL OR substring(s.financial_year from '[0-9]{{4}}')::int=$1)),
+        inventory_balances AS (SELECT i.* FROM inventory_balances i JOIN seasons s ON s.id=i.season_id WHERE ($1::int IS NULL OR substring(s.financial_year from '[0-9]{{4}}')::int=$1)),
+        booking_counts AS (
             SELECT COUNT(*) AS total_bookings,
                 COUNT(*) FILTER (WHERE booking_status IN ('AWAITING_ADVANCE','ADVANCE_UNDER_REVIEW')) AS pending_bookings,
                 COUNT(*) FILTER (WHERE payment_status IN ('FULLY_PAID','OVERPAID')) AS fully_paid_bookings,
@@ -41,11 +43,11 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
             SELECT COALESCE(SUM(amount_paise) FILTER (WHERE entry_type = 'VERIFIED_RECEIPT'), 0)::bigint AS verified_receipts_paise,
                 COALESCE(SUM(amount_paise) FILTER (WHERE entry_type = 'REFUND_COMPLETED'), 0)::bigint AS refunds_completed_paise,
                 COALESCE(SUM(amount_paise) FILTER (WHERE entry_type = 'PAYMENT_REVERSAL'), 0)::bigint AS reversals_paise
-            FROM financial_ledger_entries
+            FROM financial_ledger_entries WHERE $1::int IS NULL OR booking_id IN (SELECT id FROM bookings)
         ), payment_counts AS (
             SELECT COUNT(*) FILTER (WHERE status IN ('SUBMITTED','UNDER_REVIEW','NEEDS_CLARIFICATION')) AS pending_payments,
                 COUNT(*) FILTER (WHERE is_duplicate_flagged AND status != 'REJECTED') AS duplicate_payments
-            FROM payments
+            FROM payments WHERE $1::int IS NULL OR id IN (SELECT payment_id FROM payment_allocations WHERE booking_id IN (SELECT id FROM bookings))
         )
         SELECT booking_counts.*, ledger_counts.*, payment_counts.*,
             (SELECT COUNT(*) FROM bookings b
@@ -61,11 +63,11 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
                   END) FROM financial_ledger_entries fle WHERE fle.booking_id = b.id
               ), 0)) >= b.required_advance_paise
           )) AS confirmed_bookings,
-            (SELECT COUNT(*) FROM customers WHERE is_archived = false) AS total_customers,
+            (SELECT COUNT(*) FROM customers WHERE is_archived=false AND ($1::int IS NULL OR id IN (SELECT customer_id FROM bookings))) AS total_customers,
             (SELECT COALESCE(SUM(bi.quantity), 0)::bigint FROM booking_items bi JOIN bookings b ON b.id = bi.booking_id WHERE b.is_archived = false AND b.booking_status NOT IN ('CANCELLED', 'EXPIRED')) AS plants_booked,
             (SELECT COALESCE(SUM(GREATEST(0, ({qc}) + ib.bookable_future_qty - ib.safety_buffer_qty - ib.reserved_qty - GREATEST(0, ib.allocated_qty - ({assigned})))), 0)::bigint FROM inventory_balances ib JOIN plant_varieties pv ON pv.id = ib.plant_variety_id WHERE pv.is_active = true) AS plants_available,
             (SELECT COALESCE(SUM(dispatched_qty), 0)::bigint FROM inventory_balances) AS plants_dispatched,
-            (SELECT COUNT(*) FROM refund_requests WHERE status IN ('REQUESTED', 'UNDER_REVIEW')) AS pending_cancellations,
+            (SELECT COUNT(*) FROM refund_requests WHERE ($1::int IS NULL OR booking_id IN (SELECT id FROM bookings)) AND status IN ('REQUESTED', 'UNDER_REVIEW')) AS pending_cancellations,
             (SELECT COUNT(*) FROM bookings b
         WHERE b.is_archived = false AND b.booking_status = 'CONFIRMED'
           AND b.total_paise > COALESCE((
@@ -141,7 +143,7 @@ pub async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Res
         qc = crate::stock::LOT_QC_PASSED_READY_SQL,
         assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL,
     );
-    let counts = sqlx::query(&summary_sql).fetch_one(&state.pool).await?;
+    let counts = sqlx::query(&summary_sql).bind(params.year).fetch_one(&state.pool).await?;
     let total_bookings: i64 = counts.try_get("total_bookings")?;
     let confirmed_bookings: i64 = counts.try_get("confirmed_bookings")?;
     let pending_bookings: i64 = counts.try_get("pending_bookings")?;
@@ -1130,6 +1132,7 @@ pub async fn create_dispatch(
 
 #[derive(Deserialize)]
 pub struct BookingFilterQuery {
+    pub year: Option<i32>,
     pub q: Option<String>,
     pub status: Option<String>,
 }
@@ -1177,7 +1180,7 @@ pub async fn list_bookings(
         FROM bookings b
         JOIN customers c ON c.id = b.customer_id
         JOIN seasons s ON s.id = b.season_id
-        WHERE b.is_archived = false
+        WHERE b.is_archived = false AND ($4::int IS NULL OR substring(s.financial_year from '[0-9]{4}')::int=$4)
           AND ($1 = '' OR b.public_reference ILIKE $2 OR c.full_name ILIKE $2 OR c.mobile ILIKE $2 OR c.public_reference ILIKE $2)
           AND (
               $3 = '' OR $3 = 'ALL'
@@ -1213,6 +1216,7 @@ pub async fn list_bookings(
     .bind(&q)
     .bind(&like)
     .bind(&status_filter)
+    .bind(params.year)
     .fetch_all(&state.pool)
     .await?;
 
@@ -1717,7 +1721,7 @@ pub async fn set_booking_delivery_charge(
     })))
 }
 
-pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap, axum::extract::Query(params): axum::extract::Query<super::past_dispatches::YearFilter>) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("payment:view")?;
 
@@ -1744,6 +1748,7 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
                ) AS earliest_hold_expires_at
         FROM payments p
         JOIN customers c ON c.id = p.customer_id
+        WHERE $1::int IS NULL OR EXISTS (SELECT 1 FROM payment_allocations a JOIN bookings b ON b.id=a.booking_id JOIN seasons s ON s.id=b.season_id WHERE a.payment_id=p.id AND ($1::int IS NULL OR substring(s.financial_year from '[0-9]{4}')::int=$1))
         ORDER BY
             CASE WHEN p.status IN ('SUBMITTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION') THEN 0 ELSE 1 END ASC,
             earliest_hold_expires_at ASC NULLS LAST,
@@ -1751,6 +1756,7 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
         LIMIT 100
         "#,
     )
+    .bind(params.year)
     .fetch_all(&state.pool)
     .await?;
 
@@ -1927,7 +1933,7 @@ pub async fn list_payments(State(state): State<AppState>, headers: HeaderMap) ->
     Ok(Json(json!({ "ok": true, "data": list })))
 }
 
-pub async fn list_seasons(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+pub async fn list_seasons(State(state): State<AppState>, headers: HeaderMap, axum::extract::Query(params): axum::extract::Query<super::past_dispatches::YearFilter>) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("settings:manage")?;
 
@@ -1940,9 +1946,10 @@ pub async fn list_seasons(State(state): State<AppState>, headers: HeaderMap) -> 
                s.auto_open_booking, s.auto_close_booking, s.public_announcement_en,
                (SELECT COUNT(*) FROM bookings b WHERE b.season_id = s.id)::bigint AS booking_count
         FROM seasons s
-        ORDER BY s.booking_opens_at DESC
+        WHERE ($1::int IS NULL OR substring(s.financial_year from '[0-9]{4}')::int=$1) ORDER BY s.booking_opens_at DESC
         "#,
     )
+    .bind(params.year)
     .fetch_all(&state.pool)
     .await?;
 
@@ -2045,7 +2052,7 @@ pub async fn transition_season_dispatch(
     Ok(Json(json!({ "ok": true, "data": { "dispatchStatus": next } })))
 }
 
-pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap, axum::extract::Query(params): axum::extract::Query<super::past_dispatches::YearFilter>) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("inventory:view")?;
 
@@ -2064,7 +2071,7 @@ pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap) -
         JOIN plant_varieties pv ON pv.id = ib.plant_variety_id
         JOIN seasons s ON s.id = ib.season_id
         JOIN nursery_locations nl ON nl.id = ib.nursery_location_id
-        WHERE pv.is_active = true
+        WHERE pv.is_active = true AND ($1::int IS NULL OR substring(s.financial_year from '[0-9]{{4}}')::int=$1)
         ORDER BY pv.name ASC
         "#,
         qc = crate::stock::LOT_QC_PASSED_READY_SQL,
@@ -2072,7 +2079,8 @@ pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap) -
         assigned = crate::stock::LOT_ASSIGNED_OPEN_SQL,
     );
     let rows = sqlx::query(&inv_sql)
-        .fetch_all(&state.pool)
+        .bind(params.year)
+    .fetch_all(&state.pool)
         .await?;
 
     let list: Vec<Value> = rows
@@ -2120,19 +2128,20 @@ pub async fn list_inventory(State(state): State<AppState>, headers: HeaderMap) -
     Ok(Json(json!({ "ok": true, "data": list })))
 }
 
-pub async fn list_customers(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+pub async fn list_customers(State(state): State<AppState>, headers: HeaderMap, axum::extract::Query(params): axum::extract::Query<super::past_dispatches::YearFilter>) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("customer:view")?;
 
     let rows = sqlx::query(
         r#"
-        SELECT c.id, c.public_reference, c.full_name, c.mobile, c.email, c.district, c.category::text,
+        WITH bookings AS (SELECT b.* FROM bookings b JOIN seasons s ON s.id=b.season_id WHERE ($1::int IS NULL OR substring(s.financial_year from '[0-9]{4}')::int=$1)) SELECT c.id, c.public_reference, c.full_name, c.mobile, c.email, c.district, c.category::text,
                (SELECT COUNT(*) FROM bookings b WHERE b.customer_id = c.id)::bigint AS booking_count
         FROM customers c
-        WHERE c.is_archived = false
+        WHERE c.is_archived = false AND ($1::int IS NULL OR EXISTS (SELECT 1 FROM bookings WHERE customer_id=c.id) OR EXISTS (SELECT 1 FROM historical_records WHERE customer_id=c.id AND season_year=$1))
         ORDER BY c.created_at DESC, c.id
         "#,
     )
+    .bind(params.year)
     .fetch_all(&state.pool)
     .await?;
 
@@ -2155,7 +2164,7 @@ pub async fn list_customers(State(state): State<AppState>, headers: HeaderMap) -
     Ok(Json(json!({ "ok": true, "data": list })))
 }
 
-pub async fn list_refunds(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+pub async fn list_refunds(State(state): State<AppState>, headers: HeaderMap, axum::extract::Query(params): axum::extract::Query<super::past_dispatches::YearFilter>) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("refund:view")?;
 
@@ -2182,10 +2191,11 @@ pub async fn list_refunds(State(state): State<AppState>, headers: HeaderMap) -> 
         FROM refund_requests rr
         JOIN bookings b ON b.id = rr.booking_id
         JOIN customers c ON c.id = b.customer_id
-        ORDER BY rr.created_at DESC
+        JOIN seasons s ON s.id=b.season_id WHERE ($1::int IS NULL OR substring(s.financial_year from '[0-9]{4}')::int=$1) ORDER BY rr.created_at DESC
         LIMIT 100
         "#,
     )
+    .bind(params.year)
     .fetch_all(&state.pool)
     .await?;
 
@@ -2226,7 +2236,7 @@ pub async fn list_refunds(State(state): State<AppState>, headers: HeaderMap) -> 
     Ok(Json(json!({ "ok": true, "data": list })))
 }
 
-pub async fn analytics_varieties(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+pub async fn analytics_varieties(State(state): State<AppState>, headers: HeaderMap, axum::extract::Query(params): axum::extract::Query<super::past_dispatches::YearFilter>) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("analytics:view")?;
 
@@ -2235,10 +2245,11 @@ pub async fn analytics_varieties(State(state): State<AppState>, headers: HeaderM
         SELECT bi.variety_name_snapshot AS variety, COALESCE(SUM(bi.quantity), 0)::bigint AS total_plants
         FROM booking_items bi
         JOIN bookings b ON b.id = bi.booking_id
-        WHERE NOT b.is_archived AND b.booking_status NOT IN ('CANCELLED', 'EXPIRED')
+        JOIN seasons s ON s.id=b.season_id WHERE ($1::int IS NULL OR substring(s.financial_year from '[0-9]{4}')::int=$1) AND NOT b.is_archived AND b.booking_status NOT IN ('CANCELLED', 'EXPIRED')
         GROUP BY bi.variety_name_snapshot
         "#,
     )
+    .bind(params.year)
     .fetch_all(&state.pool)
     .await?;
 
@@ -3426,6 +3437,7 @@ pub async fn record_refund_payout(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditLogQuery {
+    pub year: Option<i32>,
     pub actor: Option<String>,
     pub action: Option<String>,
     pub q: Option<String>,
@@ -3453,7 +3465,7 @@ pub async fn list_audit_logs(
         WHERE ($1 = '' OR actor_id ILIKE $2 OR actor_role ILIKE $2)
           AND ($3 = '' OR action ILIKE $4)
           AND ($5 = '' OR entity_id ILIKE $6 OR reason ILIKE $6)
-        ORDER BY created_at DESC
+        AND ($7::int IS NULL OR EXTRACT(YEAR FROM created_at AT TIME ZONE 'Asia/Kolkata')=$7) ORDER BY created_at DESC
         LIMIT 150
         "#,
     )
@@ -3463,6 +3475,7 @@ pub async fn list_audit_logs(
     .bind(&action_like)
     .bind(&q)
     .bind(&q_like)
+    .bind(params.year)
     .fetch_all(&state.pool)
     .await?;
 
@@ -3625,6 +3638,7 @@ fn sanitize_csv_cell(s: &str) -> String {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportCsvQuery {
+    pub year: Option<i32>,
     pub season_id: Option<Uuid>,
     pub from: Option<String>,
     pub to: Option<String>,
@@ -3657,7 +3671,7 @@ pub async fn export_reports_csv(
         FROM bookings b
         JOIN customers c ON c.id = b.customer_id
         JOIN seasons s ON s.id = b.season_id
-        WHERE b.is_archived = false
+        WHERE b.is_archived = false AND ($4::int IS NULL OR substring(s.financial_year from '[0-9]{4}')::int=$4)
           AND ($1::uuid IS NULL OR b.season_id = $1)
           AND ($2::date IS NULL OR b.created_at >= ($2::date::timestamp AT TIME ZONE 'Asia/Kolkata'))
           AND ($3::date IS NULL OR b.created_at < (($3::date+1)::timestamp AT TIME ZONE 'Asia/Kolkata'))
@@ -3668,6 +3682,7 @@ pub async fn export_reports_csv(
     .bind(params.season_id)
     .bind(from_dt)
     .bind(to_dt)
+    .bind(params.year)
     .fetch_all(&state.pool)
     .await?;
 
@@ -3742,7 +3757,7 @@ pub async fn list_nursery_locations(State(state): State<AppState>, headers: Head
     Ok(Json(json!({ "ok": true, "data": list })))
 }
 
-pub async fn list_inventory_lots(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+pub async fn list_inventory_lots(State(state): State<AppState>, headers: HeaderMap, axum::extract::Query(params): axum::extract::Query<super::past_dispatches::YearFilter>) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
     auth.require_permission("inventory:view")?;
 
@@ -3756,10 +3771,11 @@ pub async fn list_inventory_lots(State(state): State<AppState>, headers: HeaderM
         JOIN plant_varieties pv ON pv.id = il.plant_variety_id
         JOIN seasons s ON s.id = il.season_id
         JOIN nursery_locations nl ON nl.id = il.nursery_location_id
-        ORDER BY il.created_at DESC
+        WHERE ($1::int IS NULL OR substring(s.financial_year from '[0-9]{4}')::int=$1) ORDER BY il.created_at DESC
         LIMIT 200
         "#,
     )
+    .bind(params.year)
     .fetch_all(&state.pool)
     .await?;
 
@@ -4593,6 +4609,7 @@ pub async fn request_final_payment_preview(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodaysWorkQuery {
+    pub year: Option<i32>,
     pub season_id: Option<Uuid>,
     pub location_id: Option<Uuid>,
     pub scope: Option<String>,
@@ -4667,7 +4684,7 @@ pub async fn todays_work(
         FROM bookings b
         JOIN customers c ON c.id = b.customer_id
         JOIN seasons s ON s.id = b.season_id
-        WHERE b.is_archived = false
+        WHERE b.is_archived = false AND ($6::int IS NULL OR substring(s.financial_year from '[0-9]{4}')::int=$6)
           AND b.booking_status NOT IN ('CANCELLED', 'COMPLETED')
           AND ($1::uuid IS NULL OR b.season_id = $1)
           AND ($2 = '' OR b.public_reference ILIKE $3 OR c.full_name ILIKE $3 OR (CASE WHEN $4 THEN c.mobile ILIKE $3 ELSE false END))
@@ -4689,6 +4706,7 @@ pub async fn todays_work(
     .bind(&like)
     .bind(can_view_bookings || can_verify_payment)
     .bind(params.location_id)
+    .bind(params.year)
     .fetch_all(&state.pool)
     .await?;
 
@@ -5038,6 +5056,7 @@ pub async fn assign_booking_to_me(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalyticsSummaryQuery {
+    pub year: Option<i32>,
     pub season_id: Option<Uuid>,
     pub variety_id: Option<Uuid>,
     pub location_id: Option<Uuid>,
@@ -5083,12 +5102,13 @@ pub async fn analytics_summary(
         .bind(from).bind(to).bind(params.location_id)
         .bind(auth.has_permission("payment:view") || auth.has_permission("payment:verify"))
         .bind(auth.has_permission("booking:view")).bind(auth.has_permission("inventory:view"))
-        .bind(auth.has_permission("reports:export"))
+        .bind(auth.has_permission("reports:export")).bind(params.year)
         .fetch_one(&state.pool).await?;
     Ok(Json(json!({"ok":true,"data":data})))
 }
 
 pub async fn customer_profile(
+    axum::extract::Query(params): axum::extract::Query<super::past_dispatches::YearFilter>,
     State(state): State<AppState>, headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
     let auth = require_auth(&state.pool, &headers, &state.config.session_cookie_name).await?;
@@ -5097,7 +5117,7 @@ pub async fn customer_profile(
         .bind(id).bind(auth.has_permission("booking:view"))
         .bind(auth.has_permission("payment:view") || auth.has_permission("payment:verify"))
         .bind(auth.has_permission("refund:view")).bind(auth.has_permission("dashboard:view"))
-        .bind(auth.has_permission("inventory:view")).bind(auth.has_permission("booking:create")).bind(auth.has_permission("dispatch:view"))
+        .bind(auth.has_permission("inventory:view")).bind(auth.has_permission("booking:create")).bind(auth.has_permission("dispatch:view")).bind(params.year)
         .fetch_optional(&state.pool).await?
         .ok_or_else(|| AppError::not_found("CUSTOMER_NOT_FOUND", "Customer not found."))?;
     Ok(Json(json!({"ok":true,"data":data})))
@@ -5106,6 +5126,7 @@ pub async fn customer_profile(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DispatchOrdersQuery {
+    pub year: Option<i32>,
     pub q: Option<String>,
     pub method: Option<String>,
     pub today: Option<String>,
@@ -5183,7 +5204,7 @@ pub async fn list_dispatch_orders(
         FROM bookings b
         JOIN customers c ON c.id = b.customer_id
         JOIN seasons s ON s.id = b.season_id
-        WHERE b.is_archived = false
+        WHERE b.is_archived = false AND ($5::int IS NULL OR substring(s.financial_year from '[0-9]{4}')::int=$5)
           AND b.booking_status NOT IN ('CANCELLED', 'EXPIRED')
           AND ($1::uuid IS NULL OR b.season_id = $1)
           AND ($2 = '' OR b.public_reference ILIKE $3 OR c.full_name ILIKE $3 OR c.mobile ILIKE $3)
@@ -5196,6 +5217,7 @@ pub async fn list_dispatch_orders(
     .bind(&q)
     .bind(&like)
     .bind(&method_filter)
+    .bind(params.year)
     .fetch_all(&state.pool)
     .await?;
 

@@ -372,7 +372,7 @@ pub async fn list_my_bookings(
         r#"
         SELECT b.id, b.public_reference, b.booking_status::text, b.payment_status::text, b.fulfilment_status::text,
                b.total_paise, b.required_advance_paise, b.reservation_expires_at, b.operational_hold_reason,
-               b.delivery_preference::text, b.created_at, s.name AS season_name,
+               b.delivery_preference::text, b.created_at, s.financial_year, s.name AS season_name,
                COALESCE((SELECT SUM(bi.quantity) FROM booking_items bi WHERE bi.booking_id = b.id), 0)::bigint AS total_qty,
                COALESCE((
                    SELECT SUM(CASE
@@ -412,7 +412,7 @@ pub async fn list_my_bookings(
                 "netVerifiedPaise": net_verified.to_string(),
                 "outstandingPaise": outstanding.to_string(),
                 "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
-                "season": { "name": r.try_get::<String, _>("season_name").ok() },
+                "season": { "name": r.try_get::<String, _>("season_name").ok(), "financialYear":r.try_get::<String, _>("financial_year").ok() },
                 "items": [{ "quantity": r.try_get::<i64, _>("total_qty").unwrap_or(0) }]
             })
         })

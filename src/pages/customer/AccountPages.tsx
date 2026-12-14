@@ -1,3 +1,4 @@
+import { seasonLabel } from '../../lib/seasonYear';
 import { copy } from '../../i18n/copy';
 import { Retry } from '../../components/Feedback';
 import { HoldClock } from '../../components/BookingProgress';
@@ -45,6 +46,7 @@ interface CustomerBooking {
   requiredAdvancePaise?: string;
   createdAt: string;
   season: {
+    financialYear?: string;
     name: string;
     expectedDispatchStart?: string;
     expectedDispatchEnd?: string;
@@ -69,7 +71,11 @@ export function AccountDashboardPage() {
   const { t, i18n } = useTranslation();
   const location = useLocation();
   const [failed, setFailed] = useState(false);
-  const [bookings, setBookings] = useState<CustomerBooking[]>([]);
+  const [allBookings, setBookings] = useState<CustomerBooking[]>([]);
+  const [year,setYear] = useState('');
+  const bookingYear = (row: CustomerBooking) => row.season?.financialYear?.match(/[0-9]{4}/)?.[0] ?? '';
+  const years = [...new Set(allBookings.map(bookingYear).filter(Boolean))].sort().reverse();
+  const bookings = year ? allBookings.filter(row=>bookingYear(row)===year) : allBookings;
   const [seasons, setSeasons] = useState<SeasonInfo[]>([]);
   const [tab, setTab] = useState<'ACTIVE' | 'COMPLETED' | 'CANCELLED'>('ACTIVE');
   const [loading, setLoading] = useState(true);
@@ -264,6 +270,10 @@ export function AccountDashboardPage() {
                 <h2 className="font-bold text-base text-[#17231C]">{copy('My Bookings', 'मेरी बुकिंग')}</h2>
               )}
               <div className="flex flex-wrap gap-2 text-xs">
+                {years.length > 0 && <select className="rounded-lg border bg-white px-2 py-2" aria-label={copy('Season year','सीज़न वर्ष')} value={year} onChange={e=>setYear(e.target.value)}>
+                  <option value="">{copy('All years','सभी वर्ष')}</option>
+                  {years.map(y=><option key={y} value={y}>{seasonLabel(Number(y))}</option>)}
+                </select>}
                 {(['ACTIVE', 'COMPLETED', 'CANCELLED'] as const).map((tKey) => (
                   <button
                     key={tKey}

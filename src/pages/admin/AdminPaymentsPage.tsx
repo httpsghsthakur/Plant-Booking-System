@@ -1,3 +1,5 @@
+import { useCallback } from 'react';
+import { useYearUrl } from '../../lib/seasonYear';
 import { parseRupees } from '../../lib/amount';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Eye } from 'lucide-react';
@@ -79,6 +81,7 @@ const TABS: Array<{ key: TabKey; label: string }> = [
 ];
 
 export function AdminPaymentsPage() {
+  const yearUrl = useYearUrl();
   const [query, setQuery] = useState('');
   const [payments, setPayments] = useState<PaymentQueueItem[]>([]);
   const [activeTab, setActiveTab] = useState<TabKey>('REVIEW');
@@ -111,10 +114,10 @@ export function AdminPaymentsPage() {
   const [loadError, setLoadError] = useState('');
   const [lastLoadedAt, setLastLoadedAt] = useState<string | null>(null);
 
-  const load = () => {
+  const load = useCallback(() => {
     setLoading(true);
     setLoadError('');
-    apiFetch<PaymentQueueItem[]>('/admin/payments')
+    apiFetch<PaymentQueueItem[]>(yearUrl('/admin/payments'))
       .then((rows) => {
         setPayments(rows);
         setHasLoaded(true);
@@ -126,7 +129,7 @@ export function AdminPaymentsPage() {
       .finally(() => {
         setLoading(false);
       });
-  };
+  }, [yearUrl]);
 
   useEffect(() => {
     load();
@@ -139,7 +142,7 @@ export function AdminPaymentsPage() {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [load]);
 
   const filteredPayments = useMemo(() => {
     const term = query.trim().toLowerCase();

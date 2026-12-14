@@ -100,7 +100,7 @@ fn parse_csv_line(line: &str) -> Vec<String> {
     out
 }
 
-fn parse_inr_to_paise(raw: &str) -> Result<i64, String> {
+pub(super) fn parse_inr_to_paise(raw: &str) -> Result<i64, String> {
     let s = raw.trim().replace(',', "");
     if s.is_empty() {
         return Err("Amount is empty.".to_string());

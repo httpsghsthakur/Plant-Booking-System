@@ -462,6 +462,14 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             raw_row_json JSONB NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );"#,
+        r#"ALTER TABLE historical_records
+           ADD COLUMN IF NOT EXISTS season_year INT,
+           ADD COLUMN IF NOT EXISTS notebook_ref TEXT,
+           ADD COLUMN IF NOT EXISTS line_no INT,
+           ADD COLUMN IF NOT EXISTS customer_id UUID REFERENCES customers(id) ON DELETE RESTRICT,
+           ADD COLUMN IF NOT EXISTS fulfilment_status "FulfilmentStatus";"#,
+        r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_archive_line ON historical_records(season_year,notebook_ref,line_no);"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_archive_customer ON historical_records(customer_id) WHERE customer_id IS NOT NULL;"#,
         r#"CREATE TABLE IF NOT EXISTS availability_alerts (
             id UUID PRIMARY KEY,
             email TEXT NOT NULL,

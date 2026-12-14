@@ -1,3 +1,4 @@
+import { useYearUrl } from '../../lib/seasonYear';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -106,6 +107,7 @@ function loadSavedFilters() {
 }
 
 export function AdminTodaysWorkPage() {
+  const yearUrl = useYearUrl();
   const saved = useMemo(loadSavedFilters, []);
   const [queue, setQueue] = useState<QueueKey>(saved.queue ?? 'URGENT');
   const [seasonId, setSeasonId] = useState<string>(saved.seasonId ?? '');
@@ -143,7 +145,7 @@ export function AdminTodaysWorkPage() {
     params.set('scope', scope);
     if (search.trim()) params.set('q', search.trim());
 
-    apiFetch<TodaysWorkResponse>(`/admin/todays-work?${params.toString()}`)
+    apiFetch<TodaysWorkResponse>(yearUrl(`/admin/todays-work?${params.toString()}`))
       .then((res) => {
         setData(res);
         setSelectedTask(current => current
@@ -155,12 +157,12 @@ export function AdminTodaysWorkPage() {
         setRetryFn(() => loadWork);
       })
       .finally(() => setLoading(false));
-  }, [seasonId, locationId, scope, search]);
+  }, [yearUrl, seasonId, locationId, scope, search]);
 
   useEffect(() => {
-    apiFetch<Array<{ id: string; name: string }>>('/admin/seasons').then(setSeasons).catch(() => {});
+    apiFetch<Array<{ id: string; name: string }>>(yearUrl('/admin/seasons')).then(setSeasons).catch(() => {});
     apiFetch<Array<{ id: string; name: string }>>('/admin/inventory/locations').then(setLocations).catch(() => {});
-  }, []);
+  }, [yearUrl]);
 
   useEffect(() => {
     const timer = window.setTimeout(loadWork, search ? 180 : 0);

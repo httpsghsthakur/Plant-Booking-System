@@ -1,3 +1,4 @@
+pub mod past_dispatches;
 pub mod admin;
 pub mod admin_extended;
 pub mod auth;
