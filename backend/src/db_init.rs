@@ -678,9 +678,30 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         r#"CREATE INDEX IF NOT EXISTS idx_pay_emails_status ON payment_verification_emails (status, next_retry_at);"#,
     ];
 
+    // Publish new tables only after their access controls are in place.
+    let mut schema = pool.begin().await?;
     for sql in statements {
-        sqlx::query(sql).execute(pool).await?;
+        sqlx::query(sql).execute(&mut *schema).await?;
     }
+    // Only the server accesses these tables. Keep table names and role names static.
+    let mut roles = vec!["PUBLIC"];
+    for role in ["anon", "authenticated"] {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)")
+            .bind(role).fetch_one(&mut *schema).await?;
+        if exists {
+            roles.push(role);
+        }
+    }
+    for table in PRIVATE_TABLES {
+        sqlx::query(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
+            .execute(&mut *schema).await?;
+    }
+    let revoke = format!(
+        "REVOKE ALL PRIVILEGES ON TABLE {} FROM {}",
+        PRIVATE_TABLES.join(", "), roles.join(", ")
+    );
+    sqlx::query(&revoke).execute(&mut *schema).await?;
+    schema.commit().await?;
 
     // Reconcile legacy confirmed bookings whose net verified credit is below 10% required advance.
     let reconcile_bookings_sql = r#"
@@ -960,28 +981,29 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     "#;
     sqlx::query(mark_pending_delivery_quotes_sql).execute(pool).await?;
 
-    // Fail startup if OTP records cannot be shielded from public Data API clients.
-    for table in ["pending_customer_signups", "email_otp_challenges", "otp_rate_limits"] {
-        sqlx::query(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
-            .execute(pool).await?;
-    }
-
-    // Lock down Supabase PostgREST Data API: enable RLS on all public tables with no anon policies.
-    // The Rust backend connects as postgres/service role and enforces RBAC & ownership server-side.
-    let rls_tables = [
-        "users", "roles", "permissions", "user_roles", "role_permissions", "sessions",
-        "email_verification_tokens", "customers", "customer_account_links", "nursery_locations",
-        "plant_varieties", "plant_variety_slug_redirects", "policy_versions", "seasons", "season_prices", "inventory_balances",
-        "inventory_lots", "lot_movements", "booking_lot_allocations",
-        "bookings", "booking_items", "booking_status_events", "booking_documents", "inventory_reservations",
-        "payments", "payment_proofs", "payment_allocations", "financial_ledger_entries",
-        "refund_requests", "dispatches", "company_profiles", "payment_accounts", "audit_logs", "translation_cache", "notifications",
-        "import_jobs", "historical_records", "availability_alerts", "contact_inquiries",
-    ];
-    for tbl in rls_tables {
-        let stmt = format!("ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY;");
-        let _ = sqlx::query(&stmt).execute(pool).await;
-    }
-
     Ok(())
+}
+
+const PRIVATE_TABLES: &[&str] = &[
+    "payment_verification_emails", "pending_customer_signups", "email_otp_challenges", "otp_rate_limits",
+    "users", "roles", "permissions", "user_roles", "role_permissions", "sessions",
+    "email_verification_tokens", "customers", "customer_account_links", "nursery_locations",
+    "plant_varieties", "plant_variety_slug_redirects", "policy_versions", "seasons", "season_prices", "inventory_balances",
+    "inventory_lots", "lot_movements", "booking_lot_allocations",
+    "bookings", "booking_items", "booking_status_events", "booking_documents", "inventory_reservations",
+    "payments", "payment_proofs", "payment_allocations", "financial_ledger_entries",
+    "refund_requests", "dispatches", "company_profiles", "payment_accounts", "audit_logs", "translation_cache", "notifications",
+    "import_jobs", "historical_records", "availability_alerts", "contact_inquiries",
+];
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn all_bootstrap_tables_are_private() {
+        let ddl = include_str!("db_init.rs").split("let statements = [").nth(1).unwrap();
+        for statement in ddl.split("CREATE TABLE IF NOT EXISTS ").skip(1) {
+            let table = statement.split_whitespace().next().unwrap();
+            assert!(super::PRIVATE_TABLES.contains(&table), "Add {table} to PRIVATE_TABLES");
+        }
+    }
 }

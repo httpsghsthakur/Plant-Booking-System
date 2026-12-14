@@ -1,6 +1,9 @@
 # Hostinger VPS with an existing PostgreSQL database. Only Caddy is public.
 services:
   app:
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     build:
       context: .
       args:

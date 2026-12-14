@@ -1,6 +1,6 @@
 use std::env;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AppConfig {
     pub node_env: String,
     pub port: u16,
@@ -34,6 +34,30 @@ pub fn customer_otp_enabled() -> Result<bool, String> {
     }
 }
 
+pub fn provider_settings() -> Result<(String, String), String> {
+    let url = env::var("SUPABASE_URL").unwrap_or_default();
+    let key = env::var("SUPABASE_ANON_KEY").unwrap_or_default();
+    let url = url.trim().trim_end_matches('/');
+    if url.is_empty() && key.trim().is_empty() {
+        return Ok((String::new(), String::new()));
+    }
+    let origin = reqwest::Url::parse(url).map_err(|_| "Invalid SUPABASE_URL")?;
+    if origin.scheme() != "https" || origin.origin().ascii_serialization() != url ||
+        key.trim().is_empty() || key.starts_with("sb_secret_") {
+        return Err("Configure an HTTPS Supabase origin and a public anon key together.".into());
+    }
+    Ok((url.to_owned(), key.trim().to_owned()))
+}
+
+pub fn staff_mfa_required() -> bool {
+    // Misconfigured values must never silently disable an enabled MFA requirement.
+    match env::var("REQUIRE_STAFF_MFA") {
+        Err(env::VarError::NotPresent) => false,
+        Ok(v) if v.trim().eq_ignore_ascii_case("false") || v.trim() == "0" => false,
+        _ => true,
+    }
+}
+
 impl AppConfig {
     pub fn from_env() -> Result<Self, String> {
         let node_env = env::var("NODE_ENV").unwrap_or_else(|_| "development".to_string());
@@ -61,12 +85,7 @@ impl AppConfig {
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(10 * 1024 * 1024);
-        let supabase_url = env::var("SUPABASE_URL")
-            .unwrap_or_else(|_| "https://zpeuogcnxyzpbctsnbff.supabase.co".to_string());
-        let supabase_anon_key = env::var("SUPABASE_ANON_KEY").unwrap_or_else(|_| {
-            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpwZXVvZ2NueHl6cGJjdHNuYmZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzMTk3NTAsImV4cCI6MjExMTg5NTc1MH0.SiAMVCsiUSDBFMYw_rRBoS34OuP7KR9Qm8yd7oigK54".to_string()
-        });
-
+        let (supabase_url, supabase_anon_key) = provider_settings()?;
         let customer_email_otp_enabled = customer_otp_enabled()?;
         let payment_verification_email_enabled = matches!(
             env::var("PAYMENT_VERIFICATION_EMAIL_ENABLED").ok().as_deref(),

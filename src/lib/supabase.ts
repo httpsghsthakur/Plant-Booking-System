@@ -1,22 +1,46 @@
-const SUPABASE_URL =
-  (import.meta.env.VITE_SUPABASE_URL as string | undefined) ??
-  'https://zpeuogcnxyzpbctsnbff.supabase.co';
-
-const SUPABASE_ANON_KEY =
-  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) ??
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpwZXVvZ2NueHl6cGJjdHNuYmZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzMTk3NTAsImV4cCI6MjExMTg5NTc1MH0.SiAMVCsiUSDBFMYw_rRBoS34OuP7KR9Qm8yd7oigK54';
-
+const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
+const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
 const TOKEN_KEY = 'kgn_sb_access_token';
 
+function configured(): boolean {
+  try {
+    const url = new URL(SUPABASE_URL);
+    return url.protocol === 'https:' && url.origin === SUPABASE_URL &&
+      Boolean(SUPABASE_ANON_KEY) && !SUPABASE_ANON_KEY.startsWith('sb_secret_');
+  } catch {
+    return false;
+  }
+}
+
+function providerFetch(path: string, init: RequestInit) {
+  if (!configured()) {
+    const error = new Error(document.documentElement.lang === 'hi'
+      ? 'प्रमाणीकरण सेवा अभी उपलब्ध नहीं है।'
+      : 'Authentication service is not configured.');
+    return Promise.reject(Object.assign(error, { code: 'AWAITING_CONFIGURATION' }));
+  }
+  return fetch(SUPABASE_URL + '/auth/v1/' + path, { ...init, redirect: 'error' });
+}
+
+// Retire old persistent tokens. Provider sessions are scoped to the current tab.
+try {
+  localStorage.removeItem(TOKEN_KEY);
+} catch { /* Storage may be blocked. */ }
+
 export function getSupabaseAccessToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  try {
+    return configured() ? sessionStorage.getItem(TOKEN_KEY) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function setSupabaseAccessToken(token: string | null): void {
-  if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(TOKEN_KEY);
+  if (token) sessionStorage.setItem(TOKEN_KEY, token);
+  else {
+    try {
+      sessionStorage.removeItem(TOKEN_KEY);
+    } catch { /* Storage may be blocked. */ }
   }
 }
 
@@ -26,7 +50,7 @@ export async function supabaseSignUp(params: {
   fullName: string;
   mobile: string;
 }) {
-  const res = await fetch(`${SUPABASE_URL}/auth/v1/signup`, {
+  const res = await providerFetch('signup', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -64,7 +88,7 @@ export async function supabaseSignUp(params: {
 }
 
 export async function supabaseSignIn(email: string, password: string) {
-  const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+  const res = await providerFetch('token?grant_type=password', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -94,7 +118,7 @@ export async function supabaseSignOut() {
   const token = getSupabaseAccessToken();
   setSupabaseAccessToken(null);
   if (token) {
-    await fetch(`${SUPABASE_URL}/auth/v1/logout`, {
+    await providerFetch('logout', {
       method: 'POST',
       headers: {
         apikey: SUPABASE_ANON_KEY,
@@ -105,7 +129,7 @@ export async function supabaseSignOut() {
 }
 
 export async function supabaseRecoverPassword(email: string) {
-  const res = await fetch(`${SUPABASE_URL}/auth/v1/recover`, {
+  const res = await providerFetch('recover', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

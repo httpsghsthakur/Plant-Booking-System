@@ -133,7 +133,7 @@ export function AdminTodaysWorkPage() {
     }
   }, [queue, seasonId, locationId, scope]);
 
-  const loadWork = () => {
+  const loadWork = React.useCallback(() => {
     setLoading(true);
     setErr('');
     setRetryFn(null);
@@ -146,17 +146,16 @@ export function AdminTodaysWorkPage() {
     apiFetch<TodaysWorkResponse>(`/admin/todays-work?${params.toString()}`)
       .then((res) => {
         setData(res);
-        if (selectedTask) {
-          const updated = res.tasks.find((t) => t.taskId === selectedTask.taskId) ?? null;
-          setSelectedTask(updated);
-        }
+        setSelectedTask(current => current
+          ? res.tasks.find(task => task.taskId === current.taskId) ?? null
+          : null);
       })
       .catch((e) => {
         setErr(e instanceof Error ? e.message : 'Connection failed while loading Today’s Work.');
         setRetryFn(() => loadWork);
       })
       .finally(() => setLoading(false));
-  };
+  }, [seasonId, locationId, scope, search]);
 
   useEffect(() => {
     apiFetch<Array<{ id: string; name: string }>>('/admin/seasons').then(setSeasons).catch(() => {});
@@ -166,7 +165,7 @@ export function AdminTodaysWorkPage() {
   useEffect(() => {
     const timer = window.setTimeout(loadWork, search ? 180 : 0);
     return () => window.clearTimeout(timer);
-  }, [seasonId, locationId, scope, search]);
+  }, [loadWork, search]);
 
   const visibleTasks = useMemo(() => {
     if (!data) return [];
@@ -205,22 +204,6 @@ export function AdminTodaysWorkPage() {
       setBalancePreviewTask(null);
       setErr(e instanceof Error ? e.message : 'Failed to send balance request.');
       setRetryFn(() => () => setBalancePreviewTask(task));
-    } finally {
-      setBusyTaskId(null);
-    }
-  };
-
-  const handleMarkReady = async (task: WorkTask) => {
-    setBusyTaskId(task.taskId);
-    setErr('');
-    setToast('');
-    try {
-      await apiFetch(`/admin/dispatch/${task.bookingId}/ready`, { method: 'POST' });
-      setToast(`Marked plants ready for ${task.publicReference}.`);
-      loadWork();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not mark plants ready.');
-      setRetryFn(() => () => handleMarkReady(task));
     } finally {
       setBusyTaskId(null);
     }

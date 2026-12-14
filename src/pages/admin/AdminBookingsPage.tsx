@@ -166,7 +166,7 @@ export function AdminBookingsPage() {
         detail.deliveryChargePaise != null ? paymentInput(BigInt(detail.deliveryChargePaise)) : '',
       reason: detail.deliveryQuoteNotes ?? '',
     });
-  }, [detail?.id, detail?.deliveryChargePaise, detail?.packedWeightKg]);
+  }, [detail]);
 
   const handleSaveDeliveryCharge = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -229,7 +229,8 @@ export function AdminBookingsPage() {
       }),
     [items, sort],
   );
-  const load = () => {
+  const invalidateRequest = React.useCallback(() => { request.current++; }, []);
+  const load = React.useCallback(() => {
     const id = ++request.current;
     setLoadError(false);
     setLoading(true);
@@ -251,15 +252,15 @@ export function AdminBookingsPage() {
       .finally(() => {
         if (id === request.current) setLoading(false);
       });
-  };
+  }, [q, statusFilter]);
 
   useEffect(() => {
     const timer = setTimeout(load, q ? 250 : 0);
     return () => {
       clearTimeout(timer);
-      request.current++;
+      invalidateRequest();
     };
-  }, [q, statusFilter]);
+  }, [q, load, invalidateRequest]);
 
   useEffect(() => {
     const id = searchParams.get('bookingId');
@@ -267,7 +268,7 @@ export function AdminBookingsPage() {
     else if (searchParams.get('new') === '1') {
       void openManualModal(searchParams.get('customerId') ?? '');
     }
-  }, []);
+  }, [searchParams]);
 
   const openDetailModal = async (b: Pick<AdminBookingRow, 'id'>) => {
     setActionErr('');

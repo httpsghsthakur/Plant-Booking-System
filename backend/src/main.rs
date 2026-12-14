@@ -56,7 +56,11 @@ async fn csrf_origin_guard(
     }
     let method = req.method();
     if method != Method::GET && method != Method::HEAD && method != Method::OPTIONS {
-        if let Some(origin) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
+        if req.headers().get("sec-fetch-site").is_some_and(|site| site == "cross-site") {
+            return Err(AppError::forbidden("CSRF_ORIGIN_MISMATCH", "Cross-site request blocked."));
+        }
+        if let Some(header) = req.headers().get("origin") {
+            let origin = header.to_str().map_err(|_| AppError::forbidden("CSRF_ORIGIN_MISMATCH", "Invalid origin."))?;
             if origin != state.config.app_url.trim_end_matches('/') {
                 return Err(AppError::forbidden(
                     "CSRF_ORIGIN_MISMATCH",
@@ -75,13 +79,9 @@ async fn request_timing_and_cache_layer(
     let start = std::time::Instant::now();
     let method = req.method().clone();
     let path = req.uri().path().to_string();
-    let request_id = req
-        .headers()
-        .get("x-request-id")
-        .and_then(|v| v.to_str().ok())
-        .filter(|s| !s.is_empty() && s.len() <= 64 && s.is_ascii())
-        .map(str::to_string)
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let route = req.extensions().get::<axum::extract::MatchedPath>()
+        .map(|p| p.as_str().to_owned()).unwrap_or_else(|| "static".to_owned());
 
     let mut res = next.run(req).await;
     let dur_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -90,7 +90,7 @@ async fn request_timing_and_cache_layer(
     tracing::info!(
         request_id = %request_id,
         method = %method,
-        path = %(if path.contains("/verify-document/") { "/verify-document/[redacted]" } else { path.as_str() }),
+        path = %route,
         status = status,
         dur_ms = format!("{dur_ms:.2}"),
         "http_request"
@@ -411,7 +411,7 @@ async fn main() {
         ))
         .layer(SetResponseHeaderLayer::if_not_present(
             axum::http::header::REFERRER_POLICY,
-            HeaderValue::from_static("strict-origin-when-cross-origin"),
+            HeaderValue::from_static("no-referrer"),
         ))
         .layer(SetResponseHeaderLayer::if_not_present(
             axum::http::header::STRICT_TRANSPORT_SECURITY,

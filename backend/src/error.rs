@@ -78,7 +78,8 @@ impl IntoResponse for AppError {
 
 impl From<sqlx::Error> for AppError {
     fn from(err: sqlx::Error) -> Self {
-        tracing::error!(error = %err, "Database error");
+        // Postgres error details can include values from customer records.
+        tracing::error!(sqlstate = ?err.as_database_error().and_then(|e| e.code()), "Database error");
         match err {
             sqlx::Error::RowNotFound => Self::not_found("NOT_FOUND", "Requested record not found."),
             _ => Self::internal("Database operation failed."),

@@ -1,3 +1,21 @@
+# December 14, 2026 security follow-up
+
+This is a local review of the Rust API, React web client, alternate Express middleware, deployment configuration and locked JavaScript dependencies. It includes defensive tests on disposable data. No hosted systems or customer records were accessed.
+
+## Changes and verification
+
+The production build and type checks passed. All 18 Rust tests, 26 unit tests and 16 desktop/mobile browser checks passed. ESLint passed with zero warnings. A separate clean installation with lifecycle scripts disabled succeeded. Full and production-only npm audits reported zero vulnerabilities. npm still printed package deprecation notices, including Recharts 2 and ESLint 9. The Playwright smoke suite uses preview assets and fixtures. Separate database checks used a loopback Rust server. Neither suite tests the hosted deployment.
+
+- The previous startup list missed payment_verification_emails and discarded most row-security setup errors. Schema creation and application of table restrictions now share a transaction. The new coverage test checks all bootstrap tables. Local PostgreSQL tests began with permissive default table grants to two browser roles and verified row security plus absence of direct CRUD grants on 43 tables at creation and after restart.
+- Removed hardcoded provider defaults. The web build validates public key type, and the provider clients reject redirects. The build guard was tested with synthetic anon, publishable, service-role and secret examples. The check is a configuration safeguard, not a credential verifier.
+- Customer information is no longer cached as a browser profile. Legacy bearer tokens use tab storage. Signing out clears drafts and notifies other tabs. Server tests checked revocation, origin rejection, private cache directives and role-based access.
+- Rust request logging uses route patterns and server-generated IDs. Database errors and payment email failures omit raw provider details in the affected logs. The Express middleware also generates IDs and disables API caching.
+- Deployment settings restrict container writes and privileges. The Compose files were parsed locally. Docker runtime checks and hosted settings remain unverified. See [the rollout notes](HOSTINGER.md).
+- The initial npm scan listed six high and six moderate affected packages. After replacing ExcelJS with read-excel-file and updating deepmerge-ts and effect for Prisma 6.19.3, npm audit reported zero known vulnerabilities. Prisma schema validation and client generation succeeded. CI now fails when npm audit reports findings at low severity or above. Recheck the scoped overrides when upgrading Prisma.
+- The alternate Express importer reads the first XLSX sheet or CSV in a worker with a timeout and V8 heap limits. It rejects unsupported files, ambiguous headers and oversized inputs. Files must be no larger than 10 MiB, with at most 50,000 rows of data and 128 columns. Heap limits do not cap all native memory. Keep uploads restricted to authorized staff and enforce deployment resource limits. Spreadsheet regression tests cover valid inputs, invalid archives, unsafe headers, CSV formulas and exact paise conversion.
+- Checked the locked Linux x86_64 normal and build dependency tree. The rsa and libsqlite3-sys entries mentioned in the December 13 lockfile review were absent from that graph. The local RustSec version comparison returned one informational maintenance notice for chrono 0.4.46. Track a supported date/time migration separately, including SQLx mappings, India time boundaries and session deadlines. This was a version comparison, not a container scan.
+- These dependency results replace the earlier npm findings below. Hosted infrastructure, production data and container runtime settings remain unverified.
+
 # Local application security review · 13 December 2026
 
 ## Scope

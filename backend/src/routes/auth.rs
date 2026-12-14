@@ -209,7 +209,7 @@ pub async fn login(
     let session_hash = sha256_hex(raw_session.as_bytes());
     let expires_at = Utc::now() + Duration::hours(state.config.session_ttl_hours);
 
-    let require_mfa = std::env::var("REQUIRE_STAFF_MFA").as_deref() == Ok("true");
+    let require_mfa = crate::config::staff_mfa_required();
     let session_mfa_verified = !(is_staff && require_mfa);
 
     sqlx::query(
@@ -1086,7 +1086,9 @@ pub async fn otp_register_resend(
 }
 
 async fn verify_supabase_password(cfg: &AppConfig, email: &str, password: &str) -> bool {
-    let client = reqwest::Client::new();
+    let Ok(client) = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build() else {
+        return false;
+    };
     let resp = client
         .post(format!("{}/auth/v1/token?grant_type=password", cfg.supabase_url.trim_end_matches('/')))
         .timeout(std::time::Duration::from_secs(7))
@@ -1158,6 +1160,10 @@ pub async fn otp_login_start(
     let password_ok = if !is_active {
         false
     } else if password_hash == "SUPABASE_AUTH" {
+        if state.config.supabase_url.is_empty() {
+            return Err(AppError::new(StatusCode::SERVICE_UNAVAILABLE, "AWAITING_CONFIGURATION",
+                "Authentication service unavailable. / प्रमाणीकरण सेवा उपलब्ध नहीं है।"));
+        }
         // Keep provider-managed password recovery authoritative.
         verify_supabase_password(&state.config, &stored_email, &req.password).await
     } else {
@@ -1172,7 +1178,7 @@ pub async fn otp_login_start(
 
     // Staff / admin accounts NEVER use customer email OTP; keep their existing session & MFA flow unchanged.
     if is_staff || has_staff_role {
-        let require_mfa = std::env::var("REQUIRE_STAFF_MFA").as_deref() == Ok("true");
+        let require_mfa = crate::config::staff_mfa_required();
         let mut tx = state.pool.begin().await?;
         let cookie_val = issue_rotated_session_cookie(&mut tx, &state, &headers, user_id, !require_mfa, false).await?;
         tx.commit().await?;

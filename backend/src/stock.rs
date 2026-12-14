@@ -48,12 +48,11 @@ pub const LOT_ASSIGNED_OPEN_SQL: &str = r#"COALESCE((
 
 pub struct LotStockMetrics {
     pub lot_qc_passed_ready_qty: i32,
-    pub lot_pending_qc_qty: i32,
     pub lot_assigned_open_qty: i32,
     pub effective_qc_approved_qty: i32,
 }
 
-/// Compute lot-backed QC-approved, pending-QC, and open-assigned quantities
+/// Compute lot-backed QC-approved and open-assigned quantities
 /// for a single `(season_id, plant_variety_id, nursery_location_id)` scope inside a transaction.
 pub async fn compute_lot_stock_metrics_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -70,12 +69,6 @@ pub async fn compute_lot_stock_metrics_tx(
                 WHERE il.season_id = $1 AND il.plant_variety_id = $2 AND il.nursery_location_id = $3
                   AND il.qc_status = 'QC_PASSED' AND il.readiness_type = 'READY_NOW' AND il.available_qty > 0
             ), 0) AS qc_passed_ready,
-            COALESCE((
-                SELECT SUM(il.available_qty)::int
-                FROM inventory_lots il
-                WHERE il.season_id = $1 AND il.plant_variety_id = $2 AND il.nursery_location_id = $3
-                  AND il.qc_status = 'PENDING_QC' AND il.available_qty > 0
-            ), 0) AS pending_qc,
             COALESCE((
                 SELECT SUM(bla.quantity)::int
                 FROM booking_lot_allocations bla
@@ -96,13 +89,11 @@ pub async fn compute_lot_stock_metrics_tx(
     .await?;
 
     let lot_qc_passed_ready_qty: i32 = row.try_get("qc_passed_ready")?;
-    let lot_pending_qc_qty: i32 = row.try_get("pending_qc")?;
     let lot_assigned_open_qty: i32 = row.try_get("assigned_open")?;
     let effective_qc_approved_qty = lot_qc_passed_ready_qty + lot_assigned_open_qty;
 
     Ok(LotStockMetrics {
         lot_qc_passed_ready_qty,
-        lot_pending_qc_qty,
         lot_assigned_open_qty,
         effective_qc_approved_qty,
     })

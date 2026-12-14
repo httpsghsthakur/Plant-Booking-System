@@ -5,7 +5,6 @@ import {
   PaymentStatus,
   Prisma,
   ReservationStatus,
-  SeasonStatus,
 } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';

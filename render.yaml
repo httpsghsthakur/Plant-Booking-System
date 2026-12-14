@@ -39,7 +39,7 @@ services:
   - type: web
     name: kgnuts-web
     runtime: static
-    buildCommand: npm install --no-audit --no-fund && npm run build:web
+    buildCommand: npm ci --no-audit --no-fund && npm run build:web
     staticPublishPath: ./dist/client
     # Keep browser requests same-origin for the HttpOnly session cookie.
     routes:

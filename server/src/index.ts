@@ -34,7 +34,7 @@ export function createApp() {
         },
       },
       frameguard: { action: 'deny' },
-      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+      referrerPolicy: { policy: 'no-referrer' },
       hsts: env.nodeEnv === 'production' ? { maxAge: 31536000, includeSubDomains: true } : false,
     })
   );
@@ -53,11 +53,15 @@ export function createApp() {
     })
   );
 
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    next();
+  });
   app.use(express.json({ limit: '15mb' }));
   app.use(cookieParser());
 
   app.use((req, res, next) => {
-    req.requestId = req.get('x-request-id') ?? `req_${crypto.randomBytes(8).toString('hex')}`;
+    req.requestId = `req_${crypto.randomBytes(8).toString('hex')}`;
     res.setHeader('x-request-id', req.requestId);
     next();
   });
@@ -66,6 +70,10 @@ export function createApp() {
   app.use('/api/v1', (req, _res, next) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
       next();
+      return;
+    }
+    if (req.get('sec-fetch-site') === 'cross-site') {
+      next(new AppError(403, 'CSRF_ORIGIN_MISMATCH', 'Cross-site request blocked.'));
       return;
     }
     const origin = req.get('origin');
@@ -146,7 +154,7 @@ export function createApp() {
       return;
     }
 
-    logger.error({ err, requestId: req.requestId }, 'Unhandled API error');
+    logger.error({ requestId: req.requestId }, 'Unhandled API error');
     res.status(500).json({
       ok: false,
       requestId: req.requestId,

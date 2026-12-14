@@ -28,13 +28,13 @@ export function AdminNotificationsPage() {
   const [recipientCount, setRecipientCount] = useState(0);
   const [msg, setMsg] = useState('');
 
-  const load = () => apiFetch<typeof items>('/admin/notifications').then(setItems);
+  const load = React.useCallback(() => apiFetch<typeof items>('/admin/notifications').then(setItems), []);
   useEffect(() => {
     load();
     apiFetch<Array<{ id: string }>>('/admin/customers')
       .then((c) => setRecipientCount(c.length))
       .catch(() => {});
-  }, []);
+  }, [load]);
 
   const segmentReason =
     segment === 'ALL_GROWERS'
@@ -190,10 +190,10 @@ export function AdminTeamPage() {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
-  const load = () => apiFetch<typeof users>('/admin/team').then(setUsers);
+  const load = React.useCallback(() => apiFetch<typeof users>('/admin/team').then(setUsers), []);
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
   const handleAssign = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -334,10 +334,10 @@ export function AdminLanguagesPage() {
   const [editedText, setEditedText] = useState('');
   const [msg, setMsg] = useState('');
 
-  const load = () => apiFetch<typeof rows>('/admin/i18n/translations').then(setRows);
+  const load = React.useCallback(() => apiFetch<typeof rows>('/admin/i18n/translations').then(setRows), []);
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
   const filtered = rows.filter((r) => {
     if (localeFilter !== 'ALL' && r.targetLang !== localeFilter) return false;

@@ -14,6 +14,9 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/target/release/kgnuts-backend /usr/local/bin/kgnuts-backend
 
+RUN mkdir -p /app/private_storage && chown 10001:10001 /app/private_storage && chmod 700 /app/private_storage
+USER 10001:10001
+ENV NODE_ENV=production
 ENV PORT=3000
 EXPOSE 3000
 CMD ["kgnuts-backend"]

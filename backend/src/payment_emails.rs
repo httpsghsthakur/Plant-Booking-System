@@ -427,7 +427,7 @@ pub async fn process_pending_payment_emails(pool: &PgPool, cfg: &AppConfig) {
                 .await;
             }
             SendOutcome::UncertainDelivery(err_msg) => {
-                tracing::warn!(target: "payment_email", job_id = %job_id, error = %err_msg, "Uncertain Gmail delivery outcome");
+                tracing::warn!(target: "payment_email", job_id = %job_id, "Uncertain Gmail delivery outcome");
                 let _ = sqlx::query(
                     "UPDATE payment_verification_emails SET status = 'NEEDS_REVIEW', last_error = $1, updated_at = NOW() WHERE id = $2",
                 )
@@ -437,7 +437,7 @@ pub async fn process_pending_payment_emails(pool: &PgPool, cfg: &AppConfig) {
                 .await;
             }
             SendOutcome::TransientFailure(err_msg) => {
-                tracing::error!(target: "payment_email", job_id = %job_id, attempt = attempts, error = %err_msg, "SMTP delivery failed");
+                tracing::error!(target: "payment_email", job_id = %job_id, attempt = attempts, "SMTP delivery failed");
                 if attempts < 3 {
                     let delay_secs = i64::from(attempts) * 30;
                     let _ = sqlx::query(

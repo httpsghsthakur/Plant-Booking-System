@@ -201,13 +201,14 @@ async fn resolve_supabase_bearer(pool: &PgPool, token: &str) -> Result<Option<Au
     if token.is_empty() {
         return Ok(None);
     }
-    let supabase_url = std::env::var("SUPABASE_URL")
-        .unwrap_or_else(|_| "https://zpeuogcnxyzpbctsnbff.supabase.co".to_string());
-    let supabase_anon_key = std::env::var("SUPABASE_ANON_KEY").unwrap_or_else(|_| {
-        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpwZXVvZ2NueHl6cGJjdHNuYmZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzMTk3NTAsImV4cCI6MjExMTg5NTc1MH0.SiAMVCsiUSDBFMYw_rRBoS34OuP7KR9Qm8yd7oigK54".to_string()
-    });
-
-    let client = reqwest::Client::new();
+    let (supabase_url, supabase_anon_key) = crate::config::provider_settings().map_err(AppError::internal)?;
+    if supabase_url.is_empty() {
+        return Ok(None);
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(7))
+        .redirect(reqwest::redirect::Policy::none())
+        .build().map_err(|_| AppError::internal("Authentication service unavailable."))?;
     let resp = client
         .get(format!("{}/auth/v1/user", supabase_url.trim_end_matches('/')))
         .header("apikey", &supabase_anon_key)
@@ -338,7 +339,7 @@ async fn resolve_supabase_bearer(pool: &PgPool, token: &str) -> Result<Option<Au
         None => None,
     };
 
-    let require_mfa = std::env::var("REQUIRE_STAFF_MFA").as_deref() == Ok("true");
+    let require_mfa = crate::config::staff_mfa_required();
     let has_verified_aal2 = body
         .get("aal")
         .and_then(|v| v.as_str())

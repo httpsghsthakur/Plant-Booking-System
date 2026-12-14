@@ -52,6 +52,9 @@ services:
 
   # Development only. The combined image runs Axum and its own background tasks.
   app:
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     build: .
     restart: unless-stopped
     depends_on:

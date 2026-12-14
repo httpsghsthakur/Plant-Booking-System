@@ -1,5 +1,5 @@
 import Papa from 'papaparse';
-import ExcelJS from 'exceljs';
+import { Worker } from 'node:worker_threads';
 import { BookingSource, BookingStatus, CustomerCategory, DeliveryPreference, PaymentStatus } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
@@ -21,14 +21,14 @@ export interface ParsedImportRow {
   address: string;
   plantVariety: string;
   quantity: number;
-  unitPriceInr: number;
+  unitPriceInr: string;
   seasonCode: string;
   bookingDate: string;
   bookingSource: string;
   remarks: string;
 }
 
-const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+const FORMULA_PREFIX_RE = /^(?:\s*[=+@＝＋－＠-]|[\t\n\r])/u;
 
 export function sanitizeCsvCell(value: unknown): string {
   const str = String(value ?? '');
@@ -40,57 +40,67 @@ export function sanitizeCsvCell(value: unknown): string {
 
 export function exportRowsToSafeCsv(headers: string[], rows: Array<Array<unknown>>): string {
   const safeRows = rows.map((row) => row.map(sanitizeCsvCell));
-  return Papa.unparse({ fields: headers, data: safeRows });
+  return Papa.unparse({ fields: headers.map(sanitizeCsvCell), data: safeRows });
 }
 
 export async function parseImportFileBuffer(
   filename: string,
   buffer: Buffer
 ): Promise<Array<Record<string, string>>> {
-  const lower = filename.toLowerCase();
-  if (lower.endsWith('.csv')) {
-    const text = buffer.toString('utf8');
-    const parsed = Papa.parse<Record<string, string>>(text, {
-      header: true,
-      skipEmptyLines: true,
-      transformHeader: (h) => h.trim().toLowerCase(),
-    });
-    if (parsed.errors.length > 0 && parsed.data.length === 0) {
-      throw new AppError(400, 'CSV_PARSE_ERROR', parsed.errors[0]?.message ?? 'Invalid CSV file.');
-    }
-    return parsed.data;
+  const format = filename.toLowerCase().split('.').pop();
+  if (!filename.includes('.') || (format !== 'csv' && format !== 'xlsx')) {
+    throw new AppError(400, 'UNSUPPORTED_IMPORT_FORMAT', 'Only CSV and XLSX files are supported.');
+  }
+  if (!buffer.length || buffer.length > 10 * 1024 * 1024) {
+    throw new AppError(400, 'IMPORT_SIZE', 'Upload a non-empty file up to 10 MiB.');
   }
 
-  if (lower.endsWith('.xlsx')) {
-    const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(buffer as unknown as ArrayBuffer);
-    const sheet = wb.worksheets[0];
-    if (!sheet) {
-      throw new AppError(400, 'EMPTY_WORKBOOK', 'Excel workbook has no worksheets.');
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./spreadsheet.worker.mjs', import.meta.url), {
+      workerData: { format, bytes: buffer },
+      execArgv: [],
+      resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16 },
+    });
+    const messages = {
+      HEADERS: 'Use unique, non-empty column names and check the column count.',
+      EMPTY: 'The first worksheet or CSV must contain headers and data.',
+      LIMIT: 'Reduce the file to 50,000 rows and 128 columns or fewer.',
+      INVALID: 'Invalid or unsupported spreadsheet.',
+    };
+    let settled = false;
+    function fail(code: keyof typeof messages) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new AppError(400, 'IMPORT_' + code, messages[code]));
     }
-    const headers: string[] = [];
-    const rows: Array<Record<string, string>> = [];
-    sheet.eachRow((row, rowNumber) => {
-      const vals = row.values as Array<unknown>;
-      if (rowNumber === 1) {
-        for (let i = 1; i < vals.length; i += 1) {
-          headers.push(String(vals[i] ?? '').trim().toLowerCase());
-        }
-      } else {
-        const obj: Record<string, string> = {};
-        for (let i = 0; i < headers.length; i += 1) {
-          const h = headers[i];
-          if (h) {
-            obj[h] = String(vals[i + 1] ?? '').trim();
-          }
-        }
-        rows.push(obj);
+    const timer = setTimeout(() => {
+      fail('LIMIT');
+      void worker.terminate();
+    }, 15000);
+    worker.once('message', (result: { rows: Array<Record<string, string>> } | { error: keyof typeof messages }) => {
+      clearTimeout(timer);
+      if ('rows' in result) {
+        settled = true;
+        resolve(result.rows);
       }
+      else fail(result.error);
     });
-    return rows;
-  }
+    worker.once('error', () => fail('INVALID'));
+    worker.once('exit', () => {
+      clearTimeout(timer);
+      // A worker that exits before sending results must not leave an import pending.
+      fail('INVALID');
+    });
+  });
+}
 
-  throw new AppError(400, 'UNSUPPORTED_IMPORT_FORMAT', 'Only CSV and XLSX files are supported.');
+// Persist decimal text in staged JSON. Older staged rows may have a numeric price.
+export function importPricePaise(price: string | number): bigint | null {
+  const match = /^(\d{1,17})(?:\.(\d{1,2})0*)?$/.exec(String(price).trim());
+  if (!match) return null;
+  const paise = BigInt(match[1]!) * 100n + BigInt((match[2] ?? '').padEnd(2, '0'));
+  return paise <= 9223372036854775807n ? paise : null;
 }
 
 export function validateImportRow(raw: Record<string, string>, rowNumber: number) {
@@ -101,17 +111,18 @@ export function validateImportRow(raw: Record<string, string>, rowNumber: number
   const plantVariety = (raw.plant_variety ?? '').trim();
   const seasonCode = (raw.season ?? '').trim();
   const quantity = Number(raw.quantity ?? 0);
-  const unitPriceInr = Number(raw.unit_price ?? 0);
+  const unitPriceInr = (raw.unit_price ?? '').trim();
+  const price = importPricePaise(unitPriceInr);
 
   if (!customerName) errors.push({ rowNumber, field: 'customer_name', message: 'Customer name is required.' });
   if (!mobile || mobile.length < 7) errors.push({ rowNumber, field: 'mobile', message: 'Valid mobile number is required.' });
   if (!plantVariety) errors.push({ rowNumber, field: 'plant_variety', message: 'Plant variety is required.' });
   if (!seasonCode) errors.push({ rowNumber, field: 'season', message: 'Season is required.' });
-  if (!Number.isInteger(quantity) || quantity <= 0) {
+  if (!Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 2147483647) {
     errors.push({ rowNumber, field: 'quantity', message: 'Quantity must be a positive integer.' });
   }
-  if (!Number.isFinite(unitPriceInr) || unitPriceInr < 0) {
-    errors.push({ rowNumber, field: 'unit_price', message: 'Unit price must be non-negative.' });
+  if (price === null || (Number.isSafeInteger(quantity) && BigInt(quantity) * price > 9223372036854775807n)) {
+    errors.push({ rowNumber, field: 'unit_price', message: 'Enter a non-negative price in rupees with at most two decimal places and a valid total.' });
   }
 
   return {
@@ -251,7 +262,10 @@ export async function confirmHistoricalImportJob(params: {
         });
       }
 
-      const unitPricePaise = BigInt(Math.round(data.unitPriceInr * 100));
+      const unitPricePaise = importPricePaise(data.unitPriceInr);
+      if (unitPricePaise === null) {
+        throw new AppError(400, 'IMPORT_PRICE', 'Invalid staged price. Check and re-stage the file.');
+      }
       const subtotalPaise = BigInt(data.quantity) * unitPricePaise;
       const requiredAdvancePaise = calculateRequiredAdvancePaise(subtotalPaise);
 

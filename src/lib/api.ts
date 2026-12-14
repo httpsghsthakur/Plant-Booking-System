@@ -77,6 +77,7 @@ async function rawFetch<T>(path: string, init?: RequestInit, genAtStart?: number
       ...init,
       signal,
       credentials: 'include',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -105,6 +106,9 @@ async function rawFetch<T>(path: string, init?: RequestInit, genAtStart?: number
   const json = (await res.json().catch(() => {
     throw new Error(hi ? 'सेवा उपलब्ध नहीं है। पुनः प्रयास करें।' : 'Service unavailable. Please try again.');
   })) as ApiResponse<T>;
+  if (genAtStart !== undefined && genAtStart !== sessionGeneration) {
+    throw new Error('Session changed');
+  }
   if (!res.ok || !json.ok) {
     if (path.startsWith('/auth/otp/')) {
       const messages: Record<string, string> = {

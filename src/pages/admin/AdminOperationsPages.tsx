@@ -1064,7 +1064,7 @@ export function AdminDispatchPage() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
 
-  const load = () => {
+  const load = React.useCallback(() => {
     setLoading(true);
     setErr('');
     const params = new URLSearchParams();
@@ -1084,12 +1084,12 @@ export function AdminDispatchPage() {
       })
       .catch((e) => setErr(e instanceof Error ? e.message : 'Failed to load dispatch orders'))
       .finally(() => setLoading(false));
-  };
+  }, [search, methodFilter, todayOnly, tab]);
 
   useEffect(() => {
     const timer = window.setTimeout(load, search ? 180 : 0);
     return () => window.clearTimeout(timer);
-  }, [search, methodFilter, todayOnly, tab]);
+  }, [load, search]);
 
   const handleTabChange = (next: 'NEEDS_ACTION' | 'READY_FOR_HANDOVER' | 'DONE') => {
     setTab(next);
@@ -1628,17 +1628,17 @@ export function AdminCustomersPage() {
   const [profileCustomer, setProfileCustomer] = useState<(typeof customers)[0] | null>(null);
   const [loadError, setLoadError] = useState('');
   const [shown, setShown] = useState(50);
-  const load = () => {
+  const load = React.useCallback(() => {
     setLoading(true);
     apiFetch<typeof customers>('/admin/customers')
       .then(items => { setCustomers(items); setLoadError(''); })
       .catch(() => setLoadError('Could not load customers.'))
       .finally(() => setLoading(false));
-  };
+  }, []);
 
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
   const openProfile = setProfileCustomer;
   const filtered = customers.filter((c) => {
