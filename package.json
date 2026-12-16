@@ -91,6 +91,9 @@
     "vitest": "^4.1.12"
   },
   "overrides": {
+    "bullmq": {
+      "semver": "7.8.6"
+    },
     "@prisma/config@6.19.3": {
       "deepmerge-ts": "8.0.2",
       "effect": "3.22.6"
