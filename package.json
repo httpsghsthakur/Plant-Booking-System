@@ -10,6 +10,7 @@
     "worker:dev": "tsx watch server/src/workers/worker.ts",
     "worker:start": "node dist/server/workers/worker.js",
     "build": "npm run build:web && npm run build:server",
+    "package:hostinger": "npm run build:web && cargo build --manifest-path hosting/native/Cargo.toml --release --locked && node hosting/package.mjs",
     "build:web": "vite build",
     "build:server": "tsc -p tsconfig.server.json",
     "start": "node dist/server/index.js",

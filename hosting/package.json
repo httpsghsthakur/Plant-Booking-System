@@ -1,0 +1,16 @@
+{
+  "name": "kgnuts-hostinger-deployment",
+  "version": "1.0.0",
+  "private": true,
+  "main": "server.js",
+  "engines": {
+    "node": "22.x || 24.x"
+  },
+  "scripts": {
+    "build": "node prepare.cjs",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "fflate": "0.8.4"
+  }
+}

@@ -1,5 +1,8 @@
-const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
-const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
+function publicSetting(name: string) {
+  return typeof document === 'undefined' ? undefined : document.querySelector<HTMLMetaElement>(`meta[name="kgn-supabase-${name}"]`)?.content;
+}
+const SUPABASE_URL = (publicSetting('url') ?? import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
+const SUPABASE_ANON_KEY = (publicSetting('key') ?? import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
 const TOKEN_KEY = 'kgn_sb_access_token';
 
 function configured(): boolean {

@@ -1,3 +1,41 @@
+# Hostinger Business Web App
+
+Use the **Node.js Web App** deployment for a Business plan. The ZIP contains the React build, a Node HTTP server, and a Linux x86-64 Node-API module built from the same Rust application as the standalone server. Node owns the only listener. The module calls the router in memory. This preserves OTP, bookings, reports, imports and the PostgreSQL schema. No Docker, Python interpreter, Java runtime, local PostgreSQL server or Rust compiler is needed on Hostinger.
+
+Hostinger documents [Node.js Web Apps](https://www.hostinger.com/support/how-to-deploy-a-nodejs-website-in-hostinger/) and [managed runtime limits](https://www.hostinger.com/support/hostinger-node-js-limits-for-web-and-cloud-plans/). Custom native add-on support is unconfirmed. Test first on a temporary domain with a staging copy of the database. The build check loads the compiled module before starting the application. An unsupported CPU, glibc mismatch or a restriction on loading native libraries will fail that check. Ask support to confirm Linux x86-64 Node-API support if this happens.
+
+## Connect GitHub
+
+1. Choose **Node.js Web App → Import Git repository** and connect [Plant-Booking-System](https://github.com/httpsghsthakur/Plant-Booking-System) through the GitHub integration. Select branch **main** and [Root directory](https://www.hostinger.com/support/how-to-deploy-monorepos-with-npm-yarn-or-pnpm-on-hostinger/) **hosting**. Keep the repository connected for later updates. The repository root runs a separate Express implementation.
+2. For a manual upload, use **hosting/hostinger-business.zip** with root **.** instead. For either option, select Node.js **22**, npm, build **npm run build**, entry **server.js**, start **npm start**. The server uses the platform port. Keep the app in server mode and leave any static output setting empty.
+3. Enter the variables below in the app settings, then redeploy. Never place a .env file, a database dump, or private uploads in the ZIP.
+4. Open **/api/v1/health**, **/api/v1/ready** and **/api/v1/auth/otp/config** on the temporary site. Check readiness, OTP policy, a real email login, staff sign-in, a linked customer profile, and a private proof download. Restart once and verify the file remains available. Confirm your provider allows outbound PostgreSQL and authenticated SMTP. A successful build does not verify either network connection.
+5. Back up PostgreSQL and existing uploads before cutover. Startup initializes the Rust schema and resumes scheduled work. Stop the old application before pointing the new one at the live database. Retain a rollback copy of the old app and data. Never run the Express Prisma migrations against the Rust database.
+
+## App settings
+
+| Variable | Value |
+| --- | --- |
+| NODE_ENV | production |
+| APP_URL | Exact public HTTPS origin, e.g. https://booking.example.org |
+| DATABASE_URL | Existing external PostgreSQL connection string with the provider's required TLS options. [Hostinger's database support](https://www.hostinger.com/support/which-databases-and-data-tools-are-supported-at-hostinger/) covers plan restrictions. |
+| PRIVATE_STORAGE_DIR | Absolute writable persistent directory outside the deployed app and public_html. Copy the contents of the old private_storage directory here. Confirm the account permits this path. |
+| AUTH_SECRET, OTP_HMAC_SECRET | Preserve the two distinct, random secrets of at least 32 characters each. |
+| CUSTOMER_EMAIL_OTP_ENABLED | Set true for email OTP. Explicitly choose the existing policy. |
+| SMTP_HOST, SMTP_PORT, SMTP_TLS_MODE | Mail provider host and port. Use implicit for port 465 or starttls for 587 according to the provider. |
+| SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM_EMAIL | Authenticated mailbox, provider password and permitted sender. |
+| REQUIRE_STAFF_MFA, PAYMENT_VERIFICATION_EMAIL_ENABLED | Preserve existing policies. |
+| TRUSTED_PROXY_HOPS | Use the verified proxy count for the deployment. Leave at 0 until confirmed. |
+| SUPABASE_URL, SUPABASE_ANON_KEY | If using Supabase sign-in or recovery, supply the project HTTPS URL and its **public** publishable or anonymous key. These values become public client configuration. Never use a service-role key. |
+
+Managed apps can restart. Reservation expiry and mail retries run while the process is active and resume on startup. If uninterrupted background processing is required, use the VPS setup below. Requests are limited to 15 MiB and buffered responses to 32 MiB in this package.
+
+## Rebuild
+
+On Linux x86-64 with Node.js 22 and stable Rust, run `npm ci`, `node --test hosting/server.test.cjs` and `npm run package:hostinger`. Use a clean environment with VITE_API_BASE_URL, VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY unset. The deployment uses same-origin API calls. Alternatively run **Package Hostinger Business** from GitHub Actions and extract the upload ZIP from the workflow artifact. Rebuild after code changes. Commit the refreshed **hosting/hostinger-business.zip** alongside the source on **main**. Hostinger starts the packaged build without compiling Rust. If using the workflow artifact, copy its inner hostinger-business.zip into hosting before committing. Uploading a ZIP does not enable automatic Git deployments.
+
+---
+
 # Hostinger VPS migration
 
 This setup assumes a Linux VPS with Docker Compose, an existing PostgreSQL database, and ports 80 and 443 available to Caddy. The Rust application serves both React and the API on one HTTPS origin. See [Hostinger's Docker Manager guide](https://www.hostinger.com/support/hostinger-vps-how-to-manage-your-docker-projects/). A static frontend upload or a Node-only deployment does not run this Rust backend.

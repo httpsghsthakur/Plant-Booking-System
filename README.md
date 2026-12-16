@@ -98,6 +98,10 @@ Two experiments would help evaluate the design under nursery workloads.
 
 The [performance checklist](PERFORMANCE_BASELINE_CHECKLIST.md) and [staging checklist](STAGING_SIGNOFF_CHECKLIST.md) describe how to record results and verify release conditions.
 
+## Hosting
+
+[Hostinger deployment instructions](HOSTINGER.md) cover the single-process Node.js package for Business hosting and the separate Docker setup for a VPS.
+
 ## Run locally
 
 Use Docker with Compose v2 for the combined application. Start with an isolated development database. The Rust service initializes the schema and runs reconciliation on startup.

@@ -23,3 +23,6 @@ SECURITY.md
 TESTING.md
 
 .env.hostinger
+
+hosting/native/target/
+backend/target/

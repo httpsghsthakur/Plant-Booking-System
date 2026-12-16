@@ -1,8 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use crate::crypto::{random_token_hex, sha256_hex, sign_hmac_hex, verify_hmac_hex};
 use crate::error::AppError;
 
-const LOCAL_STORAGE_ROOT: &str = "private_storage";
+fn private_root() -> PathBuf {
+    std::env::var_os("PRIVATE_STORAGE_DIR").filter(|p| !p.is_empty())
+        .map(PathBuf::from).unwrap_or_else(|| PathBuf::from("private_storage"))
+}
 
 /// Strict allowlist for storage object keys: prevents any `..`, null bytes, or arbitrary paths.
 pub fn assert_safe_object_key(object_key: &str) -> Result<(), AppError> {
@@ -83,7 +86,7 @@ pub fn generate_private_object_key(folder: &str, ext: &str) -> String {
 
 pub async fn store_private_local(object_key: &str, bytes: &[u8]) -> Result<String, AppError> {
     assert_safe_object_key(object_key)?;
-    let full_path = PathBuf::from(LOCAL_STORAGE_ROOT).join(object_key);
+    let full_path = private_root().join(object_key);
     if let Some(parent) = full_path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -97,7 +100,7 @@ pub async fn store_private_local(object_key: &str, bytes: &[u8]) -> Result<Strin
 
 pub async fn read_private_local(object_key: &str) -> Result<Vec<u8>, AppError> {
     assert_safe_object_key(object_key)?;
-    let full_path = Path::new(LOCAL_STORAGE_ROOT).join(object_key);
+    let full_path = private_root().join(object_key);
     tokio::fs::read(&full_path)
         .await
         .map_err(|_| AppError::not_found("FILE_NOT_FOUND", "Stored object not found."))

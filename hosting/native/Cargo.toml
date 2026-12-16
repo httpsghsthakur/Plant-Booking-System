@@ -1,0 +1,19 @@
+[package]
+name = "kgnuts-node"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+kgnuts-backend = { path = "../../backend" }
+axum = "0.7"
+tower = { version = "0.5", features = ["util"] }
+napi = { version = "2.16", features = ["napi8", "tokio_rt", "dyn-symbols"] }
+napi-derive = "2.16"
+tokio = { version = "1", features = ["sync"] }
+
+[build-dependencies]
+napi-build = "2"
