@@ -474,7 +474,7 @@ export function BookingPaymentPage() {
           </div>
 
           <button
-            type="submit"
+            type="submit" aria-busy={submitting}
             disabled={submitting}
             className="w-full py-3 rounded-xl bg-[#14452B] text-white font-semibold hover:bg-[#0F3822] disabled:opacity-60"
           >

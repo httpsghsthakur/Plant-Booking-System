@@ -2120,7 +2120,7 @@ export function AdminImportsPage() {
           </>}
           <button
             type="button"
-            disabled={!canConfirm || busy}
+            aria-busy={busy} disabled={!canConfirm || busy}
             onClick={handleConfirm}
             className="px-4 py-2 rounded-xl bg-[#14452B] text-white text-xs font-bold disabled:opacity-50"
           >

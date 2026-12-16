@@ -1,3 +1,5 @@
+import { SavePlant } from './SavePlant';
+import {useTilt} from './Interactions';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -30,16 +32,19 @@ export function usePublicData<T>(path: string) {
 }
 export function PlantList({ plants }: { plants?: Variety[] }) {
   const { i18n, t } = useTranslation();
-  if (!plants) return <div aria-busy="true" className="skeleton" />;
+  if (!plants) return <div className="plant-list" aria-busy="true" role="status" aria-label={i18n.language==='hi'?'पौधे लोड हो रहे हैं':'Loading plants'}>
+    {[0,1,2].map(n=><div className="plant-placeholder" key={n} aria-hidden="true"><div/><div/><div/><div/></div>)}
+  </div>;
   const hi = i18n.language === 'hi';
   return (
     <div className="plant-list">
       {plants.map((p, index) => {
         const name = (hi && p.nameHi) || p.name;
         return (
-          <article key={p.id}>
+          <article className="plant-card" key={p.id}>
+            <SavePlant id={p.id} name={name}/>
             <Link to={'/plants/' + p.slug}>
-              <PlantVisual plant={p} study={index % 3} />
+              <TiltingPlant plant={p} study={index % 3} />
               <small>
                 {p.varietyCode} · {p.plantAge}
               </small>
@@ -68,6 +73,11 @@ export function PlantList({ plants }: { plants?: Variety[] }) {
       })}
     </div>
   );
+}
+
+function TiltingPlant({plant,study}:{plant:Variety;study:number}) {
+ const tilt=useTilt();
+ return <span className="tilting-plant" {...tilt}><PlantVisual plant={plant} study={study}/></span>
 }
 
 export function PlantVisual({

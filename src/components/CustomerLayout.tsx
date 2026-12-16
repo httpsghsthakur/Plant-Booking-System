@@ -14,10 +14,10 @@ export function CustomerLayout() {
     hi = i18n.language === 'hi';
   const { user, logout } = useAuth(),
     company = useCompanyProfile();
-  const [menu, setMenu] = useState(false);
+  const [menu, setMenu] = useState<HTMLButtonElement | null>(null);
   const { pathname } = useLocation();
   useEffect(() => {
-    setMenu(false);
+    setMenu(null);
   }, [pathname]);
   const links: Array<[string, string]> = [
     [user ? '/account' : '/', user ? t('nav.dashboard') : t('nav.home')],
@@ -71,14 +71,14 @@ export function CustomerLayout() {
               {t('nav.bookNow')}
               <ArrowUpRight size={16} />
             </Link>
-            <button aria-label={hi ? 'मेन्यू' : 'Menu'} className="drawer" onClick={() => setMenu(true)}>
+            <button aria-label={hi ? 'मेन्यू' : 'Menu'} className="drawer" aria-expanded={!!menu} aria-haspopup="dialog" onClick={event => setMenu(event.currentTarget)}>
               <Menu />
             </button>
           </div>
         </div>
       </header>
-      <Modal open={menu} onClose={() => setMenu(false)} title={t('brand')}>
-        <nav className="menu-list" onClick={() => setMenu(false)}>
+      <Modal open={!!menu} origin={menu} onClose={() => setMenu(null)} title={t('brand')}>
+        <nav className="menu-list" onClick={() => setMenu(null)}>
           {navigation}
           <Link to="/booking/checkout">{t('nav.bookNow')}</Link>
           <Link to={account}>{name}</Link>
