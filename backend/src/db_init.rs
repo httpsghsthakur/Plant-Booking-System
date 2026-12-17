@@ -1,4 +1,4 @@
-use sqlx::PgPool;
+use sqlx::{Executor, PgPool};
 
 /// Idempotent schema bootstrap for fresh PostgreSQL / Supabase databases.
 /// Uses `CREATE TYPE ... EXCEPTION WHEN duplicate_object` and `CREATE TABLE IF NOT EXISTS`
@@ -688,9 +688,10 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
 
     // Publish new tables only after their access controls are in place.
     let mut schema = pool.begin().await?;
-    for sql in statements {
-        sqlx::query(sql).execute(&mut *schema).await?;
-    }
+    // One simple-protocol batch avoids hundreds of remote prepare/execute trips.
+    // Only compile-time SQL goes into this batch. Keep RLS and grants atomic.
+    let ddl = statements.join("\n");
+    (&mut *schema).execute(ddl.as_str()).await?;
     // Only the server accesses these tables. Keep table names and role names static.
     let mut roles = vec!["PUBLIC"];
     for role in ["anon", "authenticated"] {
@@ -700,15 +701,15 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             roles.push(role);
         }
     }
+    let mut grants = String::new();
     for table in PRIVATE_TABLES {
-        sqlx::query(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
-            .execute(&mut *schema).await?;
+        grants.push_str(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;\n"));
     }
-    let revoke = format!(
+    grants.push_str(&format!(
         "REVOKE ALL PRIVILEGES ON TABLE {} FROM {}",
         PRIVATE_TABLES.join(", "), roles.join(", ")
-    );
-    sqlx::query(&revoke).execute(&mut *schema).await?;
+    ));
+    (&mut *schema).execute(grants.as_str()).await?;
     schema.commit().await?;
 
     // Reconcile legacy confirmed bookings whose net verified credit is below 10% required advance.
