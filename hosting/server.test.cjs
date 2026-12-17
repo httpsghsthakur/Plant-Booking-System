@@ -117,3 +117,56 @@ test('storage stays private and stable across Hostinger deployments', (t) => {
     path.join(base, '.kgnuts', 'booking.example.org', 'private_storage'),
   );
 });
+
+const { initialize, configurationIssues } = require('./server.cjs');
+test('configuration checks list invalid settings without printing values', () => {
+  const env = {
+    APP_URL: 'https://booking.example.org',
+    DATABASE_URL: 'postgres://db/example',
+    AUTH_SECRET: 'a'.repeat(40),
+    CUSTOMER_EMAIL_OTP_ENABLED: 'true',
+    OTP_HMAC_SECRET: 'b'.repeat(40),
+  };
+  assert.deepEqual(configurationIssues(env), []);
+  const issues = configurationIssues({
+    ...env,
+    APP_URL: 'http://example.org',
+    OTP_HMAC_SECRET: env.AUTH_SECRET,
+    SUPABASE_URL: 'https://test.supabase.co',
+    SUPABASE_ANON_KEY: 'sb_secret_never_print',
+  });
+  assert.equal(issues.length, 3);
+  assert.doesNotMatch(issues.join(), /never_print|aaaa/);
+});
+test('listener keeps readiness closed until database reconnects', async (t) => {
+  const state = { phase: 'starting' };
+  let attempts = 0,
+    retry,
+    calls = 0;
+  const api = {
+    async initialize() {
+      if (++attempts === 1)
+        throw Object.assign(Error('Failed to connect to PostgreSQL'), { code: 'GenericFailure' });
+    },
+    async handle() {
+      calls++;
+      return { status: 200, headers: [], body: 'ready' };
+    },
+  };
+  const server = createServer(api, state);
+  server.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const get = (p) => fetch('http://127.0.0.1:' + server.address().port + p);
+  assert.equal((await (await get('/api/v1/live')).json()).status, 'starting');
+  await initialize(api, state, (fn, ms) => {
+    retry = fn;
+    assert.equal(ms, 5000);
+  });
+  assert.equal((await (await get('/api/v1/live')).json()).status, 'database_unavailable');
+  assert.equal((await get('/api/v1/ready')).status, 503);
+  assert.equal(calls, 0);
+  await retry();
+  assert.equal(await (await get('/api/v1/ready')).text(), 'ready');
+  assert.equal(calls, 1);
+});
