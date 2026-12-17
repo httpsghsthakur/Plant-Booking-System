@@ -170,3 +170,39 @@ test('listener keeps readiness closed until database reconnects', async (t) => {
   assert.equal(await (await get('/api/v1/ready')).text(), 'ready');
   assert.equal(calls, 1);
 });
+
+test('managed listener answers liveness during cold start and dispatches only safe reads after readiness', async (t) => {
+  const { bindListener } = require('./server.cjs');
+  let release;
+  const state = {
+    phase: 'starting',
+    warmup: new Promise((resolve) => {
+      release = resolve;
+    }),
+  };
+  const calls = [];
+  const server = createServer(
+    {
+      async handle(method, url) {
+        calls.push(method);
+        return { status: 200, headers: [], body: 'welcome' };
+      },
+    },
+    state,
+  );
+  const listen = server.listen.bind(server);
+  server.listen = (port, cb) => listen(port, '127.0.0.1', cb);
+  await bindListener(server, 0);
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const arrived = once(server, 'request');
+  const home = fetch(url);
+  await arrived;
+  assert.equal((await (await fetch(url + '/api/v1/live')).json()).status, 'starting');
+  assert.equal((await fetch(url + '/api/v1/bookings', { method: 'POST', body: 'test' })).status, 503);
+  assert.deepEqual(calls, []);
+  state.phase = 'ready';
+  release();
+  assert.equal(await (await home).text(), 'welcome');
+  assert.deepEqual(calls, ['GET']);
+});

@@ -1,6 +1,6 @@
 // Production entry point for the self-contained Hostinger Web App archive.
 'use strict';
-const http = require('node:http');
+const http = require('http');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -28,10 +28,24 @@ const build = require('node:crypto')
 function createServer(api, state = { phase: 'ready' }) {
   let busy = 0;
   return http.createServer(async (req, res) => {
+    if (state.reportFirstRequest) {
+      state.reportFirstRequest = false;
+      console.log('First request reached booking listener, phase', state.phase);
+    }
     if (!req.url.startsWith('/') || req.url.startsWith('//')) return fail(res, 400, 'INVALID_URL');
     if (req.url.split('?')[0] === '/api/v1/live' && ['GET', 'HEAD'].includes(req.method)) {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify({ service: 'kgnuts', build, status: state.phase }));
+    }
+    // Share one bounded cold-start window. Never queue writes for later replay.
+    if (state.phase === 'starting' && state.warmup && ['GET', 'HEAD'].includes(req.method) && busy < 24) {
+      busy++;
+      try {
+        await state.warmup;
+      } finally {
+        busy--;
+      }
+      if (res.destroyed) return;
     }
     if (state.phase !== 'ready') {
       res.setHeader('Retry-After', '10');
@@ -56,11 +70,14 @@ function createServer(api, state = { phase: 'ready' }) {
       const chunks = [];
       let size = 0;
       if (Number(req.headers['content-length']) > LIMIT) return fail(res, 413, 'TOO_LARGE');
-      for await (const chunk of req) {
-        size += chunk.length;
-        if (size > LIMIT) return fail(res, 413, 'TOO_LARGE');
-        chunks.push(chunk);
-      }
+      // Bodyless requests can be dispatched immediately even if the proxy
+      // keeps the incoming stream open. Still enforce limits on framed bodies.
+      if (req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0)
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > LIMIT) return fail(res, 413, 'TOO_LARGE');
+          chunks.push(chunk);
+        }
       const headers = [];
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
         const name = req.rawHeaders[i].toLowerCase();
@@ -230,16 +247,34 @@ async function initialize(api, state, retry = (fn, ms) => setTimeout(fn, ms).unr
   }
 }
 
+function bindListener(server, port) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+}
+
 async function start() {
-  process.chdir(__dirname);
   process.env.NODE_ENV = 'production';
   process.env.TOKIO_WORKER_THREADS ||= '2';
-  process.umask(0o077);
+
   const env = process.env;
-  const state = { phase: 'starting' };
+  const state = { phase: 'starting', reportFirstRequest: true };
   let api;
   const server = createServer({ handle: (...args) => api.handle(...args) }, state);
-  server.listen(env.PORT || 3000, () => console.log('Booking web listener started, build', build));
+  // The managed host can replace listen() with a Unix socket. Bind with
+  // its original directory and permissions before isolating application files.
+  await bindListener(server, env.PORT || 3000);
+  console.log(
+    'Booking web listener started, build',
+    build,
+    typeof server.address() === 'string' ? 'socket' : 'tcp',
+  );
+  process.umask(0o077);
+  process.chdir(__dirname);
   if (!env.DATABASE_URL && env.SUPABASE_DB_URL) env.DATABASE_URL = env.SUPABASE_DB_URL;
   if (!env.SUPABASE_ANON_KEY && env.SUPABASE_PUBLISHABLE_KEY)
     env.SUPABASE_ANON_KEY = env.SUPABASE_PUBLISHABLE_KEY;
@@ -279,6 +314,12 @@ async function start() {
     console.error('Cannot load booking.node. Check the Linux x64 package and Node.js runtime.');
     return;
   }
-  await initialize(api, state);
+  const initializing = initialize(api, state);
+  let timer;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(resolve, 8000);
+  });
+  state.warmup = Promise.race([initializing, deadline]).finally(() => clearTimeout(timer));
+  await initializing;
 }
-module.exports = { createServer, start, privateStorage, configurationIssues, initialize };
+module.exports = { bindListener, createServer, start, privateStorage, configurationIssues, initialize };
