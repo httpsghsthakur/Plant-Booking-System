@@ -891,7 +891,7 @@ export function BookingCheckoutPage() {
                 </button>
               )}
               <button
-                type="submit"
+                type="submit" aria-busy={submitting}
                 disabled={
                   submitting ||
                   !lineItems.length ||

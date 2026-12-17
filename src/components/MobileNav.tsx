@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -25,6 +26,24 @@ const staffTabs: Tab[] = [
 export function MobileNav({ admin, signedIn }: { admin?: boolean; signedIn?: boolean }) {
   const hi = useTranslation().i18n.language === 'hi';
   const { pathname } = useLocation();
+  const bar = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const nav = bar.current;
+    if (!nav) return;
+    const position = () => {
+      const active = nav.querySelector<HTMLElement>('a[aria-current] span');
+      const pill = nav.querySelector<HTMLElement>('.tab-glider');
+      if (!pill) return;
+      pill.hidden = !active;
+      if (!active) return;
+      pill.style.width = active.offsetWidth + 'px';
+      pill.style.transform = 'translate3d(' + active.offsetLeft + 'px,' + active.offsetTop + 'px,0)';
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [pathname, signedIn, admin, hi]);
   const tabs: Tab[] = admin
     ? staffTabs
     : [
@@ -40,7 +59,8 @@ export function MobileNav({ admin, signedIn }: { admin?: boolean; signedIn?: boo
         ],
       ];
   return (
-    <nav className="mobile-tabs" aria-label={hi ? 'मुख्य नेविगेशन' : 'Main tabs'}>
+    <nav ref={bar} className="mobile-tabs" aria-label={hi ? 'मुख्य नेविगेशन' : 'Main tabs'}>
+      <span aria-hidden="true" className="tab-glider" />
       {tabs.map(([to, en, hindi, Icon, end]) => (
         <NavLink
           key={to}

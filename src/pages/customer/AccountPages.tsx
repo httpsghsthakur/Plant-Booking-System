@@ -1,3 +1,4 @@
+import {HoldRequest} from '../../components/Interactions';
 import { seasonLabel } from '../../lib/seasonYear';
 import { copy } from '../../i18n/copy';
 import { Retry } from '../../components/Feedback';
@@ -637,12 +638,7 @@ export function AccountBookingDetailPage() {
   events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
   const requestCancellation = async () => {
-    if (
-      !cancelReason.trim() ||
-      busy ||
-      !window.confirm(hi ? 'रद्द करने का अनुरोध भेजें?' : 'Submit this cancellation request for review?')
-    )
-      return;
+    if (!cancelReason.trim() || busy) return;
     setBusy(true);
     setCancelError('');
     try {
@@ -1101,7 +1097,7 @@ export function AccountBookingDetailPage() {
               {cancelMsg ? (
                 <p className="text-xs text-emerald-800 font-semibold">{cancelMsg}</p>
               ) : (
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <input
                     type="text"
                     aria-label={hi ? 'कारण' : 'Request reason'}
@@ -1110,13 +1106,7 @@ export function AccountBookingDetailPage() {
                     onChange={(e) => setCancelReason(e.target.value)}
                     className="flex-1 px-3 py-1.5 rounded-lg border border-[#214B35]/25 text-sm"
                   />
-                  <button
-                    type="button"
-                    onClick={requestCancellation}
-                    className="px-4 py-1.5 rounded-lg border border-red-300 text-red-700 text-xs font-semibold hover:bg-red-50"
-                  >
-                    {copy('Submit Request', 'अनुरोध भेजें')}
-                  </button>
+                  <HoldRequest onConfirm={requestCancellation} disabled={busy || !cancelReason.trim()} busy={busy} />
                 </div>
               )}
             </div>

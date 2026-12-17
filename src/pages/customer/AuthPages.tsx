@@ -168,7 +168,7 @@ function OtpVerifyCard({
       </div>
 
       <button
-        type="submit"
+        type="submit" aria-busy={submitting}
         disabled={submitting || resending || code.length !== 6 || expiresLeft <= 0}
         className="w-full py-3 rounded-xl bg-[#14452B] text-white font-bold text-sm hover:bg-[#0F3822] disabled:opacity-50 transition-colors"
       >
@@ -400,7 +400,7 @@ export function LoginPage() {
               />
             </div>
             <button
-              type="submit"
+              type="submit" aria-busy={submitting}
               disabled={submitting}
               className="w-full py-3 rounded-xl bg-[#14452B] text-white font-bold text-sm hover:bg-[#0F3822] disabled:opacity-60 transition-colors"
             >
@@ -661,7 +661,7 @@ export function RegisterPage() {
               <p className="text-[11px] text-[#17231C]/60 mt-1">{t('auth.passwordHint')}</p>
             </div>
             <button
-              type="submit"
+              type="submit" aria-busy={submitting}
               disabled={submitting}
               className="w-full py-3 rounded-xl bg-[#14452B] text-white font-bold text-sm hover:bg-[#0F3822] disabled:opacity-60"
             >
@@ -769,7 +769,7 @@ export function ForgotPasswordPage() {
               className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F4EC] border border-stone-200 text-sm"
             />
             <button
-              type="submit"
+              type="submit" aria-busy={submitting}
               disabled={submitting}
               className="w-full py-2.5 rounded-xl bg-[#14452B] text-white font-bold text-sm disabled:opacity-60"
             >

@@ -13,7 +13,8 @@
     "package:hostinger": "npm run build:web && cargo build --manifest-path hosting/native/Cargo.toml --release --locked && node hosting/package.mjs",
     "build:web": "vite build",
     "build:server": "tsc -p tsconfig.server.json",
-    "start": "node dist/server/index.js",
+    "start": "node server.js",
+    "start:express": "node dist/server/index.js",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "lint": "eslint src server tests",
     "test": "vitest run",
@@ -41,6 +42,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "express-rate-limit": "^7.5.0",
+    "fflate": "^0.8.4",
     "helmet": "^8.0.0",
     "i18next": "^27.2.12",
     "ioredis": "^5.5.0",
@@ -79,7 +81,6 @@
     "concurrently": "^9.1.2",
     "eslint": "^9.20.0",
     "eslint-plugin-react-hooks": "^5.1.0",
-    "fflate": "^0.8.4",
     "prisma": "^6.3.1",
     "supertest": "^7.0.0",
     "tailwindcss": "^4.0.6",
@@ -90,6 +91,9 @@
     "vitest": "^4.1.12"
   },
   "overrides": {
+    "bullmq": {
+      "semver": "7.8.6"
+    },
     "@prisma/config@6.19.3": {
       "deepmerge-ts": "8.0.2",
       "effect": "3.22.6"

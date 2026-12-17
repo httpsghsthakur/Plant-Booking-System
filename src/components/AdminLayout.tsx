@@ -37,7 +37,7 @@ export function AdminLayout() {
   const { user, loading, logout } = useAuth();
   const { t } = useTranslation();
   const location = useLocation();
-  const [menu, setMenu] = useState(false);
+  const [menu, setMenu] = useState<HTMLButtonElement | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   const [year,setYear]=useState('');
@@ -105,7 +105,7 @@ export function AdminLayout() {
 
   return (
     <div className="console min-h-screen flex bg-[#F4F2EA] text-[#17231C] pb-20 md:pb-0">
-      <Modal open={menu} onClose={() => setMenu(false)} title={t('admin.portal')}>
+      <Modal open={!!menu} origin={menu} onClose={() => setMenu(null)} title={t('admin.portal')}>
         <div className="bg-[#183D2B] rounded-lg p-2">
           <LanguageSwitcher />
         </div>
@@ -114,7 +114,7 @@ export function AdminLayout() {
             <h2 className="kicker">{group.title}</h2>
             <nav className="menu-list">
               {group.items.map((item) => (
-                <Link to={item.to} onClick={() => setMenu(false)} key={item.to} className="flex gap-2">
+                <Link to={item.to} onClick={() => setMenu(null)} key={item.to} className="flex gap-2">
                   <item.icon size={18} />
                   {item.label}
                 </Link>
@@ -201,7 +201,7 @@ export function AdminLayout() {
         {/* Sticky Admin Workspace Topbar */}
         <header className="sticky top-0 z-20 h-14 bg-[#FDFCF8]/95 backdrop-blur-md border-b border-[#E2DDD0] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2 text-xs">
-            <button className="md:hidden" aria-label="Menu" onClick={() => setMenu(true)}>
+            <button className="md:hidden" aria-label="Menu" aria-expanded={!!menu} aria-haspopup="dialog" onClick={event => setMenu(event.currentTarget)}>
               <Menu size={20} />
             </button>
             <span className="text-[#17231C]/50 font-medium hidden sm:inline">{t('admin.portal')}</span>

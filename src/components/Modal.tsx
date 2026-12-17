@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 
 interface ModalProps {
   open: boolean;
+  origin?: HTMLElement | null;
   onClose: () => void;
   title: string;
   subtitle?: string;
@@ -10,19 +11,25 @@ interface ModalProps {
   maxWidthClass?: string;
 }
 
-export function Modal({ open, onClose, title, subtitle, children, maxWidthClass = 'max-w-lg' }: ModalProps) {
+export function Modal({ open, origin, onClose, title, subtitle, children, maxWidthClass = 'max-w-lg' }: ModalProps) {
   const dialog = React.useRef<HTMLDialogElement>(null);
   const heading = React.useId();
   React.useLayoutEffect(() => {
     const node = dialog.current;
     if (!open || !node) return;
-    const opener = document.activeElement;
+    const opener = origin ?? document.activeElement;
     node.showModal();
+    if (origin && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const rect = origin.getBoundingClientRect();
+      const box = node.getBoundingClientRect();
+      node.style.transformOrigin = (rect.left + rect.width/2 - box.left) + 'px ' + (rect.top + rect.height/2 - box.top) + 'px';
+      node.animate([{opacity:0, transform:'scale(.64)'}, {opacity:1,transform:'scale(1)'}], {duration:245,easing:'cubic-bezier(.2,.85,.25,1)'});
+    }
     return () => {
       node.close();
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
-  }, [open]);
+  }, [open, origin]);
   if (!open) return null;
 
   return (
@@ -30,7 +37,7 @@ export function Modal({ open, onClose, title, subtitle, children, maxWidthClass 
       ref={dialog}
       aria-labelledby={heading}
       onCancel={onClose}
-      className={'modal ' + maxWidthClass}
+      className={'modal ' + (origin ? 'origin-menu ' : '') + maxWidthClass}
       onClick={onClose}
     >
       <div

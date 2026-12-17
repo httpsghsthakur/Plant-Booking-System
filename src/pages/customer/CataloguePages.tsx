@@ -1,3 +1,4 @@
+import { useSavedPlants, SavePlant } from '../../components/SavePlant';
 import { PlantList, PlantVisual, Quantity, usePublicData } from '../../components/Plants';
 import { Retry } from '../../components/Feedback';
 
@@ -45,12 +46,15 @@ export function CataloguePage() {
   const { t, i18n } = useTranslation();
   const hi = i18n.language === 'hi';
   const [query, setQuery] = useState('');
+  const saved=useSavedPlants();
+  const [savedOnly,setSavedOnly]=useState(false);
   const [open, setOpen] = useState(false);
   const [sort, setSort] = useState('name');
   const { data, failed, retry } = usePublicData<Variety[]>('/plants');
   const filtered = data
     ?.filter(
       (p) =>
+        (!savedOnly || saved.has(p.id)) &&
         (!open || isVarietyBookable(p)) &&
         [p.name, p.nameHi, p.varietyCode, p.botanicalName, p.category]
           .join(' ')
@@ -72,7 +76,7 @@ export function CataloguePage() {
       <h1 className="editorial">{t('catalogue.title')}</h1>
       <p>{t('catalogue.subtitle')}</p>
       <div className="filters">
-        <label>
+        <label className="catalogue-search">
           <Search size={18} />
           <input
             type="search"
@@ -87,9 +91,13 @@ export function CataloguePage() {
           <option value="price">{hi ? 'सबसे कम कीमत' : 'Lowest price'}</option>
           <option value="stock">{hi ? 'सबसे अधिक स्टॉक' : 'Most available'}</option>
         </select>
-        <label>
-          <input type="checkbox" checked={open} onChange={(e) => setOpen(e.target.checked)} />
+        <label className="plant-switch">
+          <input type="checkbox" role="switch" checked={open} onChange={(e) => setOpen(e.target.checked)} />
           {hi ? 'बुकिंग उपलब्ध' : 'Bookable only'}
+        </label>
+        <label className="plant-switch">
+          <input type="checkbox" role="switch" checked={savedOnly} onChange={e=>setSavedOnly(e.target.checked)}/>
+          {hi?'सहेजे गए':'Saved'} ({data?.filter(p=>saved.has(p.id)).length??0})
         </label>
       </div>
       {failed ? (
@@ -177,7 +185,7 @@ export function PlantDetailPage() {
 
         <div className="grid gap-6 md:grid-cols-2 items-center">
           <div>
-            <PlantVisual key={plant.id} plant={plant} gallery />
+            <div className="relative"><SavePlant id={plant.id} name={(isHi && plant.nameHi) || plant.name}/><PlantVisual key={plant.id} plant={plant} gallery /></div>
           </div>
           <div className="space-y-5">
             <p className="text-base text-[#17231C]/85 leading-relaxed">

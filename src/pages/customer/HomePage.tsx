@@ -1,3 +1,4 @@
+import {magnetic} from '../../components/Interactions';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -62,7 +63,7 @@ function Alerts() {
           value={email}
           onChange={(e) => setEmail(e.target.value)}
         />
-        <button className="action" disabled={busy}>
+        <button className="action" aria-busy={busy} disabled={busy}>
           {saved ? (hi ? 'बंद करें' : 'Unsubscribe') : hi ? 'सूचित करें' : 'Notify me'}
         </button>
       </div>
@@ -109,7 +110,7 @@ export function HomePage() {
               : 'Choose grafted walnut plants for your orchard, grown in the Himalayan foothills of Kishtwar.'}
           </p>
           <div className="actions">
-            <Link className="action" to="/plants">
+            <Link {...magnetic} className="action magnetic" to="/plants">
               {hi ? 'पौधे देखें' : 'Explore plants'}
               <ArrowRight size={18} />
             </Link>
