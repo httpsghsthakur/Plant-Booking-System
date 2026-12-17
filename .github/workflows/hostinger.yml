@@ -35,13 +35,14 @@ jobs:
           CUSTOMER_EMAIL_OTP_ENABLED: 'true'
           PORT: '3098'
         run: |
-          export PRIVATE_STORAGE_DIR="$RUNNER_TEMP/root-proofs"
+          unset PRIVATE_STORAGE_DIR
           export AUTH_SECRET="$(openssl rand -hex 32)"
           export OTP_HMAC_SECRET="$(openssl rand -hex 32)"
           node server.js &
           pid=$!
           trap 'kill "$pid" || true' EXIT
           curl -fsS --retry 15 --retry-delay 2 --retry-connrefused http://127.0.0.1:3098/api/v1/health | grep -q 'kgnuts-rust-backend'
+          test -d "$HOME/.kgnuts/booking.example.org/private_storage"
           curl -fsS http://127.0.0.1:3098/api/v1/plants | grep -q '"ok":true'
       - run: npm ci
       - run: node --test hosting/server.test.cjs

@@ -19,7 +19,7 @@ Hostinger documents [Node.js Web Apps](https://www.hostinger.com/support/how-to-
 | NODE_ENV | production |
 | APP_URL | Exact public HTTPS origin, e.g. https://booking.example.org |
 | DATABASE_URL | Existing external PostgreSQL connection string with the provider's required TLS options. [Hostinger's database support](https://www.hostinger.com/support/which-databases-and-data-tools-are-supported-at-hostinger/) covers plan restrictions. |
-| PRIVATE_STORAGE_DIR | Absolute writable persistent directory outside the deployed app and public_html. Copy the contents of the old private_storage directory here. Confirm the account permits this path. |
+| PRIVATE_STORAGE_DIR | Optional. Leave blank to use the domain’s .kgnuts/private_storage folder beside hbuilds and public_html. Relative names such as private_storage resolve under .kgnuts. Outside a recognized Hostinger layout, the default is ~/.kgnuts/<hostname>/private_storage. To reuse existing files, keep the original absolute path or copy them into the new folder. Verify access and persistence before accepting payments. |
 | AUTH_SECRET, OTP_HMAC_SECRET | Preserve the two distinct, random secrets of at least 32 characters each. |
 | CUSTOMER_EMAIL_OTP_ENABLED | Set true for email OTP. Explicitly choose the existing policy. |
 | SMTP_HOST, SMTP_PORT, SMTP_TLS_MODE | Mail provider host and port. Use implicit for port 465 or starttls for 587 according to the provider. |

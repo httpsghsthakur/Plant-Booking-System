@@ -91,6 +91,58 @@ function configurePublicAuth(env) {
   if (html !== original) fs.writeFileSync(file, html);
 }
 
+function privateStorage(setting, hostname, appDir = __dirname, home = require('node:os').homedir()) {
+  const app = fs.realpathSync(appDir);
+  const parts = app.split(path.sep);
+  const domains = parts.lastIndexOf('domains');
+  const hosted = domains >= 0 && ['hbuilds', 'nodejs', 'public_html'].includes(parts[domains + 2]);
+  const domain = hosted ? parts.slice(0, domains + 2).join(path.sep) : null;
+  const value = setting?.trim() || 'private_storage';
+  const absolute = path.isAbsolute(value);
+  const invalid = () => {
+    throw Error('Use a private PRIVATE_STORAGE_DIR outside public_html, hbuilds and the app');
+  };
+  if (!absolute && (!/^[\w./-]+$/.test(value) || value.split('/').includes('..'))) invalid();
+  if (
+    !absolute &&
+    !domain &&
+    (!path.isAbsolute(home) ||
+      home === path.parse(home).root ||
+      !/^[\w.-]+$/.test(hostname) ||
+      ['.', '..'].includes(hostname))
+  )
+    invalid();
+
+  // Hostinger replaces the entire build tree. Keep one stable root per site.
+  const base = domain ? path.join(domain, '.kgnuts') : path.join(home, '.kgnuts', hostname);
+  const dir = absolute ? path.normalize(value) : path.resolve(base, value);
+  const inside = (root, file) => {
+    const rel = path.relative(root, file);
+    return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+  };
+  const dist = parts.lastIndexOf('dist');
+  const deployment =
+    dist > 0 && /^[a-f0-9]{64}$/.test(parts[dist + 1]) ? parts.slice(0, dist).join(path.sep) : app;
+  if (
+    inside(deployment, dir) ||
+    inside(dir, app) ||
+    dir.split(path.sep).some((p) => /^(public_html|hbuilds|nodejs|wwwroot)$/i.test(p))
+  )
+    invalid();
+  // Avoid following a link into a public directory, even before creating a missing child.
+  let parent = dir;
+  while (!fs.existsSync(parent)) {
+    const next = path.dirname(parent);
+    if (next === parent) invalid();
+    parent = next;
+  }
+  if (path.relative(fs.realpathSync(parent), parent) !== '') invalid();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (path.relative(fs.realpathSync(dir), dir) !== '' || !fs.statSync(dir).isDirectory()) invalid();
+  fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+  return dir;
+}
+
 async function start() {
   process.chdir(__dirname);
   process.env.NODE_ENV = 'production';
@@ -102,16 +154,7 @@ async function start() {
     throw Error('APP_URL must be an HTTPS origin');
   if (!env.DATABASE_URL || !env.AUTH_SECRET || !/^(true|false)$/i.test(env.CUSTOMER_EMAIL_OTP_ENABLED || ''))
     throw Error('Set DATABASE_URL, AUTH_SECRET and CUSTOMER_EMAIL_OTP_ENABLED');
-  if (!path.isAbsolute(env.PRIVATE_STORAGE_DIR || ''))
-    throw Error('Set an absolute PRIVATE_STORAGE_DIR outside the website');
-  fs.mkdirSync(env.PRIVATE_STORAGE_DIR, { recursive: true, mode: 0o700 });
-  const dir = fs.realpathSync(env.PRIVATE_STORAGE_DIR);
-  if (
-    !path.relative(__dirname, dir).startsWith('..' + path.sep) ||
-    dir.split(path.sep).includes('public_html')
-  )
-    throw Error('Use private storage outside the application and public_html');
-  fs.accessSync(dir, fs.constants.W_OK | fs.constants.R_OK);
+  env.PRIVATE_STORAGE_DIR = privateStorage(env.PRIVATE_STORAGE_DIR, app.hostname);
   for (const name of ['robots.txt', 'sitemap.xml']) {
     const file = path.join('dist', 'client', name);
     const original = fs.readFileSync(file, 'utf8');
@@ -124,4 +167,4 @@ async function start() {
   const server = createServer(api);
   server.listen(env.PORT || 3000, () => console.log('Booking API ready on Node.js'));
 }
-module.exports = { createServer, start };
+module.exports = { createServer, start, privateStorage };
