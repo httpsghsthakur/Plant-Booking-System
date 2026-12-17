@@ -28,12 +28,19 @@ const build = require('node:crypto')
 function createServer(api, state = { phase: 'ready' }) {
   let busy = 0;
   return http.createServer(async (req, res) => {
+    const startedAt = Date.now();
+    const safePath = (req.url || '/').split('?')[0];
     if (state.reportFirstRequest) {
       state.reportFirstRequest = false;
       console.log('First request reached booking listener, phase', state.phase);
     }
+    res.on('finish', () => {
+      if (state.logRequests) {
+        console.log('req', req.method, safePath, res.statusCode, `${Date.now() - startedAt}ms`);
+      }
+    });
     if (!req.url.startsWith('/') || req.url.startsWith('//')) return fail(res, 400, 'INVALID_URL');
-    if (req.url.split('?')[0] === '/api/v1/live' && ['GET', 'HEAD'].includes(req.method)) {
+    if (safePath === '/api/v1/live' && ['GET', 'HEAD'].includes(req.method)) {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify({ service: 'kgnuts', build, status: state.phase }));
     }
@@ -262,7 +269,7 @@ async function start() {
   process.env.TOKIO_WORKER_THREADS ||= '2';
 
   const env = process.env;
-  const state = { phase: 'starting', reportFirstRequest: true };
+  const state = { phase: 'starting', reportFirstRequest: true, logRequests: true };
   let api;
   const server = createServer({ handle: (...args) => api.handle(...args) }, state);
   // The managed host can replace listen() with a Unix socket. Bind with
