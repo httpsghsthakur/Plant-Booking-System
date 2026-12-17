@@ -12,6 +12,16 @@ Hostinger documents [Node.js Web Apps](https://www.hostinger.com/support/how-to-
 4. Open **/api/v1/health**, **/api/v1/ready** and **/api/v1/auth/otp/config** on the temporary site. Confirm the startup log says **Booking API ready on Node.js** and **/api/v1/plants** returns a successful JSON response. Check readiness, OTP policy, a real email login, staff sign-in, a linked customer profile, and a private proof download. Restart once and verify the file remains available. Confirm your provider allows outbound PostgreSQL and authenticated SMTP. A successful build does not verify either network connection.
 5. Back up PostgreSQL and existing uploads before cutover. Startup initializes the Rust schema and resumes scheduled work. Stop the old application before pointing the new one at the live database. Retain a rollback copy of the old app and data. Never run the Express Prisma migrations against the Rust database.
 
+## Checking a GitHub deployment
+
+Open **/api/v1/live**. Its build ID matches the listener log and identifies the packaged Node bridge. HTTP 200 here only confirms that Node can answer. Use **/api/v1/ready** to check database access. During initialization the app returns 503 for booking requests.
+
+- **starting** means the application is initializing. **ready** means initialization finished.
+- **database_unavailable** retries after 5, 15, 30 and then every 60 seconds. Check the database is running and the connection string is correct. On an IPv4-only host use the [Supabase session pooler](https://supabase.com/docs/guides/database/connecting-to-postgres) from Connect on port 5432 with the pooler username.
+- **configuration_required** means check the environment variables listed in the startup log. DATABASE_URL and SUPABASE_ANON_KEY take precedence over the aliases SUPABASE_DB_URL and SUPABASE_PUBLISHABLE_KEY.
+- **storage_unavailable** means check write access to the private directory. **schema_unavailable** means review database logs and permissions before restarting.
+- **module_unavailable** or **assets_unavailable** means check the runtime and extracted package. If Hostinger returns its own HTML error instead of JSON, check the selected commit, build log, entry file and process log first.
+
 ## App settings
 
 | Variable | Value |
@@ -19,7 +29,7 @@ Hostinger documents [Node.js Web Apps](https://www.hostinger.com/support/how-to-
 | NODE_ENV | production |
 | APP_URL | Exact public HTTPS origin, e.g. https://booking.example.org |
 | DATABASE_URL | Existing external PostgreSQL connection string with the provider's required TLS options. [Hostinger's database support](https://www.hostinger.com/support/which-databases-and-data-tools-are-supported-at-hostinger/) covers plan restrictions. |
-| PRIVATE_STORAGE_DIR | Absolute writable persistent directory outside the deployed app and public_html. Copy the contents of the old private_storage directory here. Confirm the account permits this path. |
+| PRIVATE_STORAGE_DIR | Optional. Leave blank to use the domain’s .kgnuts/private_storage folder beside hbuilds and public_html. Relative names such as private_storage resolve under .kgnuts. Outside a recognized Hostinger layout, the default is ~/.kgnuts/<hostname>/private_storage. To reuse existing files, keep the original absolute path or copy them into the new folder. Verify access and persistence before accepting payments. |
 | AUTH_SECRET, OTP_HMAC_SECRET | Preserve the two distinct, random secrets of at least 32 characters each. |
 | CUSTOMER_EMAIL_OTP_ENABLED | Set true for email OTP. Explicitly choose the existing policy. |
 | SMTP_HOST, SMTP_PORT, SMTP_TLS_MODE | Mail provider host and port. Use implicit for port 465 or starttls for 587 according to the provider. |
