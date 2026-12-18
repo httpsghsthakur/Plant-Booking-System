@@ -1,4 +1,5 @@
 mod auth;
+mod auth_sync;
 mod config;
 mod crypto;
 mod db_init;
@@ -156,6 +157,8 @@ pub async fn create_app() -> Result<(Router, u16), String> {
         throttle: Arc::new(LoginThrottle::default()),
         translation_limiter: Arc::new(TranslationRateLimiter::default()),
     };
+
+    auth_sync::start(pool.clone(), &config.database_url, &config.supabase_url);
 
     // Background payment verification email worker (non-blocking retries + stale SENDING recovery)
     let email_pool = pool.clone();

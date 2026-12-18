@@ -38,6 +38,16 @@ Open **/api/v1/live**. Its build ID matches the listener log and identifies the 
 | TRUSTED_PROXY_HOPS | Use the verified proxy count for the deployment. Leave at 0 until confirmed. |
 | SUPABASE_URL, SUPABASE_ANON_KEY | If using Supabase sign-in or recovery, supply the project HTTPS URL and its **public** publishable or anonymous key. These values become public client configuration. Never use a service-role key. |
 
+## Show registered customers in Supabase Authentication
+
+Set **SUPABASE_SECRET_KEY** to a server-only secret from the same project's **Settings → API Keys** in the Hostinger Node.js environment, then redeploy. The legacy SUPABASE_SERVICE_ROLE_KEY is a fallback. Never put either key in Git, a VITE variable, SUPABASE_ANON_KEY or a browser. Leave the OTP, SMTP and password settings unchanged.
+
+The server derives the Auth endpoint from the direct Supabase database hostname or the standard pooler username (postgres.PROJECT_REF). If SUPABASE_URL is set, it must match. The database connection needs read access to auth.users. Missing credentials or a project mismatch leave sync in AWAITING_CONFIGURATION. Website OTP registration remains available.
+
+At startup, after verification and every two minutes while running, the worker checks for missing active, verified customer accounts in batches of 25. It skips staff, pending signups, disabled accounts and existing Auth emails. It creates confirmed email accounts via the [Auth Admin API](https://supabase.com/docs/reference/javascript/auth-admin-createuser) with the customer name and local account ID. Supabase assigns a separate UUID. Passwords, hashes, mobile numbers, sessions and OTPs stay in the booking system. Existing Auth accounts are never updated. This is a one-way creation process. Disable the local account before deleting an Auth record to prevent recreation.
+
+Check **Authentication → Users** for an existing verified customer after deployment. Keep CUSTOMER_EMAIL_OTP_ENABLED=true to require the website OTP. A Supabase session alone cannot sign in to the website in this mode.
+
 Managed apps can restart. Reservation expiry and mail retries run while the process is active and resume on startup. If uninterrupted background processing is required, use the VPS setup below. Requests are limited to 15 MiB and buffered responses to 32 MiB in this package.
 
 ## Rebuild

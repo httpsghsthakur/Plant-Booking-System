@@ -315,6 +315,7 @@ pub async fn verify_email(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    crate::auth_sync::registration_committed();
 
     Ok(Json(json!({ "ok": true, "data": { "verified": true } })))
 }
@@ -964,6 +965,7 @@ pub async fn otp_register_verify(
 
     let cookie_val = issue_rotated_session_cookie(&mut tx, &state, &headers, user_id, true, true).await?;
     tx.commit().await?;
+    crate::auth_sync::registration_committed();
 
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(SET_COOKIE, cookie_val);
