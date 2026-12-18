@@ -54,14 +54,21 @@ pub fn start(pool: PgPool, database: &str, configured: &str) {
         let mut cursor = None;
         loop {
             // Committed database rows are the backlog, including after an idle restart.
-            let rows = sqlx::query_as::<_, (Uuid, String, String)>(
-                r#"SELECT u.id, u.email, u.full_name FROM public.users u
+            let rows = sqlx::query_as::<_, (Uuid, String, String, Option<String>, Option<Uuid>)>(
+                r#"SELECT u.id, u.email, u.full_name, NULLIF(trim(u.mobile), ''), a.id
+                   FROM public.users u
+                   LEFT JOIN auth.users a ON lower(a.email) = lower(u.email)
+                       OR a.raw_app_meta_data->>'kgn_customer_account' = u.id::text
                    WHERE u.is_active AND NOT u.is_staff AND u.email_verified_at IS NOT NULL
                      AND u.password_hash <> 'SUPABASE_AUTH'
                      AND ($1::uuid IS NULL OR u.id > $1)
-                     AND NOT EXISTS (SELECT 1 FROM auth.users a
-                         WHERE lower(a.email) = lower(u.email)
-                            OR a.raw_app_meta_data->>'kgn_customer_account' = u.id::text)
+                     AND (a.id IS NULL OR (
+                         a.raw_app_meta_data->>'kgn_customer_account' = u.id::text
+                         AND lower(a.email) = lower(u.email)
+                         AND a.deleted_at IS NULL
+                         AND NULLIF(trim(u.mobile), '') IS NOT NULL
+                         AND NULLIF(trim(a.raw_user_meta_data->>'mobile'), '') IS NULL
+                     ))
                    ORDER BY u.id LIMIT 25"#,
             )
             .bind(cursor)
@@ -74,28 +81,40 @@ pub fn start(pool: PgPool, database: &str, configured: &str) {
             };
             let full = rows.len() == 25;
             let mut backoff = false;
-            let mut created = 0;
-            for (id, email, name) in rows {
+            let mut synced = 0;
+            for (id, email, name, mobile, auth_id) in rows {
                 cursor = Some(id);
-                let mut request = client.post(&endpoint).header("apikey", &key);
+                // Email OTP verifies only email. Never claim an SMS login identity.
+                let (builder, payload) = if let Some(auth_id) = auth_id {
+                    (
+                        client.put(format!("{endpoint}/{auth_id}")),
+                        serde_json::json!({"user_metadata": {"mobile": mobile}}),
+                    )
+                } else {
+                    let mut metadata = serde_json::json!({"full_name": name});
+                    if let Some(number) = mobile {
+                        metadata["mobile"] = number.into();
+                    }
+                    (
+                        client.post(&endpoint),
+                        serde_json::json!({
+                            "email": email,
+                            "email_confirm": true,
+                            "user_metadata": metadata,
+                            "app_metadata": { "kgn_customer_account": id }
+                        }),
+                    )
+                };
+                let mut request = builder.header("apikey", &key);
                 if !key.starts_with("sb_secret_") {
                     request = request.bearer_auth(&key);
                 }
-                // No app password, hash, phone, OTP or session data is exported.
-                let result = request
-                    .json(&serde_json::json!({
-                        "email": email,
-                        "email_confirm": true,
-                        "user_metadata": { "full_name": name },
-                        "app_metadata": { "kgn_customer_account": id }
-                    }))
-                    .send()
-                    .await;
+                let result = request.json(&payload).send().await;
                 match result {
-                    Ok(response) if response.status().is_success() => created += 1,
+                    Ok(response) if response.status().is_success() => synced += 1,
                     Ok(response) => {
                         let status = response.status().as_u16();
-                        tracing::warn!(status, "Supabase Auth sync declined a creation");
+                        tracing::warn!(status, "Supabase Auth sync declined a request");
                         backoff = !matches!(status, 400 | 409 | 422);
                     }
                     Err(_) => {
@@ -108,8 +127,8 @@ pub fn start(pool: PgPool, database: &str, configured: &str) {
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
-            if created > 0 {
-                tracing::info!(created, "Supabase Auth customer sync completed");
+            if synced > 0 {
+                tracing::info!(synced, "Supabase Auth customer sync completed");
             }
             if backoff {
                 cursor = None;
